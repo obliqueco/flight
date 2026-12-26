@@ -1,0 +1,10 @@
+.github/
+.env*
+*.blend*
+tools/*.blend*
+tools/*.py
+tests/
+node_modules/
+target/
+src/pkg/
+dist/

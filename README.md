@@ -343,8 +343,12 @@ npm run preview
 
 Vector is a static site. It needs HTTPS for WebGPU, but no backend, API keys or runtime configuration. Use a WebGPU-capable browser with hardware acceleration. `localhost` also works for testing.
 
-1. Open [Build Vector](https://github.com/obliqueco/flight/actions/workflows/build.yml) and download **vector-site** from a successful `main` run. A push to `main` or **Run workflow** tests the project and produces a ZIP. It never publishes the game. Alternatively, build locally with the prerequisites above, `npm ci` and `npm run build`.
-2. Upload the ZIP to [Cloudflare Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/) or copy the **contents** of `dist/` to an HTTPS static host. Keep `index.html` at the top of the upload, along with `assets/`, `audio/`, `materials/`, `jsbsim/` and `vector.svg`. Do not publish the repository itself. A subdirectory URL such as `/flight/` must have a trailing slash.
-3. Load the site, press **4** and check that the three fighters appear, sound starts and mouse steering works. For rollback, publish the complete previous ZIP, not individual changed files.
+### Vercel
 
-`public/_headers` supplies Cloudflare Pages with caching and MIME rules. On other hosts serve `.wasm` as `application/wasm` and `.mjs` as JavaScript. Cache hashed `assets/` files long-term, but revalidate `index.html` and `jsbsim/` on each visit. Do not rewrite missing asset URLs to the HTML page. The bundled JSBSim files include the corresponding sources and licenses; keep them together.
+1. In [Vercel → New Project](https://vercel.com/new), import `obliqueco/flight` using a team with access to the repository. Vercel [requires Pro or Enterprise](https://vercel.com/docs/git#deploying-private-git-repositories) to deploy from a private GitHub organization repository.
+2. Keep the project root at `./` and select Node.js 24.x. Leave the build overrides off. `vercel.json` selects Vite, installs with `npm ci`, runs `bash tools/build-site.sh` and publishes `dist/`. The Linux build sets up Rust, the WebAssembly target and the matching `wasm-bindgen` CLI. The JSBSim module is already built. Blender files are excluded from upload.
+3. Choose **Deploy** when ready. Open the resulting HTTPS URL in Chrome, press **4** and check that the three fighters appear, sound starts and mouse steering works.
+
+### Static build
+
+[Build Vector](https://github.com/obliqueco/flight/actions/workflows/build.yml) tests the project and packages **vector-site** on pushes to `main` or manual runs. This workflow does not publish. The ZIP contains the contents of `dist/`, ready for HTTPS hosting at `/` or a subdirectory ending in `/`. Keep the JSBSim files, sources and licenses together. Serve `.wasm` as `application/wasm` and `.mjs` as JavaScript. Only the hashed files in `assets/` should be cached as immutable.

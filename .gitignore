@@ -6,7 +6,5 @@ dist
 .env
 .env.*
 !.env.example
-.wrangler/
-.dev.vars
-.dev.vars.*
+.vercel/
 *.blend[0-9]*
