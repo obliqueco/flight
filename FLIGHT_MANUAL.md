@@ -1,0 +1,354 @@
+# Vector flight manual
+
+A mouse and keyboard browser flight prototype. The Kestrel starts on the port catapult of CV-82 Resolute, with the engine idling and the gear down. Hold **Shift** to launch or press **4** to start a dogfight in the air. Press **H** to try the controls while the simulation is paused.
+
+[Quick start](README.md) · [Dogfighting](#dogfighting) · [Verify and build](#verify-and-build) · [Deployment](#deployment)
+
+## Run locally
+
+Use a recent stable Rust toolchain, Node 22.12+ and Chrome with hardware acceleration and WebGPU enabled. The CLI version must match the wasm-bindgen crate.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked
+npm ci
+npm run dev
+```
+
+Open the localhost URL printed by Vite. WebGPU requires localhost or HTTPS. Vite reloads interface changes. Run `npm run wasm` after editing Rust, WGSL or the embedded visual mesh.
+
+| Keys | Action |
+| --- | --- |
+| W / S | Pitch down / up |
+| A / D | Steer on the ground. In flight, tap to adjust heading or hold for a tight turn. |
+| Q / E | Roll left / right |
+| Shift / Ctrl | Hold to increase / decrease throttle. Release to keep the setting. |
+| Z | Hold for fine pitch, roll and steering |
+| F | Cycle trailing-edge flaps through automatic, 10°, 20° and retracted |
+| B | Toggle the split speed brakes |
+| X | Hold for wheel brakes |
+| L | Extend or retract the landing gear in flight. Press again to reverse mid-travel. |
+| V | Toggle physics telemetry, including while paused |
+| U | Hide or restore the entire interface, including while paused. Click the scene to restore it. |
+| C | Cycle Chase, Nose, Flyby, Wake, Gear and Wide views |
+| Move mouse | Steer in flight without clicking. Esc frees the pointer for the toolbar. |
+| Hold left click / 5 | Fire the 20 mm cannon |
+| Right click / N | Search for a fighter or carrier near the sight, or release lock |
+| Y | Cycle the selected section of the carrier |
+| Enter | Launch one locked Kite missile |
+| I | Follow the latest missile or return to the jet |
+| M | Toggle all sound |
+| G | Open or close settings |
+| Space / Esc | Pause or resume; return to the nearest carrier after impact. Esc closes open panels first. |
+| 1 | Line up on the nearest carrier's catapult |
+| 2 / 3 | Start on final for the south / north carrier at 175 kt, gear down |
+| 4 | Start or restart an armed dogfight at 1,600 ft and 408 kt |
+| R | Restart on the runway, stopped with gear down |
+| T | Start on short final for runway 36 at 175 kt, gear down |
+| O | Start over the channel at 800 ft and 408 kt |
+| J | Start a low pass at 16 ft and 408 kt in Chase |
+| K | Reset at 36,000 ft and 520 kt in the wake view |
+| H | Open or close the interactive keyboard guide |
+
+Both left and right Shift and Ctrl work. Holding both keeps the throttle fixed. The arrow keys remain available for pitch (↑ / ↓) and roll (← / →). Invert pitch in Settings swaps W and S as well as the vertical arrows.
+
+## Dogfighting
+
+Press **4** or choose **Dogfight** on the deck or pause menu to engage three Talon fighters. Other starts keep the sky clear for practice. The upper-left strip shows your airframe integrity, remaining rounds and fighters down.
+
+- **Steer:** Move the white ring toward your target. The jet banks and pitches to follow it. Sweep sideways in Chase to turn past the edge of the screen, or hold **A / D** to keep turning. **W / S** moves the same ring down / up. Hold **Z** for fine corrections. Dogfight captures the mouse when the browser allows it. **Esc** frees the pointer; moving over the scene still steers.
+- **Shoot:** Red brackets show each fighter, its distance and health. Arrows point to contacts outside the view. Inside 1.55 km, bring the amber gun cross to the blue lead circle. When both the gun and ring are close, aim assist corrects the shot by less than 1° at the muzzle. Rounds never steer in flight. Green **Shoot** means a burst is likely to connect if the target holds its velocity. **Hit** confirms damage. Hold left click or **5** for short bursts. The cannon spins up to 100 rounds/s, with 510 rounds per sortie. Tracers show every fourth round.
+- **Lock:** Point the white ring at a fighter and press **N** or right click. Stay on it until the diamond turns green, then press **Enter** to launch. A fighter must be in the forward cone, clear of terrain and 210 m to 6.5 km away. The missile continues tracking that fighter independently after release.
+- **Survive:** The fighters pursue, break away, avoid terrain and other aircraft, and fire aimed bursts. Damage reduces control authority and available power. A destroyed jet trails smoke, spins and falls until impact. Press **4** to try again.
+
+## Flying from the carriers
+
+- **Launch:** Hold **Shift** and leave the stick centred. At 95% throttle the holdback releases, the shuttle accelerates the jet and the nose lifts automatically. Hold **X** to run up the engine without launching. Once climbing, press **L** to retract the gear.
+- **Recover:** Press **2** or **3** for an aligned approach in calm air. Leave the stick and throttle alone for a first landing. To fly back yourself, approach from the south on heading 000°, gear down, wings level, at about 175 kt. Follow the deck cue in Chase or Nose with flight markers on. Aim to touch down just beyond the first cable.
+- **Stop or go around:** Crossing a cable with the wheels loaded catches the virtual hook, cuts power and brakes the jet. The HUD shows the wire number. Press **1** or click **Line up for launch** after stopping. If you miss all four wires, go to full power and climb away.
+- **See the deck:** Press **C** five times from Chase for a wide view and **U** to hide the instruments.
+
+## Carrier targeting
+
+Press **O**, then **N**. Hold the jet steady until the amber brackets turn into a green diamond and you hear the confirmation chirp. Press **Enter** to fire and **I** to follow. The camera pulls back for impact and returns to the jet after 3.6 seconds. **2** and **3** start closer to the south and north carriers respectively.
+
+- **Loadout:** Press **Space** and choose **Armed** for two rails and two missiles per wing, or **Clean** for neither. The selection is saved. Changing loadout does not refill spent stations or remove missiles in flight. Starting a new flight rearms the jet.
+- **Lock:** The seeker needs 0.85 seconds with a carrier ahead, in sight and 330 m to 6.5 km away. You must be airborne and clear of the surface. Turning away breaks the lock but does not change a missile already in flight.
+- **Aim:** The diamond and range refer to the next shot. By default each launch advances the aim point: waist (port flight deck), bow, island (the raised tower), then stern. Press **Y** or click the section name to choose another point, including a section you already hit. The first surface the missile meets counts, so the island can intercept a shot aimed beyond it.
+- **Salvo:** Fire again after 0.65 seconds. The rack alternates left and right, outer stations first. The follow camera widens for a spread of hits. Both ships remain available for landings and further practice; hits do not sink them.
+
+## Flying from the airfield
+
+- **Taxi:** Tap **Shift** to reach about 10–15% throttle. Use **A / D** to steer and hold **Z** for smaller corrections. Reduce thrust with **Ctrl** and hold **X** to stop. The brakes hold automatically at idle once stopped.
+- **Take off:** Press **R** to line up. Hold **Shift** to full power. Around 155–160 kt, pull **S** and release as the wheels lift clear. Press **L** to retract the gear. The gear cannot retract while loaded.
+- **Land:** **T** starts an aligned descent in calm air. For a first landing, leave the throttle and stick alone until the main wheels touch. Lower the throttle to idle with **Ctrl**, let the nose settle and hold **X** through rollout. **B** controls the air brakes separately.
+- **Watch the gear:** Press **C** four times from Chase. Each leg compresses under load. The wheels follow their individual rolling speeds and coast after liftoff.
+
+## Flight display
+
+- **Compass (top):** the box shows heading. The green diamond marks the direction of travel over the ground.
+- **Attitude ball (bottom centre):** blue is sky and brown is ground. The orange wings are the nose and the green circle is the direction the jet is moving through the air. The left arc shows throttle, with afterburner in orange. The right arc shows load in g.
+- **Tapes:** speed is on the left, with a green bar for the change expected over the next five seconds. With the gear down, **VR** marks the 155 kt takeoff speed. Altitude is on the right, with vertical speed beside it and the ground shaded brown.
+- **Aircraft systems (bottom left):** click **Gear**, **Flaps** or **Air brake**, or use the keys shown. Orange means moving or braking.
+- **Flight data (bottom right):** height above ground, angle of attack, net thrust and wind. The arrow shows where the wind is blowing relative to the nose. Hidden on narrow screens.
+
+The pause menu lists every flight start. After an impact, the flight report shows impact speed, descent rate, flight time and the flight's peak values.
+
+## Settings
+
+Press **G** or choose the gear in the toolbar or pause menu. Flight freezes while you compare presets. **Done**, **Esc** or **G** returns you to flight or the pause menu. Changes take effect immediately and are saved in this browser. You can also set sound volume, toggle flight markers and the FPS counter, or invert the pitch keys.
+
+| Graphics quality | Render scale | Cloud grid | Reflected cloud samples | Aircraft reflection updates |
+| --- | ---: | ---: | ---: | ---: |
+| Ultra Low | 50% | 256 × 144 | Sky only, no sea mirror | 4 Hz |
+| Low | 65% | 384 × 216 | 8 | 8 Hz |
+| Medium | 80% | 512 × 288 | 16 | 12 Hz |
+| High (default) | 100% | 640 × 360 | 28 | 20 Hz |
+| Ultra | 133% | 960 × 540 | 40 | 30 Hz |
+
+`src/pacing.ts` measures the browser's refresh interval at startup and targets 60–120 Hz. Repeated misses or six sustained GPU overruns lower the internal resolution in steps, down to 60% of the preset in each dimension. The cloud grid, reflection budget and scene detail follow the scale. The temporal pass reconstructs a full-size image while quality recovers gradually. This is a frame-time target, not a guaranteed minimum on every display or GPU. Flight physics still runs at 120 Hz.
+
+Render scale applies to each dimension relative to High, which uses the display resolution up to 2.1 megapixels. The panel shows the actual drawing buffer size. Reflection update rates are upper limits. Presets leave the HUD, flight model and collision grid unchanged.
+
+## Flight dynamics
+
+[JSBSim 1.2.4](https://github.com/JSBSim-Team/jsbsim/tree/v1.2.4) runs in its own WebAssembly module at 120 Hz. The F-16A model by Erik Hofman drives the existing visual jet. JSBSim solves rigid-body translation and rotation using aerodynamic force and moment tables, mass and inertia, gravity, atmosphere, fuel consumption and an F100-PW-229 turbine. Runway starts use ground trim at idle. Takeoff trim reduces as calibrated airspeed rises. The coastal, low-pass and cruise starts use longitudinal trim with the gear stowed. The model reaches full dry power at 50% lever travel and uses the upper half for augmentation.
+
+- `src/flight.ts` sets weather, timing and keyboard sensitivity. Carrier and airfield sessions use calm air. The other starts use a mean wind of 9 m/s east and 4 m/s south. JSBSim applies Dryden turbulence with the Tustin method, an 8 m/s reference wind at 20 ft and light turbulence aloft. Terrain slopes add updrafts and downdrafts. The simulator uses relative airflow for aerodynamic forces and ground velocity for map motion. The HUD reports wind from the indicated direction, vertical speed in feet per minute and normal load in g.
+- Mouse steering holds a direction, not a bank angle. The controller filters gusts and small inputs separately from large changes of course. With the gear down, a trimmed approach stays hands-off until the mouse moves. Each animation frame can catch up by at most 100 ms.
+- Tight, banked turns with the gear up get extra lift through JSBSim's `fcs/turn-lift` coefficient. This is a gameplay aid, not a measured F-16 performance figure. It fades with low speed, high dynamic pressure or airframe damage.
+- `public/jsbsim/source/bridge.cpp` reads true airspeed, altitude above sea level, attitude, local velocity, thrust, angle of attack, sideslip and normal load. The HUD shows the lever setting. The renderer also receives the turbine's actual augmentation state, fuel flow, core RPM, atmospheric temperature and static pressure.
+- `src/world.rs` projects east and north velocity onto the periodic terrain. The runway, taxiway, apron and carrier decks support landings with fully extended gear, a near-level bank and a sink rate no greater than 6 m/s. Hard landings, airframe strikes, water and off-field contact still trigger impacts.
+- JSBSim computes spring and damper forces, tire friction, speed-dependent nose steering and main-wheel braking. `src/flight.ts` integrates each wheel assembly's signed rolling speed using its radius. `src/scene.wgsl` uses those angles, actual steering and leg compression for the wheels and struts.
+- **L** commands JSBSim's five-second gear actuator. The split doors open first and close last. The HUD shows travel in amber, **Down** in green and **Up** when stowed. The same measured actuator position drives the animation, airflow noise and the existing `CDgear` drag term (0.027 × dynamic pressure × wing area × extension fraction). Use **C** four times from Chase to watch the wheels, or **V** to compare drag at steady throttle.
+- The local aircraft XML uses separate inboard flaps and outboard ailerons to match the visual jet. Manual flap selection is a simulation feature without overspeed damage or interlocks. Automatic mode retains the speed schedule. The inboard flaps take three seconds to reach 20°. The flap increments to lift and drag coefficients are 0.35 and 0.08 times deflection in radians, respectively, before ground effect. Roll forces and moments use rate-limited differential travel. The leading-edge devices follow the angle-of-attack and Mach schedule through an actuator.
+- `src/scene.wgsl` moves the VX-27 Kestrel's flaps, ailerons, stabilators, rudders, split speed brakes and slats about their hinges using JSBSim deflections. Both exhaust nozzles follow the same simulated F-16 engine. The flight model uses coefficient tables, with no fluid simulation around the mesh.
+- The split brakes use a projected flat-plate estimate. Four 0.6 m square panels add drag equal to dynamic pressure times total area times 1.28 times the cube of the sine of opening angle. This approximates normal loading with the normal velocity component and projects it back onto the drag axis. Opposing panels cancel direct lift. The pitch-moment and pitch-rate tables remain active. The estimate uses [NASA Glenn's low-speed flat-plate coefficient](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/shape-effects-on-drag/) and has no transonic calibration.
+
+### Throttle and speed
+
+The speed tape shows ground speed on the wheels and true airspeed in flight. The throttle arc shows **lever travel** and switches to A/B in the afterburner range. The flight data panel shows net engine thrust in kN. At high speed, intake drag can exceed idle thrust, giving a negative reading. At 0% the engine is still running.
+
+The speed tape and telemetry show acceleration in knots per second. The calculation holds wind constant across each physics step and smooths the result over 0.25 seconds so changing gusts don't dominate the indication.
+
+From coastal flight (**O**), try a half-second pull with **S** while holding **Ctrl** to idle, then release both. Watch the acceleration turn negative while the climb rate is still positive: the jet is trading speed for height. It will crest and descend without further input.
+
+### Reading the physics overlay
+
+Press **V** to sample JSBSim at the HUD refresh rate (about 30 Hz). Press **Space** to freeze a manoeuvre. On narrow screens, scroll sideways between the panels.
+
+- The left panel shows true airspeed, Mach, normal load, angle of attack and sideslip. The diagram projects the forces onto a body-fixed side view, nose right. Arrows share a centre-of-mass marker and a square-root scale relative to the largest force. The numbers are signed kN. Hover a force for its body components (forward, right, down). CG coordinates are metres from the model's structural datum (aft, right, up).
+- The right panel compares shaped stick and pedal commands (positive right roll, pull and right yaw), body rates in degrees per second and aerodynamic moments about the CG in kN·m. The angles below are actual surface positions, not targets.
+
+To isolate input response, press **O**, tap **S** briefly, then pause just after release. Compare pitch command, stabilator angle, pitch rate and load. Repeat with **Z** held. A centred stick does not imply a centred stabilator or zero pitch rate.
+
+### Try it
+
+Press **O**, then V, then F twice while leaving throttle untouched. Watch the flap angle and drag rise over three seconds. Restart with **O** and compare with B alone. Press **O** again, hold **Ctrl** until idle and release. The jet carries speed and glides before sinking. The engine remains running at idle.
+
+### Research and verification
+
+[Yeager (1998)](https://ntrs.nasa.gov/citations/19980028448) describes the Dryden turbulence methods used by JSBSim. Tests isolate control inputs in still air, then verify relative airspeed, gusts, load changes, drift and repeatability with the default wind.
+
+[Nguyen et al., NASA TP-1538](https://ntrs.nasa.gov/citations/19800005879) studied high-angle-of-attack behavior and coupled motions using F-16 wind-tunnel data. The aircraft XML cites this report. [Morelli (1998)](https://ntrs.nasa.gov/citations/19990008037) describes nonlinear F-16 force and moment coefficients. Vector uses the JSBSim tables directly. [NASA's six-degree-of-freedom check cases](https://www.nasa.gov/centers-and-facilities/nesc/6dof-check-cases/) informed the use of repeatable trajectories. The local tests check behavior and timing consistency. They do not establish real-aircraft accuracy or reproduce NASA's benchmark suite.
+
+### Rebuilding JSBSim
+
+The ready-to-use `public/jsbsim/fdm.mjs` and `fdm.wasm` ship with the project. To change the XML or C++ bridge, activate Emscripten 4.0.23 with CMake, Ninja and patch available, then run `npm run jsbsim` and `npm test`. The script embeds the local XML into the module. Rebuild the site after changing these artifacts.
+
+The served `jsbsim/source/` directory includes the JSBSim library source archive, Emscripten compatibility patch, bridge and build script. The library license is in [COPYING.txt](public/jsbsim/COPYING.txt). The F-16 file declares the [GPL](public/jsbsim/GPL.txt) and records the local modification. Keep the source, aircraft, engine and license files with the distribution.
+
+## Implementation and limits
+
+- `src/terrain.rs` generates a periodic 16.384 km island region with 16 m sample spacing. Twelve runoff passes transport sediment downhill, followed by a wrapped smoothing filter and coastal abrasion. The near mesh and collision sampler share the resulting heights and triangle diagonals. `src/ecology.rs` builds a moisture, woodland, patch and exposure map. The landscape, sea mirror and aircraft probe use the same biome colors, from tidal sand and wet meadows through dry scrub and forest to exposed cliffs, scree and snow.
+- `src/visibility.rs` tests each wrapped 1,024 m chunk against the main and reflected camera frustums independently. Each pass chooses 16, 32, 64, 128 or 256 m vertex spacing from viewing distance, altitude, field of view and render resolution. Before switching meshes, fine vertices and normals blend onto the edges of the coarser triangles. The grid points shared by both levels stay fixed. Separate switch thresholds for approaching and receding tiles prevent flicker. Collision always uses the original grid.
+- At the edge of the repeating map, terrain fades into the sky or sea behind it from 5.25 to 7.44 km instead of lowering mountains below sea level. The mirror uses the same fade against its reflected sky. When the sea is outside the view, the renderer skips ambient wave generation, the mirror and its mip chain.
+- `src/scene.wgsl` computes two independent spectra of 24 wave components each on a 256 × 256 GPU texture. A separate local height map adds the response to the jet. Seabed depth controls absorption, foam and refracted sand detail.
+- `src/engine.rs` owns wgpu resources and the camera. `src/App.svelte` skips unchanged frames while paused and samples visible instruments at about 30 Hz. Sound is on by default and starts with the flight. If the browser blocks autoplay, the first key press, click or tap starts audio. A saved mute stays in effect.
+- `src/jet.glb` is the game-ready aircraft. Edit the **Kestrel** collection in `tools/kestrel.blend` (Blender 5.3). Preserve `.L`/`.R` mesh names and the keyed gear origins. Keep other transforms applied. Frames 1, 21, 121 and 264 show the stowed, doors-open, locked-down and stowed poses. Export with `blender -b tools/kestrel.blend --python-exit-code 1 --python tools/jet.py` from the repository root, then run `npm run wasm`. The exporter uses frame 121 and excludes the studio and animation tracks. The renderer reads the gear pivots from node translations and replaces the preview rotations with simulated motion.
+- The original Kestrel design draws on [F-22 planform references](https://www.af.mil/News/Art/igphoto/2000790797/) and [Super Hornet proportions](https://www.navair.navy.mil/product/FA-18EF-Super-Hornet). The GLB embeds three 2,048² PNGs: sRGB livery, tangent-space normal and linear occlusion/roughness/metallic (RGB). The browser builds twelve mip levels. The main and reflected views use the same UVs and rotate the tangent frame with each control surface.
+
+### CV-82 Resolute
+
+Two stationary ships share the same mesh and textures. Each has a 333 m deck 20 m above sea level. `src/carrier.rs` aligns the recovery lane and port shuttle with north. The half-metre surface grid captures the deck outline and raised obstacles. The virtual hook 6 m behind the jet must cross one of the four cables in the landing direction. The holdback, catapult and cable apply external forces at the aircraft's centre of gravity in JSBSim. These forces, the neutral-stick rotation assist and automatic arrest are gameplay approximations; the ships do not pitch or heave.
+
+To re-export the mesh, textures and collision grid together from Blender 5.3, run from the repository root:
+
+```sh
+blender -b --factory-startup --disable-autoexec carrier.blend --python-exit-code 1 --python tools/carrier.py
+npm run wasm
+```
+
+This rebuilds `src/carrier.glb` and `src/carrier.bin` without saving over `carrier.blend`. If you move the wires or shuttle, update their coordinates in `src/carrier.rs` and run `cargo test carrier::`.
+
+### Kite stores and effects
+
+`fighter.blend` is the clean design. `fighter-armed.blend` adds a removable **Underwing** collection. Keep the `Kite.Outer.L/R` and `Kite.Inner.L/R` origins paired with their launchers: they locate each release in the game. To update just `src/stores.glb` without re-exporting the airframe:
+
+```sh
+blender -b --disable-autoexec fighter-armed.blend --python-exit-code 1 --python tools/stores.py
+npm run wasm
+```
+
+`src/weapons.rs` steps each missile at 120 Hz. It inherits the aircraft's velocity and rotation at the rail, drops clear, ignites, boosts, sustains and coasts. Steering is rate-limited, drag depends on air-relative velocity and altitude, and gravity acts throughout. A swept nose test checks the carrier grid, terrain and sea. These are gameplay approximations; the loadout does not change the jet's JSBSim mass or drag tables.
+
+`src/effects.wgsl` integrates light through a turbulent rocket plume. Impacts combine a fast flash, expanding pressure ring, rolling fireballs, spinning pieces and sparks. A water strike drives spray and the wave field instead of starting a fire. On solid surfaces, `src/fire.wgsl` combines nearby sources into one volume. Each sample accumulates smoke density and heat before shading, so the flame cools into smoke as it rises in the wind. The fire dies down over 11 seconds; the last smoke drifts away and the scorch remains until reset.
+
+The three WebP atlases in `public/materials` were graded and packed from Unity's [CC0 VFX sequences](https://unity.com/blog/engine-platform/free-vfx-image-sequences-flipbooks): Explosion00, Explosion01, Flame03 and DiscSmoke01. The shader interpolates adjacent frames and decodes the cube-root-encoded HDR colours. References: [EOD detonation footage](https://www.dvidshub.net/video/792226/eod-detonation), [ground explosion timing](https://realtimevfx.com/t/ground-explosion-unreal-niagara/24087) and [fire and ember shading](https://80.lv/articles/creating-a-campfire-vfx-in-ue4).
+
+### Forests, rocks and model detail
+
+At startup `src/forest.rs` and `src/rocks.rs` scatter trees and boulders in 256 m patches using the same habitat rules as the terrain. `src/canopy.rs` builds eight conifer and broadleaf silhouettes with filtered coverage. Trees transition from three overlapping planes to one, then thin into the painted canopy from 480 m to 2.45 km at full detail. Boulders morph through three meshes and thin from 240 m to 1.6 km. Both are visual only: the jet passes through them and the sea mirror uses the underlying terrain.
+
+`src/mesh.rs` drops small jet fittings and selects four levels of carrier detail by projected size, independently for the camera and sea mirror. The design draws on [Guerrilla's procedural placement in Horizon Zero Dawn](https://www.guerrilla-games.com/read/gpu-based-procedural-placement-in-horizon-zero-dawn) and [GPU Gems 2 on terrain morphing](https://developer.nvidia.com/gpugems/gpugems2/part-i-geometric-complexity/chapter-2-terrain-rendering-using-gpu-based-geometry). This smaller, repeating world allows placement to run once on the CPU.
+
+### Interactive water
+
+Press **O** to follow the beach along the runway, or **C** twice from there for a side view. `src/terrain.rs` measures distance to the coast across the repeating map. Sheltered, low-lying shores turn into sand and gently sloping shallows, while steep headlands stay rocky. The airfield keeps its original grade.
+
+`src/surf.wgsl` sends wave sets toward shore, shortening their spacing as they approach. Foam gathers on the crests, washes up the beach and retreats over darker wet sand. Enclosed coves get weaker surf. The same grid that carries the aircraft wake also displaces nearby swells and breakers. Beyond 276 m the ocean keeps its animated shading without the extra geometric detail.
+
+Press **J** for a low pass, then **C** three times for the Wake view. The jet pushes down a narrow strip of water, raising ridges on either side. The pressure footprint sweeps the flight path between steps, grows with speed and thrust, and fades to zero at 32 m. A crash drives a trough and an outward wave at the first point of contact. Subsequent contacts along the wreckage path disturb the same water.
+
+`src/water.rs` keeps a 256 × 256 patch at 1 m spacing. It moves by whole cells, retaining waves at their world positions even across the map seam. `src/water.wgsl` advances a damped wave equation at 60 Hz with a five-point stencil, a shoreline mask and absorbing edges. Two alternating RGBA16F textures hold height, vertical velocity, foam and wetness (1 MiB total). The GPU displaces the mesh and derives normals from neighbouring heights. Airborne spray shares the pressure impulses without reading heights back from the GPU. The patch stops running ten seconds after the last disturbance.
+
+This is a one-way surface response: collision, buoyancy and drag still use mean sea level. A height field cannot represent overturning waves or airborne spray. See [Chentanez and Müller on height-field dynamics](https://matthias-research.github.io/pages/publications/hfFluid.pdf) and [Ottosson on local water interaction](https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/water-interaction-ottosson-bjorn.pdf) for the approaches behind the solver and moving grid.
+
+### Impacts
+
+Press **J** and hold **W** to hit the water, or hold **E** from the low pass to catch a wingtip. After impact, press **Space** to return to the nearest carrier or **R** for the runway.
+
+On a crash, JSBSim hands the jet's velocity, attitude and rotation to `src/crash.rs`. Motion continues in real time at 120 Hz. Speed into and along the surface determines which of the jet's 13 sections break away. Sections near the point of impact tend to separate first. Off-centre hits impart spin, glancing hits carry debris downrange, and hard ground contacts crush sections along the contact normal. Water drag increases with immersion. A gentle ditch can leave the aircraft intact and floating; detached pieces sink. `src/crash.wgsl` shades solid debris and the dust, sparks, fire and drifting smoke from ground impacts.
+
+Visual references: [Sandia's F-4 barrier test](https://www.sandia.gov/news/videos/legacy-footage/) for rapid crushing, the [NASA/FAA 720 controlled impact](https://commons.wikimedia.org/wiki/File:Controlled_Impact_Demonstration_2.ogv) for sliding and ignition, and the [Coast Guard recording of Flight 1549](https://commons.wikimedia.org/wiki/File:Flight1549CrashAndRescue.ogv) for spray trailing a shallow entry. The contact shapes and failure thresholds are gameplay approximations, not a calibrated structural model.
+
+### Anti-aliasing, reflections and shadows
+
+Press **J** to skim the channel. Look below the jet for its reflection and to the right for its shadow. Pull up gently within a few seconds: this is a trimmed flight, not an altitude hold. **O** returns to 800 ft, where the reflected jet normally falls below the chase camera's field of view.
+
+The main view combines 4× MSAA with eight subpixel offsets. `src/temporal.rs` tracks camera motion across map seams separately from the jet. `src/optics.wgsl` selects the nearest covered depth sample, rejects mismatched history and limits previous color against the current 3 × 3 neighborhood. Rapid motion and heat distortion reduce history weight. Camera changes, resets and resizing clear history.
+
+The sea uses a single-sample planar reflection of the terrain, ships, aircraft and low-altitude exhaust. Its viewport shrinks from at most 1,024 × 640 with projected resolution and the distance to the nearest possible water. Reflected clouds use one quarter of each active dimension. The renderer filters just the active region through six mip levels. Roughness and pixel footprint soften the reflection, and distant water blends to sky from 5.5 to 10 km. Beyond that range the mirror pass is skipped. Unresolved wave bands also stop sampling. The approach draws on [Epic's planar reflection controls](https://dev.epicgames.com/documentation/en-us/unreal-engine/planar-reflections-in-unreal-engine?application_version=5.4) and [The Technical Art of Sea of Thieves](https://dl.acm.org/doi/pdf/10.1145/3214745.3214820) for backlit crests and shallow-water color.
+
+`src/reflections.wgsl` also captures a 384 × 192 panoramic view at the jet using the terrain height field, sea and clouds. Glass and metal sample different levels of detail according to roughness. This approximates distant surroundings, not reflections of the jet in itself.
+
+### Lighting and engine effects
+
+Hold **Shift** for two seconds, then press **C** twice to see the exhaust from the side. As the engine spools up the petals narrow, then open in afterburner. Dry thrust produces hot metal and refractive shimmer rather than a sustained flame. `src/heat.rs` tracks the metal temperature: it climbs from dull red toward white in afterburner, settles at a level set by core RPM and augmentation, and cools by radiation, so red lingers after the throttle closes. The two visual nozzles share the F100's engine state.
+
+The renderer accumulates light in a linear, floating-point buffer. A 1,024² sun shadow map follows the moving control surfaces. Skylight, direct sunlight, cloud cover and reflected light affect the aircraft, sea and terrain. `src/scene.wgsl` drives the emissive turbine rings, navigation lights and beacon. `src/effects.wgsl` integrates emission through two bounded, turbulent exhaust volumes. Pressure and augmentation change the expansion and shock spacing. The alpha channel carries the heat-distortion mask. This is a visual approximation, not a compressible-flow solver.
+
+`src/optics.wgsl` isolates bright highlights with a soft threshold and spreads them over progressively smaller textures. Combining four blur scales gives small lights a tight glow and bright exhaust a wider halo. The shader adds bloom to the heat-distorted scene before filmic tone mapping, grades shadows cool and highlights warm, then converts to sRGB. The vignette darkens the edges after temporal anti-aliasing, so it stays fixed to the camera. The HUD is drawn separately.
+
+The visual references were [Microsoft Flight Simulator 2024's discussion of sky, cloud and light color](https://www.flightsimulator.com/msfs2024-preorder-now-available/) and its [SDK's heat-deformation materials](https://docs.flightsimulator.com/msfs2024/retail/devmode/editors/material-editor/the-material-inspector/). See also [GPU Gems on volume integration and blending](https://developer.nvidia.com/gpugems/gpugems/part-vi-beyond-triangles/chapter-39-volume-rendering-techniques).
+
+### Lens effects
+
+- Press **R** and hold **Shift** in Chase. Each loaded tyre throws grit from its contact point. Speed, strut compression, steering, slip, braking and the surface change the spray. Try the grass beside the runway for more dirt.
+- Press **J** and stay in Chase to fly through sea spray. Switch to Wide to see the same pass from outside the spray. A water impact also throws droplets from the strike point.
+- Press **K**, then **C** three times for Chase above the clouds. The flare follows the sun. The renderer samples brightness and depth across the solar disc, so clouds and solid objects can cut the flare.
+
+`src/flare.rs` precomputes pairs of internal reflections using [Lee and Eisemann’s first-order ray transfer method](https://publications.graphics.tudelft.nl/papers/335). The lens is based on the [22 mm Nakamura wide-angle prescription](https://github.com/mmp/pbrt-v4-scenes/blob/master/lenses/wide.22mm.dat), with a flat cover glass and a stopped-down iris. Each row of `SURFACES` gives signed radius and spacing in mm, refractive index, and a simulated coating wavelength in nm (zero skips reflection). The model estimates the size, position, light density and colour spread of each ghost. It is not a calibrated replica of a particular camera.
+
+`src/lens.wgsl` clips those reflections against the pupils and iris and adds veiling glare and a [seven-blade sunstar](https://phillipreeve.net/blog/best-lenses-for-sunstars/). Just beyond the frame it estimates sunlight from cloud transmission and the nearest edge’s depth. Once the bloom pyramid is built, `src/optics.rs` reuses its quarter-resolution first level for the flare. The result is added in linear light before filmic tone mapping, so bright clouds wash out faint reflections.
+
+`src/spray.rs` advances up to 2,048 wind- and gravity-driven particles. `src/lens.rs` tests their paths against a moving plane one metre in front of the active camera. Only incoming crossings inside the frame leave marks. Water refracts the scene and runs with gravity and airflow; grit sticks and fades. Pausing freezes the marks. Changing cameras clears the glass but not the airborne particles; resetting clears both. `src/lens.wgsl` draws up to 144 marks after temporal reconstruction, outside its history and below the HUD.
+
+Future weather can emit nearby rain with `Spray::emit(Material::Water, position, velocity)` in world metres and m/s. A weather solver that already tracks drops can instead pass each world-space segment to `Lens::intercept` after `Lens::advance` and retire the drop on a hit. For an already resolved hit, `Lens::deposit` accepts a material, top-left-origin viewport fractions, relative velocity in camera axes (right, down, forward) and a variation seed in [0, 1). No rain source runs by default.
+
+### Contrails and wing vapor
+
+- **K** starts a new, trimmed cruise flight. Allow a few seconds for the wake to develop, then roll for half a second and pull up to see it curve. The initial gap is hot exhaust that has not cooled enough to freeze.
+- **O** returns to the warm coast. Pull **S** for about 0.6 seconds for short wingtip wisps. Even at full afterburner, level flight here should not leave long white ice trails.
+
+`src/wake.rs` runs on the 120 Hz flight clock. The [Schmidt–Appleman criterion](https://elib.dlr.de/32128/1/mz-96.pdf) tests whether a mixing line reaches liquid saturation. The slope uses static pressure, 1.24 kg water per kg fuel, 43 MJ/kg fuel and the ratio of useful propulsive power to fuel power (bounded during transients). Temperature and pressure come from JSBSim; humidity is a synthetic marine layer and upper-level moisture bands moving with the mean wind, not live weather.
+
+The model uses [Schumann et al.'s measured dilution law](https://elib.dlr.de/8918/1/at-env-3097-1998.pdf) to estimate cooling, entrained air and plume radius. Below the freezing threshold it estimates available ice from the water budget relative to ice saturation. Subsaturated air erodes a trail; ice-supersaturated air can sustain it. A separate wingtip calculation uses lift-derived circulation, an assumed 28 cm vortex core and adiabatic expansion. It produces transient liquid condensation, not engine smoke.
+
+The renderer deposits paired particles in unwrapped, wind-relative coordinates, estimates vortex descent and draws depth-tested billboards with volume noise and atmospheric attenuation. Switching cameras preserves the wake, pausing freezes it and resetting clears it. The particle budget retains at most 45 seconds of wake; that is a rendering limit, not a prediction of real contrail lifetime. Crystal size, mixing, vortex decay and light scattering are approximations. See [Schumann & Heymsfield on contrail evolution](https://journals.ametsoc.org/view/journals/amsm/58/1/amsmonographs-d-16-0005.1.xml).
+
+### Volumetric weather
+
+Press **O** and hold **Shift** for two seconds. About a second into that, pull **S** for 1.4 seconds, then release and climb straight ahead. Look for fog against the lower slopes, cloud bases around 3,000 ft and a brief loss of visibility as the jet passes through the cloud ahead.
+
+`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. The clouds and fog drift with the configured mean wind and pause with the flight. The sun is fixed and clouds translate without growing or dissipating.
+
+Each frame, a WebGPU compute pass ray-marches the first 18 km for one cell in every 2 × 2 block and reprojects the rest from the previous frame. It stores accumulated light and transmittance at 16 distances along each ray in the selected cloud grid, with longer steps below the cloud base. Surfaces sample at their own distance, so a cloud behind a ridge cannot wash out that ridge. Above the cloud tops, a second, coarser integration extends the visible deck toward the curved horizon, up to 78 km. The reduced resolution and approximate multiple scattering keep the cost down, at the expense of softer detail at cloud edges.
+
+References: Guerrilla's [Nubis](https://advances.realtimerendering.com/s2017/Nubis%20-%20Authoring%20Realtime%20Volumetric%20Cloudscapes%20with%20the%20Decima%20Engine%20-%20Final%20.pdf) for cloud shaping, [Frostbite's sky and cloud rendering](https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/s2016_pbs_frostbite_sky_clouds.pdf) for light integration, and [Epic's volumetric cloud guide](https://dev.epicgames.com/documentation/unreal-engine/volumetric-cloud-component-in-unreal-engine?lang=en-US) for shadow caching.
+
+## Flight audio
+
+Press **M** to mute or unmute. With headphones, start on the carrier (**1**) and listen for machinery and water near the island. Hold **Shift** for the catapult release and shuttle run. On a carrier approach (**2** or **3**), the cable snaps taut and pays out only when the hook catches. Press **R** to compare the quieter airfield. Steer with **A / D** or brake with **X** to hear the tires scrub. As speed rises the taxi sound blends into runway rumble, with bumps spaced like the six-metre slabs on land, not on deck. The rolling sound follows strut compression and falls away as the wheels unload. **T** sets up a runway landing: listen for the main wheels chirping and the nose settling separately.
+
+Hold **Shift** to spool up through dry thrust into afterburner. `src/audio.ts` tracks intake and turbine pitch from core RPM, exhaust from net thrust and burner ignition, roar and crackle from actual augmentation and power. Dynamic pressure drives wind speed and level. Sideslip shifts the stereo image, while flap and speed brake deflection, incidence and load increase buffet. **L** starts the gear hydraulics and the latches sound as the gear unlocks and seats. **C** changes the balance: Chase emphasizes exhaust, Nose muffles the engine and Gear brings the wheels forward. On a crash the flight mix fades out for the impact. Reset stops any remaining effects.
+
+`src/view.rs` puts the airframe, intake, two nozzles, three wheel assemblies, apron and nearest ship into the rendered camera's coordinates. Web Audio renders each direct and reflected path separately through headphone HRTFs. The intake and exhaust project in opposite cones. Path length and JSBSim air temperature set propagation time. Moving paths change pitch through the delay line; a camera cut fades across the jump instead of bending pitch. Wind and Nose-view canopy vibration stay local to the listener. An impact stays at the contact point as the camera moves.
+
+`src/acoustics.rs` traces the direct rays against the periodic collision surface and estimates fuselage shadow with an ellipsoid. For each aircraft emitter it mirrors the source across a local surface plane, checks both ray segments and sends the virtual source position, gain and filter cutoff to the mixer. Steel, pavement, earth and mean sea level have different responses. Sixteen outward rays pick a later scattered return on each side from features such as the carrier tower or a hillside. This is a single-bounce height-field approximation, not a full wave simulation: there is no diffraction, individual foliage, moving wave geometry or room reverb. Muting skips the ray pass.
+
+The 17 loops in `public/audio` have equal-power edits and 150 ms of wrapped audio at each end. At decode time the mixer blends the matching continuation back into the first 75 ms with complementary weights. This preserves the period and avoids doubling correlated samples. Impacts, tire chirps, latches, struts, slab joints, burner ignition, the shuttle and arresting cable are one-shots. The compressor crossfades with the idle turbine as RPM rises. The canopy layer combines glider airflow and engine-test vibration; the deck and catapult combine wave, landing gear and engine recordings with synthesized machinery and metal resonances.
+
+The missile sounds use recordings, not oscillators. The rail click precedes the ignition roar. The motor loop follows the strongest audible missile. The impact mix combines a sharp crack, low-frequency body, stereo reflections and delayed falling metal. Distance rolls off the highs and delays the report. A separate fire loop follows the location and intensity of the burn, so a salvo does not stack identical loops.
+
+`wire.mp3` uses the hook catch, line pulling taut and reel payout from a land-based arrestment at MCAS Yuma. The edit combines the cable-side recordings around 00:25 and 00:30 with the reel recording at 00:32–00:38, shortened to fit the carrier stop. The mixer plays it once on hook engagement, lowers the tire noise during arrest and fades the payout as the jet slows below 24 kt.
+
+Recordings were excerpted, filtered, levelled and layered for the simulator. The Freesound sources are [CC0](https://creativecommons.org/publicdomain/zero/1.0/). The F110 test is a public-domain U.S. Air Force recording, not the exact F100 engine modelled by JSBSim.
+
+| Audio | Recordings |
+| --- | --- |
+| Lock and release | [Radio Roger](https://freesound.org/people/areniporgen/sounds/700160/) by areniporgen and [DSLR Camera Shots](https://freesound.org/people/qubodup/sounds/238958/) by qubodup |
+| Ignition and motor | [Missile launch at LC-33](https://www.dvidshub.net/video/795674/missile-launch-lc-33) by John Drew Hamilton, White Sands Missile Range Public Affairs, via DVIDS (public domain), [Rocket Launch](https://freesound.org/people/qubodup/sounds/840511/) by qubodup and [Firework Launch (2)](https://freesound.org/people/LukaCafuka/sounds/750685/) by LukaCafuka |
+| Missile impact | [Mountain blast](https://freesound.org/people/felix.blume/sounds/251401/) and [open mine blast](https://freesound.org/people/felix.blume/sounds/475780/) by felix.blume, [Explosion with debris](https://freesound.org/people/sidohzen/sounds/165808/) by sidohzen and [Scrap metal dropping](https://freesound.org/people/SamsterBirdies/sounds/587443/) by SamsterBirdies |
+| Fire | [Bonfire](https://freesound.org/people/yaros_nov/sounds/434026/) by yaros_nov, [Fire Crackle and Flames 001](https://freesound.org/people/TheWoodlandNomad/sounds/363093/) by TheWoodlandNomad and [Fire ambience](https://freesound.org/people/ahriik/sounds/508110/) by ahriik |
+| Airfield | [Small island airport](https://freesound.org/people/Anya_Media/sounds/873190/) by Anya_Media and [Runway Ambience](https://freesound.org/people/clif_creates/sounds/251977/) by clif_creates |
+| Taxi, runway, tire scrub | [Tires car without an engine](https://freesound.org/people/petruchio_ru/sounds/188507/) by petruchio_ru and [Screeching tyres](https://freesound.org/people/johnnydekk/sounds/614627/) by johnnydekk |
+| Touchdown | [Airplane Tire Skid](https://freesound.org/people/craigsmith/sounds/479498/) by craigsmith |
+| Arresting wire | [Arrestment At Marine Corps Air Station Yuma](https://www.dvidshub.net/video/484923/arrestment-marine-corps-air-station-yuma) by Cpl. Charnelle Smith, U.S. Marine Corps, via DVIDS (public domain) |
+| Hydraulics | [Landing gear](https://freesound.org/people/Ramstar757/sounds/763119/) by Ramstar757 |
+| Turbine, intake | [Belgian F‑16 startup and idle](https://freesound.org/people/ikbenraar/sounds/322178/) by ikbenraar |
+| Turbine, exhaust, afterburner | [177th Fighter Wing F110 engine test](https://commons.wikimedia.org/wiki/File:General_Electric_F110-GE-100_-_177th_Fighter_Wing_gas_turbine_engine_testing.ogv) by Andrew Moseley, New Jersey Air National Guard |
+| Exhaust | [F16 takeoff 1](https://freesound.org/people/Sandermotions/sounds/275990/) by Sandermotions |
+| Afterburner | [Two Royal Dutch Air Force F‑16s](https://freesound.org/people/Rudmer_Rotteveel/sounds/343746/) by Rudmer_Rotteveel |
+| Wind, buffet | [Heavy gusts of wind](https://freesound.org/people/SamsterBirdies/sounds/565140/) by SamsterBirdies and [Aircraft-Glider](https://freesound.org/people/craigsmith/sounds/437745/) by craigsmith |
+| Terrain impact | [Large explosion](https://freesound.org/people/SamsterBirdies/sounds/592000/) by SamsterBirdies, [Real explosion recording](https://freesound.org/people/modusmogulus/sounds/784163/) by modusmogulus and [S17-28 Large explosion with debris](https://freesound.org/people/craigsmith/sounds/674899/) by craigsmith |
+| Water impact | [5 meters dive](https://freesound.org/people/bruno.auzet/sounds/529794/) by bruno.auzet, [Crashing Waves into Rocks 1](https://freesound.org/people/amholma/sounds/376799/) by amholma and [water movements big splashes and waves](https://freesound.org/people/kyles/sounds/637952/) by kyles |
+
+The appearance of U.S. Department of War (DoW) visual information does not imply or constitute DoW endorsement.
+
+## Materials
+
+The nine JPEGs in `public/materials` are original 1K downloads from [Poly Haven](https://polyhaven.com/license) under [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+
+| Material | Use |
+| --- | --- |
+| [Rock Face 03](https://polyhaven.com/a/rock_face_03) | Triplanar cliffs and wet shoreline |
+| [Aerial Grass Rock](https://polyhaven.com/a/aerial_grass_rock) | Vegetation on gentler slopes |
+| [Coast Sand Rocks 02](https://polyhaven.com/a/coast_sand_rocks_02) | Beach and shallow seabed |
+
+Each set includes diffuse, OpenGL normal and packed ambient occlusion, roughness and metallic maps. `src/materials.ts` decodes the terrain scans locally at their native 1,024 px resolution with eleven mip levels. The shader blends triplanar rock, grass and sand using texture gradients and GGX lighting. Fine surface grain fades out first; distant terrain uses the broad biome color without the scan lookups. No external asset service is required during flight.
+
+## Verify and build
+
+```sh
+npm test
+cargo test
+cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -- -D warnings
+npm run build
+npm run preview
+```
+
+## Deployment
+
+Vector is a static site. It needs HTTPS for WebGPU, but no backend, API keys or runtime configuration. Use a WebGPU-capable browser with hardware acceleration. `localhost` also works for testing.
+
+### Vercel
+
+1. In [Vercel → New Project](https://vercel.com/new), import `obliqueco/flight` or your own fork.
+2. Keep the project root at `./` and select Node.js 24.x. Leave the build overrides off. `vercel.json` selects Vite, installs with `npm ci`, runs `bash tools/build-site.sh` and publishes `dist/`. The Linux build sets up Rust, the WebAssembly target and the matching `wasm-bindgen` CLI. The JSBSim module is already built. Blender files are excluded from upload.
+3. Choose **Deploy** when ready. Open the resulting HTTPS URL in Chrome, press **4** and check that the three fighters appear, sound starts and mouse steering works.
+
+### Static build
+
+[Build Vector](https://github.com/obliqueco/flight/actions/workflows/build.yml) tests the project and packages **vector-site** on pushes to `main` or manual runs. This workflow does not publish. The ZIP contains the contents of `dist/`, ready for HTTPS hosting at `/` or a subdirectory ending in `/`. Keep the JSBSim files, sources and licenses together. Serve `.wasm` as `application/wasm` and `.mjs` as JavaScript. Only the hashed files in `assets/` should be cached as immutable.

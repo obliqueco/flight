@@ -1,11 +1,13 @@
 {
   "name": "vector-flight",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "wasm": "cargo build --locked --target wasm32-unknown-unknown --release && wasm-bindgen target/wasm32-unknown-unknown/release/vector.wasm --target web --out-dir src/pkg",
     "dev": "npm run wasm && vite",
     "build": "npm run wasm && svelte-check && vite build",
+    "postbuild": "node -e \"require('node:fs').copyFileSync('LICENSE', 'dist/LICENSE.txt')\"",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "jsbsim": "bash public/jsbsim/source/build.sh \"$PWD/target/fdm\""
