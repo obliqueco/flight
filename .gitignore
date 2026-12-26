@@ -1,0 +1,12 @@
+node_modules
+target
+src/pkg
+dist
+.DS_Store
+.env
+.env.*
+!.env.example
+.wrangler/
+.dev.vars
+.dev.vars.*
+*.blend[0-9]*

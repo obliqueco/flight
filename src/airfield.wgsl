@@ -1,0 +1,104 @@
+fn stripe(distance_to_line:f32,half_width:f32,aa:f32)->f32{
+    return (1.-smoothstep(half_width-aa,half_width+aa,abs(distance_to_line)))*min(1.,half_width/aa);
+}
+
+fn runway_number(p:vec2f,north:bool,aa:f32)->f32{
+    let x=select(p.x,-p.x,north);
+    let q=vec2f(abs(x)-5.,p.y);
+    let vertical=stripe(abs(q.x)-3.,.66,aa)*stripe(q.y,8.,aa);
+    let horizontal=stripe(q.x,3.65,aa)*stripe(min(abs(q.y),abs(abs(q.y)-8.)),.85,aa);
+    if(north && x<0.){return stripe(q.x,.78,aa)*stripe(q.y,8.8,aa);}
+    let missing=!north && ((x<0. && q.x<0.) || (x>=0. && q.x>0. && q.y>0.));
+    return max(horizontal,select(vertical,0.,missing));
+}
+
+fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec3f{
+    let footprint=max(length(px),length(py));
+    let x=abs(p.x);
+    let end=f.field.y-abs(p.y);
+    let aa=clamp(footprint*.38,.025,2.);
+    let wide=clamp(.6*(abs(px.xz)+abs(py.xz)),vec2f(.02),vec2f(2.));
+    let patches=noise(p*.052);
+    var base=vec3f(0.);
+    var tilt=vec2f(0.);
+    var rough=.95;
+    let taxi=abs(p.x-122.);
+    let exit=abs(fract((p.y+340.)/680.)-.5)*680.;
+    let connector=p.x>28. && p.x<122. && exit<14.;
+    let apron=p.x>110. && p.x<202. && abs(p.y-1790.)<250.;
+    let taxiway=(taxi<14. && abs(p.y)<2054.) || apron || connector;
+    let runway=x<36. && end>=0.;
+    var lights=vec3f(0);
+    let paved=runway || taxiway || (x<43. && end> -76.);
+    if(f.eye.y<0.){
+        return land_light(select(vec3f(.11,.12,.02),vec3f(.1),paved),vec3f(0,1,0),beam);
+    }
+    if(paved){
+        let grit=ground(p/2.7,6,px.xz/2.7,py.xz/2.7);
+        let grain=clamp(3.4*dot(grit.base,vec3f(.33)),0.,1.);
+        let seam=abs(fract(p/6.+.5)-.5)*6.;
+        let joints=stripe(min(seam.x,seam.y),.022,aa);
+        let tile=hash(floor(p/6.));
+        base=vec3f(.118,.117,.113)*(.55+.6*grain+.24*patches+.12*tile-.3*joints);
+        tilt=.22*grit.normal.xy;
+        rough=.74;
+        var white=0.;
+        var gold=0.;
+        if(runway){
+            let rubber=exp(-.21*pow(abs(x-1.65),2.))+.37*exp(-.55*abs(x-5.));
+            let scuffs=noise(p*vec2f(3.,.043));
+            base*=1.-.62*rubber*scuffs*smoothstep(55.,360.,end)*(1.-smoothstep(410.,1340.,end));
+            white=stripe(x-32.,.36,wide.x);
+            if(end>119.){
+                let dash=abs(fract((p.y+15.)/60.)-.5)*60.;
+                white=max(white,stripe(x,.46,wide.x)*stripe(dash,15.,wide.y));
+                white=max(white,stripe(x-13.,3.4,wide.x)*stripe(end-320.,23.,wide.y));
+                let bars=stripe(abs(x-13.)-1.55,.78,wide.x);
+                white=max(white,bars*stripe(min(abs(end-160.),min(abs(end-475.),abs(end-625.))),12.,wide.y));
+            }else{
+                white=max(white,stripe(end-3.,1.,aa));
+                let keys=stripe(fract(x/4.)-.5,.255,wide.x/4.);
+                if(x>3. && x<31.){white=max(white,keys*stripe(end-28.,15.,wide.y));}
+                white=max(white,runway_number(vec2f(p.x,end-80.),p.y<0.,aa));
+            }
+            if(exit<32. && p.x>2. && p.x<32.){
+                gold=stripe(length(vec2f(p.x-32.,exit-30.))-30.,.19,aa);
+            }
+        }else if(taxiway){
+            if(abs(p.y)<2040.){gold=stripe(taxi,.2,wide.x);}
+            if(p.x<122.){gold=max(gold,stripe(exit,.2,aa));}
+            if(exit<12.){gold=max(gold,stripe(abs(p.x-79.)-1.,.23,aa));}
+            if(apron && p.x>121. && p.x<187.){
+                gold=max(gold,stripe((fract(p.y/60.)-.5)*60.,.16,aa));
+            }
+        }else{
+            base*=.73;
+            if(end<0. && x<26.){gold=stripe((fract((end+.7*x)/24.)-.5)*24.,.8,aa);}
+        }
+        let wear=.72+.28*grain;
+        base=mix(base,vec3f(.76,.77,.70)*wear,white);
+        base=mix(base,vec3f(.93,.53,.046)*wear,gold);
+    }else{
+        let coarse=ground(p/41.,3,px.xz/41.,py.xz/41.);
+        base=coarse.base;
+        tilt=.4*coarse.normal.xy;
+        let detail=1.-smoothstep(.28,2.7,footprint);
+        if(detail>0.){
+            let fine=ground(p/7.3,3,px.xz/7.3,py.xz/7.3);
+            base=mix(base,fine.base,.45*detail);
+            tilt+=.45*fine.normal.xy*detail;
+        }
+        let cut=fract((p.x+.15*p.y)/17.);
+        base*=mix(vec3f(.50,.86,.40),vec3f(.78,1.,.52),patches)*(.92+.12*step(.5,cut));
+    }
+    if(end>0. && abs(x-33.5)<2.){
+        let lamp=length(vec2f(x-33.5,(fract(p.y/48.+.5)-.5)*48.));
+        lights=vec3f(1.15,1.07,.89)*stripe(lamp,.20,aa);
+    }
+    if(abs(end-5.)<2. && x<34.){
+        let lamp=length(vec2f((fract(x/3.5+.5)-.5)*3.5,end-5.));
+        lights=select(vec3f(.08,1.6,.42),vec3f(2.,.06,.03),view.z*p.y<0.)*stripe(lamp,.25,aa);
+    }
+    let normal=normalize(vec3f(tilt.x,1.,-tilt.y));
+    return lights+base*vec3f(.29,.40,.56)+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,sun)));
+}

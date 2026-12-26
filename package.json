@@ -1,0 +1,23 @@
+{
+  "name": "vector-flight",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "cargo build --locked --target wasm32-unknown-unknown --release && wasm-bindgen target/wasm32-unknown-unknown/release/vector.wasm --target web --out-dir src/pkg",
+    "dev": "npm run wasm && vite",
+    "build": "npm run wasm && svelte-check && vite build",
+    "preview": "vite preview",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "jsbsim": "bash public/jsbsim/source/build.sh \"$PWD/target/fdm\""
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6.2.4",
+    "lucide-svelte": "^1.0.1",
+    "prettier": "^3.10.3",
+    "prettier-plugin-svelte": "^4.2.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  }
+}

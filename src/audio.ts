@@ -1,0 +1,827 @@
+import type { Flight } from "./flight";
+import type { WeaponState } from "./weapons";
+
+const unit = (value: number) => Math.min(1, Math.max(0, value));
+
+export function blendWrap(samples: Float32Array, start: number, end: number) {
+  const fade = Math.min(
+    Math.floor(start / 2),
+    samples.length - end,
+    end - start,
+  );
+  for (let i = 0; i < fade; i++) {
+    const t = 0.5 - 0.5 * Math.cos((Math.PI * i) / fade);
+    samples[start + i] = (1 - t) * samples[end + i] + t * samples[start + i];
+  }
+}
+
+export function flightMix(
+  flight: Flight,
+  camera: number,
+  onDeck = !!flight.deck,
+) {
+  const nose = camera === 1;
+  const jet = nose ? 0.54 : 1.12;
+  const intake = nose ? 0.55 : 1.14;
+  const gear = nose ? 0.82 : camera === 4 ? 1.24 : 1.12;
+  const rpm = unit(flight.coreRpm / 100);
+  const spool = unit((flight.coreRpm - 53) / 47);
+  const compressor = unit((spool - 0.24) / 0.65);
+  const power = flight.enginePower;
+  const burn = flight.pose[11] * Math.sqrt(power);
+  const density = flight.pose[6] / (287.05 * flight.pose[5]);
+  const air =
+    Math.min(1.7, Math.sqrt(Math.max(0, flight.pressure) / 26000)) *
+    Math.sqrt(unit(density / 1.225));
+  const brake = Math.sin(flight.surfaces[4]);
+  const flap = Math.sin(flight.surfaces[0]);
+  const buffet = unit(
+    0.85 * brake +
+      0.36 * flight.gearPosition +
+      0.6 * flap +
+      unit((Math.abs(flight.alpha) - 0.16) / 0.22) +
+      0.1 * Math.max(0, Math.abs(flight.load - 1) - 1) +
+      2 * Math.abs(flight.beta),
+  );
+
+  const front = flight.pose[14];
+  const mains = flight.pose[15] + flight.pose[16];
+  const speed = flight.onGround ? flight.groundSpeed : 0;
+  const moving = unit((speed - 0.35) / 4);
+  const fast = unit(speed / 170);
+  const roll = moving * Math.sqrt(unit((mains + 0.5 * front) / 0.2));
+  const rollingGain = gear * roll * (flight.deck === "arrest" ? 0.7 : 1);
+  const transition = unit((speed - 8) / 50);
+  const lateral = Math.abs(
+    flight.east * Math.cos(flight.heading) -
+      flight.north * Math.sin(flight.heading),
+  );
+  const scrub = unit(
+    lateral / 2 +
+      Math.abs(flight.pose[17]) * unit(front / 0.08) +
+      flight.brakePressure * (0.52 + 0.22 * fast),
+  );
+  const travel = flight.gearPosition > 0 && flight.gearPosition < 1;
+  const still = 1 - unit(flight.groundSpeed / 85);
+
+  return {
+    deck: flight.deck,
+    cutoff: nose ? 1350 + 950 * power : 3700 + 7100 * spool + 4100 * burn,
+    pan: Math.max(-0.45, Math.min(0.45, 3 * flight.beta)),
+    gearCutoff: nose ? 1650 : camera === 4 ? 14000 : 7200,
+    gear,
+    jet,
+    contact: {
+      mains: flight.onGround && mains > 0,
+      front: flight.onGround && front > 0,
+      sink: unit(-flight.climb / 5),
+      speed,
+      roll,
+      onDeck,
+    },
+    travel,
+    burning: burn > 0.07,
+    layers: {
+      turbine: {
+        gain: intake * rpm * (0.33 - 0.16 * compressor - 0.06 * burn),
+        rate: 0.62 + 0.46 * spool,
+      },
+      compressor: {
+        gain: intake * compressor * (0.23 + 0.11 * power),
+        rate: 0.57 + 0.45 * spool,
+      },
+      intake: {
+        gain: intake * rpm * (0.13 + 0.21 * spool),
+        rate: 0.74 + 0.62 * spool,
+      },
+      exhaust: {
+        gain: jet * (0.07 * rpm + 0.57 * Math.sqrt(power) - 0.15 * burn ** 2),
+        rate: 0.65 + 0.31 * spool + 0.13 * power,
+      },
+      afterburner: { gain: jet * 0.59 * burn, rate: 0.7 + 0.22 * burn },
+      crackle: {
+        gain: jet * 0.38 * burn ** 2,
+        rate: 0.76 + 0.38 * burn,
+      },
+      wind: {
+        gain:
+          air * (camera === 5 ? 0.012 : (nose ? 0.23 : 0.15) + 0.08 * buffet),
+        rate: 0.78 + 0.36 * air,
+      },
+      canopy: {
+        gain: nose
+          ? 0.12 * rpm +
+            0.2 * Math.sqrt(power) +
+            0.11 * air * buffet +
+            0.09 * roll
+          : 0,
+        rate: 0.75 + 0.27 * spool + 0.06 * roll,
+      },
+      buffet: {
+        gain: air * buffet * (nose ? 0.4 : 0.32),
+        rate: 0.68 + 0.23 * air,
+      },
+      airfield: { gain: (nose ? 0.026 : 0.08) * still, rate: 1 },
+      deck: { gain: (nose ? 0.036 : 0.115) * (0.24 + 0.76 * still), rate: 1 },
+      taxi: {
+        gain:
+          rollingGain * (0.15 + 0.09 * transition) * Math.sqrt(1 - transition),
+        rate: 0.56 + 0.87 * unit(speed / 50),
+      },
+      runway: {
+        gain: rollingGain * Math.sqrt(transition) * (0.23 + 0.28 * fast),
+        rate: (0.58 + 0.93 * fast) * (onDeck ? 1.14 : 1),
+      },
+      scrub: {
+        gain: rollingGain * scrub * (0.26 + 0.12 * fast),
+        rate: 0.64 + 0.31 * fast + 0.15 * scrub,
+      },
+      hydraulics: {
+        gain: travel ? gear * 0.18 : 0,
+        rate: flight.gearDown ? 0.94 : 1.1,
+      },
+    },
+  };
+}
+
+type Mix = ReturnType<typeof flightMix>;
+
+type Cue = {
+  name:
+    "chirp" | "strut" | "lightoff" | "latch" | "joint" | "catapult" | "wire";
+  gain: number;
+  rate: number;
+  front?: boolean;
+};
+
+export function flightCues(previous: Mix, mix: Mix) {
+  const cues: Cue[] = [];
+  const { contact, gear } = mix;
+  const spin = unit(contact.speed / 140);
+  const touchdown = contact.onDeck ? 0.5 * gear : gear;
+  if (contact.mains && !previous.contact.mains && contact.speed > 2) {
+    const sink = Math.max(previous.contact.sink, contact.sink);
+    cues.push(
+      {
+        name: "strut",
+        gain: touchdown * (0.16 + 0.45 * sink),
+        rate: 1.08 - 0.22 * sink,
+      },
+      { name: "chirp", gain: touchdown * 0.4 * spin, rate: 0.8 + 0.23 * spin },
+    );
+  } else if (contact.front && !previous.contact.front && contact.speed > 2) {
+    cues.push({
+      name: "strut",
+      gain: touchdown * 0.32 * spin,
+      rate: 1.38,
+      front: true,
+    });
+  }
+  if (mix.burning && !previous.burning) {
+    cues.push({ name: "lightoff", gain: mix.jet * 0.55, rate: 1 });
+  }
+  if (mix.deck === "launch" && previous.deck === "ready") {
+    cues.push({ name: "catapult", gain: gear * 0.78, rate: 1 });
+  }
+  if (mix.deck === "arrest" && previous.deck !== "arrest") {
+    cues.push({
+      name: "wire",
+      gain: gear * (0.28 + 0.42 * spin),
+      rate: 1,
+    });
+  }
+  if (mix.travel !== previous.travel) {
+    cues.push({
+      name: "latch",
+      gain: gear * (mix.travel ? 0.26 : 0.42),
+      rate: mix.travel ? 1.16 : 0.93,
+    });
+  }
+  return cues;
+}
+
+async function loadClip(context: AudioContext, name: string) {
+  const response = await fetch(`./audio/${name}.mp3`);
+  if (!response.ok) throw new Error(`Unable to load ${name} audio`);
+  return context.decodeAudioData(await response.arrayBuffer());
+}
+
+const firstSource = 8;
+const mounted = 7;
+const sourceCount = mounted + 2;
+const shadows = firstSource + sourceCount * 3;
+const returns = shadows + sourceCount;
+const surface = returns + (mounted + 2) * 5;
+
+function spatialScene(context: AudioContext, output: GainNode) {
+  const lowpass = () =>
+    new BiquadFilterNode(context, {
+      type: "lowpass",
+      frequency: 18000,
+      Q: -3,
+    });
+  const engine = lowpass();
+  const gear = lowpass();
+  const airflow = new StereoPannerNode(context);
+  const cabin = new GainNode(context);
+  engine.connect(output);
+  gear.connect(output);
+  airflow.connect(output);
+  cabin.connect(output);
+
+  const mono = () =>
+    new GainNode(context, {
+      channelCount: 1,
+      channelCountMode: "explicit",
+    });
+  const scatter = mono();
+  const levels: AudioParam[] = [];
+  let camera = -1;
+  let resetAt = -Infinity;
+
+  function path(input: AudioNode, bus: AudioNode, options: PannerOptions) {
+    const node = new PannerNode(context, {
+      panningModel: "HRTF",
+      distanceModel: "inverse",
+      rolloffFactor: 0.65,
+      ...options,
+    });
+    const delay = new DelayNode(context, { maxDelayTime: 2.5 });
+    const filter = lowpass();
+    const level = new GainNode(context, { gain: 0 });
+    levels.push(level.gain);
+    input
+      .connect(delay)
+      .connect(filter)
+      .connect(node)
+      .connect(level)
+      .connect(bus);
+    let lastDelay = -1;
+
+    return (
+      frame: Float32Array,
+      index: number,
+      speed: number,
+      now: number,
+      cut: boolean,
+    ) => {
+      const reflected = index >= sourceCount;
+      const source = reflected ? index - sourceCount : index;
+      const offset = reflected
+        ? returns + 5 * source
+        : firstSource + 3 * source;
+      const x = frame[offset],
+        y = frame[offset + 1],
+        z = frame[offset + 2];
+      const distance = Math.hypot(x, y, z);
+      const shadow = reflected ? 0 : frame[shadows + source];
+      const gain = reflected ? frame[offset + 3] : 1 - 0.78 * shadow;
+      if (!gain || distance >= node.maxDistance) {
+        if (lastDelay >= 0) level.gain.setTargetAtTime(0, now, 0.025);
+        lastDelay = -1;
+        return;
+      }
+      const seconds = Math.min(delay.delayTime.maxValue, distance / speed);
+      const jump = cut || Math.abs(seconds - lastDelay) > 0.055;
+      const at = jump && lastDelay >= 0 ? now + 0.012 : now;
+      if (at > now) level.gain.setTargetAtTime(0, now, 0.002);
+      const move = (param: AudioParam, value: number, tau = 0.025) => {
+        if (jump) param.setValueAtTime(value, at);
+        else param.setTargetAtTime(value, at, tau);
+      };
+      move(node.positionX, x);
+      move(node.positionY, y);
+      move(node.positionZ, z);
+      if (options.coneInnerAngle) {
+        const sign = source === 1 ? -1 : 1;
+        let u = sign * frame[5],
+          v = sign * frame[6],
+          w = sign * frame[7];
+        if (reflected) {
+          const p = firstSource + 3 * source;
+          const a = frame[p] - x,
+            b = frame[p + 1] - y,
+            c = frame[p + 2] - z;
+          const dot =
+            (2 * (u * a + v * b + w * c)) /
+            Math.max(0.0001, a * a + b * b + c * c);
+          u -= dot * a;
+          v -= dot * b;
+          w -= dot * c;
+        }
+        move(node.orientationX, u);
+        move(node.orientationY, v);
+        move(node.orientationZ, w);
+      }
+      move(delay.delayTime, seconds, 0.065);
+      const air = 19000 / (1 + distance * 0.005);
+      const cutoff = reflected ? frame[offset + 4] : 19000 * 0.065 ** shadow;
+      move(
+        filter.frequency,
+        Math.min(air, cutoff, context.sampleRate * 0.48),
+        0.05,
+      );
+      level.gain.setTargetAtTime(
+        at < resetAt + seconds ? 0 : gain,
+        at,
+        jump ? 0.009 : 0.04,
+      );
+      lastDelay = seconds;
+    };
+  }
+
+  const direct: ReturnType<typeof path>[] = [];
+  const echoes: ReturnType<typeof path>[] = [];
+  function emitter(
+    bus: AudioNode,
+    refDistance: number,
+    options: PannerOptions = {},
+  ) {
+    const input = mono();
+    const properties = { refDistance, ...options };
+    direct.push(path(input, bus, properties));
+    if (direct.length <= mounted) {
+      echoes.push(path(input, bus, properties));
+      input.connect(scatter);
+    }
+    return input;
+  }
+
+  function stereo(left: AudioNode, right: AudioNode) {
+    const input = new GainNode(context, {
+      gain: 0.6,
+      channelCount: 2,
+      channelCountMode: "explicit",
+    });
+    const split = new ChannelSplitterNode(context, { numberOfOutputs: 2 });
+    input.connect(split);
+    split.connect(left, 0);
+    split.connect(right, 1);
+    return input;
+  }
+
+  const cone = { coneInnerAngle: 72, coneOuterAngle: 265, coneOuterGain: 0.43 };
+  const body = emitter(output, 27, { rolloffFactor: 0.4 });
+  const intake = emitter(engine, 27, { ...cone, coneOuterGain: 0.56 });
+  const leftJet = emitter(engine, 24, cone);
+  const rightJet = emitter(engine, 24, cone);
+  const leftMain = emitter(gear, 18);
+  const rightMain = emitter(gear, 18);
+  const front = emitter(gear, 18);
+  const apron = emitter(output, 130, {
+    distanceModel: "linear",
+    maxDistance: 570,
+    rolloffFactor: 1,
+  });
+  const deck = emitter(output, 48, {
+    distanceModel: "linear",
+    maxDistance: 360,
+    rolloffFactor: 1,
+  });
+  const walls = new GainNode(context);
+  walls.connect(output);
+  for (let i = 0; i < 2; i++)
+    echoes.push(path(scatter, walls, { refDistance: 29 }));
+  const paths = [...direct, ...echoes];
+
+  function position(frame: Float32Array, view: number, kelvin: number) {
+    const now = context.currentTime;
+    const speed = Math.sqrt(1.4 * 287.05 * Math.max(200, kelvin));
+    const cut = camera !== view;
+    if (cut) walls.gain.setTargetAtTime(view === 1 ? 0.16 : 0.85, now, 0.03);
+    for (let i = 0; i < paths.length; i++) paths[i](frame, i, speed, now, cut);
+    camera = view;
+  }
+
+  return {
+    engine,
+    gear,
+    airflow,
+    cabin,
+    body,
+    intake,
+    front,
+    apron,
+    deck,
+    position,
+    reset() {
+      camera = -1;
+      resetAt = context.currentTime;
+      for (const level of levels) {
+        level.cancelScheduledValues(resetAt);
+        level.setTargetAtTime(0, resetAt, 0.003);
+      }
+    },
+    exhaust: stereo(leftJet, rightJet),
+    mains: stereo(leftMain, rightMain),
+  };
+}
+
+function sampleLoop(
+  context: AudioContext,
+  buffer: AudioBuffer,
+  seconds: number,
+  bus: AudioNode,
+) {
+  const start = Math.round(0.15 * buffer.sampleRate);
+  const end = start + Math.round(seconds * buffer.sampleRate);
+  if (end >= buffer.length) throw new Error("Missing audio loop wrap");
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    blendWrap(buffer.getChannelData(channel), start, end);
+  }
+  const source = new AudioBufferSourceNode(context, {
+    buffer,
+    loop: true,
+    loopStart: start / buffer.sampleRate,
+    loopEnd: end / buffer.sampleRate,
+  });
+  const level = new GainNode(context, { gain: 0 });
+  source.connect(level).connect(bus);
+  source.start(0, source.loopStart);
+  return { source, level };
+}
+
+async function loadMixer(
+  context: AudioContext,
+  scene: ReturnType<typeof spatialScene>,
+) {
+  const {
+    engine,
+    gear,
+    airflow,
+    cabin,
+    body,
+    intake,
+    exhaust,
+    front,
+    mains,
+    apron,
+    deck,
+  } = scene;
+
+  async function loop(
+    name: keyof Mix["layers"],
+    seconds: number,
+    bus: AudioNode,
+  ) {
+    const buffer = await loadClip(context, name);
+    return { name, ...sampleLoop(context, buffer, seconds, bus) };
+  }
+
+  const [loops, chirp, strut, lightoff, latch, joint, catapult, wire] =
+    await Promise.all([
+      Promise.all([
+        loop("turbine", 11, intake),
+        loop("compressor", 9, intake),
+        loop("intake", 6, intake),
+        loop("exhaust", 7, exhaust),
+        loop("afterburner", 9, exhaust),
+        loop("crackle", 5, exhaust),
+        loop("wind", 17, airflow),
+        loop("canopy", 13, cabin),
+        loop("buffet", 13, body),
+        loop("airfield", 19, apron),
+        loop("deck", 15, deck),
+        loop("taxi", 5, front),
+        loop("runway", 7, mains),
+        loop("scrub", 5, mains),
+        loop("hydraulics", 3, body),
+      ]),
+      loadClip(context, "chirp"),
+      loadClip(context, "strut"),
+      loadClip(context, "lightoff"),
+      loadClip(context, "latch"),
+      loadClip(context, "joint"),
+      loadClip(context, "catapult"),
+      loadClip(context, "wire"),
+    ]);
+  const sounds = { chirp, strut, lightoff, latch, joint, catapult, wire };
+  const buses = {
+    chirp: mains,
+    strut: mains,
+    lightoff: exhaust,
+    latch: body,
+    joint: mains,
+    catapult: front,
+    wire: mains,
+  };
+  const active = new Map<AudioBufferSourceNode, GainNode>();
+  function play({ name, gain, rate, front: nose }: Cue, when: number) {
+    const source = new AudioBufferSourceNode(context, {
+      buffer: sounds[name],
+      playbackRate: rate,
+    });
+    const level = new GainNode(context, { gain });
+    source.connect(level).connect(nose ? front : buses[name]);
+    active.set(source, level);
+    source.onended = () => active.delete(source);
+    source.start(when);
+  }
+
+  let previous: Mix | undefined;
+  let lastTime = 0;
+  let distance = 0;
+  return (mix?: Mix) => {
+    const now = context.currentTime;
+    if (mix) {
+      engine.frequency.setTargetAtTime(mix.cutoff, now, 0.09);
+      airflow.pan.setTargetAtTime(mix.pan, now, 0.08);
+      gear.frequency.setTargetAtTime(mix.gearCutoff, now, 0.06);
+      if (previous) {
+        for (const cue of flightCues(previous, mix)) play(cue, now);
+        const { speed, roll, onDeck } = mix.contact;
+        if (
+          previous.deck === "arrest" &&
+          (mix.deck !== "arrest" || speed < 24)
+        ) {
+          for (const [source, level] of active) {
+            if (source.buffer === wire)
+              level.gain.setTargetAtTime(0, now, 0.08);
+          }
+        }
+        const metresPerSecond = speed * (1852 / 3600);
+        const dt = Math.min(0.1, now - lastTime);
+        distance = roll && !onDeck ? distance + metresPerSecond * dt : 0;
+        while (distance >= 6) {
+          distance -= 6;
+          play(
+            {
+              name: "joint",
+              gain: mix.gear * roll * (0.08 + 0.075 * Math.random()),
+              rate: 0.86 + 0.4 * unit(speed / 160) + 0.1 * Math.random(),
+            },
+            now + dt - distance / metresPerSecond,
+          );
+        }
+      }
+    } else {
+      distance = 0;
+      for (const [source, level] of active) {
+        level.gain.setTargetAtTime(0, now, 0.005);
+        source.stop(now + 0.03);
+      }
+      active.clear();
+    }
+    previous = mix;
+    lastTime = now;
+    for (const { name, source, level } of loops) {
+      const layer = mix?.layers[name];
+      level.gain.setTargetAtTime(layer?.gain ?? 0, now, layer ? 0.06 : 0.012);
+      if (layer) source.playbackRate.setTargetAtTime(layer.rate, now, 0.08);
+    }
+  };
+}
+
+function cannonLoop(ctx: AudioContext, output: AudioNode) {
+  const buffer = ctx.createBuffer(
+    1,
+    Math.ceil(ctx.sampleRate * 1.3),
+    ctx.sampleRate,
+  );
+  const samples = buffer.getChannelData(0);
+  let rumble = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / ctx.sampleRate;
+    const beat = (t * 100) % 1;
+    const noise = 2 * Math.random() - 1;
+    rumble += (noise - rumble) * 0.075;
+    const pulse = Math.exp(-3.2 * beat);
+    const thump = Math.sin(beat * Math.PI * (3.6 - 1.8 * beat));
+    samples[i] = Math.tanh(
+      rumble * 2.2 +
+        pulse * (noise * 1.55 + thump) +
+        Math.sin(t * 100 * Math.PI) * 0.24,
+    );
+  }
+  return sampleLoop(ctx, buffer, 1, output);
+}
+
+async function weaponSounds(ctx: AudioContext, output: GainNode) {
+  const [lock, launch, impact, burn, flames] = await Promise.all(
+    ["seeker", "rail-launch", "deck-blast", "rocket-burn", "deck-fire"].map(
+      (name) => loadClip(ctx, name),
+    ),
+  );
+  const active = new Set<AudioBufferSourceNode>();
+  const direction = new StereoPannerNode(ctx);
+  const fireDirection = new StereoPannerNode(ctx);
+  const motor = sampleLoop(ctx, burn, 4, direction);
+  const fire = sampleLoop(ctx, flames, 8, fireDirection);
+  const gun = cannonLoop(ctx, output);
+  const incoming = new StereoPannerNode(ctx);
+  const hostile = cannonLoop(ctx, incoming);
+  incoming.connect(output);
+  direction.connect(output);
+  fireDirection.connect(output);
+
+  function play(
+    buffer: AudioBuffer,
+    gain: number,
+    pan: number,
+    rate = 1,
+    distance = 0,
+  ) {
+    const source = new AudioBufferSourceNode(ctx, {
+      buffer,
+      playbackRate: rate,
+    });
+    const filter = new BiquadFilterNode(ctx, {
+      type: "lowpass",
+      frequency: Math.min(ctx.sampleRate * 0.45, 15500 / (1 + distance / 550)),
+      Q: -3,
+    });
+    source
+      .connect(filter)
+      .connect(new GainNode(ctx, { gain }))
+      .connect(new StereoPannerNode(ctx, { pan }))
+      .connect(output);
+    active.add(source);
+    source.onended = () => active.delete(source);
+    source.start(ctx.currentTime + Math.min(0.52, distance / 1450));
+  }
+
+  return {
+    update(state: WeaponState, before: WeaponState) {
+      const now = ctx.currentTime;
+      gun.level.gain.setTargetAtTime(state.spool * 0.38, now, 0.022);
+      gun.source.playbackRate.setTargetAtTime(
+        0.42 + state.spool * 0.58,
+        now,
+        0.032,
+      );
+      hostile.level.gain.setTargetAtTime(state.enemyGun * 0.24, now, 0.045);
+      incoming.pan.setTargetAtTime(state.enemyPan, now, 0.055);
+      if (state.health < before.health && before.hurt < 0.32) {
+        play(launch, 0.52, state.enemyPan, 1.78);
+      }
+      if (state.kills > before.kills && state.impacts === before.impacts) {
+        play(impact, 0.31, 0, 1.32, 440);
+      }
+      motor.level.gain.setTargetAtTime(state.motor * 0.4, now, 0.06);
+      direction.pan.setTargetAtTime(state.motorPan, now, 0.055);
+      motor.source.playbackRate.setTargetAtTime(
+        0.78 + 0.28 * unit(state.speed / 690),
+        now,
+        0.1,
+      );
+      fire.level.gain.setTargetAtTime(state.fire * 0.55, now, 0.13);
+      fireDirection.pan.setTargetAtTime(state.firePan, now, 0.08);
+      if (state.locked && !before.locked) play(lock, 0.22, 0);
+      if (state.fired > before.fired) {
+        play(
+          launch,
+          0.71,
+          state.fired % 2 ? -0.44 : 0.44,
+          1.04 - 0.019 * state.fired,
+        );
+      }
+      if (state.impacts > before.impacts) {
+        const gain = 0.56 / Math.sqrt(1 + state.distance / 770);
+        play(
+          impact,
+          gain,
+          state.pan,
+          1.035 - 0.023 * state.impacts,
+          state.distance,
+        );
+      }
+    },
+    reset() {
+      motor.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
+      fire.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
+      gun.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
+      hostile.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
+      for (const source of active) source.stop();
+      active.clear();
+    },
+  };
+}
+
+export class EngineAudio {
+  private context?: AudioContext;
+  private output?: GainNode;
+  private scene?: ReturnType<typeof spatialScene>;
+  private applyMix?: (mix?: Mix) => void;
+  private impacts?: {
+    water: Promise<AudioBuffer>;
+    terrain: Promise<AudioBuffer>;
+  };
+  private impactSound?: AudioBufferSourceNode;
+  private weaponsMix?: Awaited<ReturnType<typeof weaponSounds>>;
+  private suspendTimer?: number;
+  private enabled = false;
+  private onDeck = false;
+
+  async resume() {
+    const ctx = this.context;
+    if (!ctx || ctx.state === "running") return;
+    try {
+      await ctx.resume();
+    } catch (error) {
+      if (this.context !== ctx) return;
+      if (error instanceof DOMException && error.name === "NotAllowedError")
+        return;
+      throw error;
+    }
+  }
+
+  async setVolume(volume: number) {
+    clearTimeout(this.suspendTimer);
+    this.enabled = volume > 0;
+    const master = volume * 0.8;
+    if (this.context && this.output) {
+      const ctx = this.context;
+      this.output.gain.setTargetAtTime(master, ctx.currentTime, 0.01);
+      if (volume) return this.resume();
+      this.applyMix?.();
+      this.weaponsMix?.reset();
+      this.scene?.reset();
+      this.suspendTimer = window.setTimeout(() => void ctx.suspend(), 70);
+      return;
+    }
+    if (!volume) return;
+
+    const ctx = new AudioContext();
+    this.context = ctx;
+    this.output = ctx.createGain();
+    this.output.gain.value = master;
+    this.output.connect(ctx.destination);
+    try {
+      this.scene = spatialScene(ctx, this.output);
+      this.impacts = {
+        water: loadClip(ctx, "water-impact"),
+        terrain: loadClip(ctx, "terrain-impact"),
+      };
+      const [apply, weapons] = await Promise.all([
+        loadMixer(ctx, this.scene),
+        weaponSounds(ctx, this.output),
+        this.impacts.water,
+        this.impacts.terrain,
+        this.resume(),
+      ]);
+      if (this.context === ctx) {
+        this.applyMix = apply;
+        this.weaponsMix = weapons;
+      }
+    } catch (error) {
+      if (this.context !== ctx) return;
+      this.close();
+      throw error;
+    }
+  }
+
+  update(flight: Flight, camera: number) {
+    if (this.active) this.applyMix?.(flightMix(flight, camera, this.onDeck));
+  }
+
+  get active() {
+    return this.enabled && this.context?.state === "running";
+  }
+
+  position(frame: Float32Array, camera: number, kelvin: number) {
+    if (!this.active || frame.length !== surface + 1) return;
+    this.onDeck = frame[surface] === 1;
+    this.scene?.position(frame, camera, kelvin);
+  }
+
+  weapons(state: WeaponState, before?: WeaponState) {
+    if (this.active && before) this.weaponsMix?.update(state, before);
+  }
+
+  reset() {
+    this.scene?.reset();
+    this.weaponsMix?.reset();
+    this.applyMix?.();
+    this.stopImpact();
+  }
+
+  async impact(water: boolean, enabled: boolean) {
+    this.applyMix?.();
+    if (!enabled || !this.context || !this.scene || !this.impacts) return;
+    const source = this.context.createBufferSource();
+    this.impactSound = source;
+    const clip = water ? this.impacts.water : this.impacts.terrain;
+    const buffer = await clip.catch(() => undefined);
+    if (!buffer || this.impactSound !== source) return;
+    source.buffer = buffer;
+    source.connect(this.scene.body);
+    source.start();
+  }
+
+  stopImpact() {
+    if (this.impactSound?.buffer) this.impactSound.stop();
+    this.impactSound = undefined;
+  }
+
+  close() {
+    clearTimeout(this.suspendTimer);
+    this.stopImpact();
+    void this.context?.close();
+    this.context = undefined;
+    this.output = undefined;
+    this.scene = undefined;
+    this.weaponsMix = undefined;
+    this.impacts = undefined;
+    this.applyMix = undefined;
+  }
+}

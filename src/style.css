@@ -1,0 +1,297 @@
+:root {
+  --edge: clamp(12px, 1.6vw, 32px);
+  --line: #ffffff2b;
+  --border: 1px solid var(--line);
+  --panel: #0b1319c7;
+  --muted: #b4c3cf;
+  --accent: #6fcbff;
+  --ok: #7dee9d;
+  --amber: #ffb23e;
+  --danger: #ff6a55;
+  --prograde: #d8f24a;
+  --instrument:
+    "DIN Alternate", Bahnschrift, "Roboto Condensed", system-ui, sans-serif;
+  font:
+    14px -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  color: white;
+  background: #17456f;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+body {
+  margin: 0;
+  overflow: hidden;
+}
+canvas,
+.shade {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+canvas.flyable {
+  cursor: crosshair;
+}
+canvas.hidden {
+  cursor: none;
+}
+.dogfight.hint {
+  pointer-events: none;
+}
+.shade {
+  display: grid;
+  place-items: center;
+  background: #060d1366;
+}
+.sight,
+.flight-path,
+.notice,
+.hint,
+.fps,
+nav {
+  position: fixed;
+}
+@keyframes reveal {
+  from {
+    opacity: 0;
+    visibility: hidden;
+  }
+  to {
+    opacity: 1;
+    visibility: visible;
+  }
+}
+button {
+  background: #ffffff12;
+  border: var(--border);
+  border-radius: 3px;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 42px;
+  padding: 0 14px;
+}
+button:hover {
+  background: #ffffff26;
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+button svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  stroke-width: 1.8;
+}
+.primary {
+  background: var(--amber);
+  border-color: transparent;
+  color: #1c1203;
+  font-weight: 600;
+}
+.primary:hover {
+  background: #ffc873;
+}
+.primary kbd {
+  border-color: #1c120366;
+}
+kbd {
+  padding: 2px 6px;
+  font: 13px var(--instrument);
+  border: var(--border);
+  border-radius: 3px;
+  white-space: pre;
+}
+h2 {
+  margin: 0;
+  font: 25px/1.1 var(--instrument);
+}
+h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.glass {
+  background: #0b1319f0;
+  border: var(--border);
+  border-radius: 4px;
+}
+.close {
+  position: absolute;
+  top: 17px;
+  right: 17px;
+  padding: 0;
+  width: 36px;
+  height: 36px;
+  background: transparent;
+  border: none;
+}
+nav {
+  top: 16px;
+  right: var(--edge);
+  display: flex;
+  background: var(--panel);
+  border-radius: 3px;
+}
+nav button {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  background: none;
+  border: none;
+}
+.camera {
+  width: auto;
+  padding: 0 12px;
+}
+.sight,
+.flight-path {
+  pointer-events: none;
+  filter: drop-shadow(0 0 1px #001827) drop-shadow(0 1px 2px #001827bf);
+}
+.sight {
+  width: 68px;
+}
+.flight-path {
+  width: 28px;
+  color: var(--prograde);
+  transform: translate(-50%, -50%);
+}
+.fps {
+  top: 16px;
+  left: var(--edge);
+  padding: 7px 10px;
+  background: var(--panel);
+  border-radius: 3px;
+  font: 14px var(--instrument);
+}
+.hint,
+.notice {
+  top: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  min-height: 30px;
+  height: auto;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 16px;
+  color: #eef4fa;
+  background: #07111dde;
+  border: 1px solid #ffffff24;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px #0002;
+  animation: reveal 0.2s;
+}
+.hint > * {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.hint > * + * {
+  position: relative;
+  padding-left: 10px;
+}
+.hint > * + *::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 12px;
+  border-left: var(--border);
+}
+.hint svg,
+.notice svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.hint kbd {
+  font: 600 11px/16px var(--instrument);
+  padding: 0 4px;
+  background: #ffffff12;
+  border-radius: 4px;
+}
+.engine-alert > span:first-child {
+  color: var(--amber);
+  font-weight: 600;
+}
+.engine-alert .relight:first-child,
+.deck > span:first-child {
+  color: var(--accent);
+  font-weight: 600;
+}
+.approach {
+  pointer-events: none;
+}
+.approach span:first-child {
+  color: var(--accent);
+  font-weight: 600;
+}
+.approach .adjust {
+  color: var(--amber);
+}
+.approach .correct {
+  color: var(--ok);
+}
+.hint button {
+  background: none;
+  border: none;
+  height: 28px;
+  margin: -4px -5px -4px 0;
+  padding: 0 5px 0 10px;
+  color: var(--muted);
+}
+.hint button:hover {
+  color: var(--amber);
+}
+.hint ~ .notice {
+  top: 116px;
+}
+.notice:hover {
+  background: #142433;
+}
+@media (max-width: 980px) {
+  .fps {
+    left: calc(var(--edge) + 308px);
+  }
+}
+@media (max-width: 760px) {
+  .fps {
+    left: calc(var(--edge) + 248px);
+  }
+  .camera span {
+    display: none;
+  }
+  .sight {
+    width: 56px;
+  }
+  .flight-path {
+    width: 24px;
+  }
+}
+@media (max-width: 640px) {
+  .fps {
+    left: var(--edge);
+  }
+  .hint,
+  .notice {
+    top: 122px;
+  }
+  .hint ~ .notice {
+    top: 176px;
+  }
+}

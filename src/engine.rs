@@ -1,0 +1,1716 @@
+use crate::terrain::{SIZE, Terrain};
+use crate::{
+    canopy, carrier,
+    crash::{self, Crash},
+    ecology::{self, Grove},
+    forest,
+    heat::Heat,
+    lens::Lens,
+    mesh::{Mesh, Models, Vertex},
+    optics::{HDR, Optics},
+    reflections::Reflections,
+    rocks,
+    spray::{MAX_SPRAY, Spray},
+    temporal::{Frame, History},
+    timing::Timer,
+    view::{Pose, Rig, View},
+    visibility::{Frustum, MIRROR_SIZE, mirror_extent},
+    wake::{Billboard, Emission, MAX_PARTICLES, Wake},
+    water::Water,
+    weapons::{self, Weapons},
+    weather::{self, Weather},
+    world::{Track, orientation},
+};
+use glam::{Mat4, Vec2, Vec3, Vec3Swizzles};
+use wasm_bindgen::prelude::*;
+use web_sys::js_sys;
+use wgpu::{
+    util::{DeviceExt, TextureDataOrder},
+    *,
+};
+pub const SAMPLES: u32 = 4;
+const MIRROR_SCALE: f32 = 0.88;
+const WHEELS: usize = 100 + crash::UNIFORMS;
+const STORES: usize = WHEELS + 28;
+const FIRES: usize = STORES + weapons::UNIFORMS;
+const FIGHTERS: usize = FIRES + 8;
+const UNIFORMS: usize = FIGHTERS + weapons::BANDITS * 16;
+
+struct Scenery {
+    pipeline: RenderPipeline,
+    bindings: [BindGroup; 2],
+    instances: Buffer,
+    patches: Vec<Grove>,
+    density: fn(f32) -> f32,
+}
+
+struct Outlines {
+    indices: Buffer,
+    levels: [[std::ops::Range<u32>; 3]; 2],
+}
+
+impl Outlines {
+    fn new(device: &Device) -> Self {
+        let mut indices = Vec::new();
+        for i in [0u16, 4, 8] {
+            indices.extend([i, i + 2, i + 1, i + 1, i + 2, i + 3]);
+        }
+        let trees = [0..18, 0..12, 0..6];
+        let rocks = [(1, 1), (2, 2), (4, 2)].map(|(rows, sides)| {
+            let first = indices.len() as u32;
+            for ring in (0..8u16).step_by(rows) {
+                for side in (0..8u16).step_by(sides) {
+                    let a = ring * 8 + side;
+                    let b = ring * 8 + (side + sides as u16) % 8;
+                    let step = 8 * rows as u16;
+                    indices.extend([a, a + step, b, b, a + step, b + step]);
+                }
+            }
+            first..indices.len() as u32
+        });
+        Self {
+            indices: device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some("Scenery LODs"),
+                contents: bytemuck::cast_slice(&indices),
+                usage: BufferUsages::INDEX,
+            }),
+            levels: [trees, rocks],
+        }
+    }
+}
+
+fn map_texture(
+    device: &Device,
+    queue: &Queue,
+    bytes: &[u8],
+    (width, height): (u32, u32),
+    layers: u32,
+    levels: u32,
+    format: TextureFormat,
+) -> TextureView {
+    device
+        .create_texture_with_data(
+            queue,
+            &TextureDescriptor {
+                label: None,
+                size: Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: layers,
+                },
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            TextureDataOrder::LayerMajor,
+            bytes,
+        )
+        .create_view(&Default::default())
+}
+
+#[wasm_bindgen]
+pub struct Engine {
+    surface: Surface<'static>,
+    device: Device,
+    queue: Queue,
+    config: SurfaceConfiguration,
+    color: TextureView,
+    depth: TextureView,
+    history: History,
+    optics: Optics,
+    timer: Option<Timer>,
+    rendered: (u32, u32),
+    detail_pixels: f32,
+    sweep: usize,
+    waves: ComputePipeline,
+    ripples: Water,
+    water_grid: RenderPipeline,
+    water_bindings: [[BindGroup; 2]; 2],
+    weather: Weather,
+    cloud_width: u32,
+    previous_cloud_width: u32,
+    reflection_steps: u32,
+    probe_interval: f32,
+    sky: RenderPipeline,
+    solid: RenderPipeline,
+    reflection: RenderPipeline,
+    mirror_sky: RenderPipeline,
+    mirror_jet: RenderPipeline,
+    mirror_bindings: [[BindGroup; 2]; 2],
+    reflections: Reflections,
+    shadow: RenderPipeline,
+    occlusion: TextureView,
+    exhaust: RenderPipeline,
+    vapor: RenderPipeline,
+    burst: [(RenderPipeline, BindGroup); 2],
+    fire: [(RenderPipeline, BindGroup); 2],
+    bindings: [[BindGroup; 7]; 2],
+    scenery: [Scenery; 2],
+    outlines: Outlines,
+    mirror_depth: TextureView,
+    reflected: Buffer,
+    terrain: Terrain,
+    uniform: Buffer,
+    mesh: Mesh,
+    rig: Rig,
+    track: Track,
+    wheels: [f32; 7],
+    deck_part: f32,
+    pendant: [f32; 4],
+    crash: Option<Crash>,
+    weapons: Weapons,
+    wake: Wake,
+    spray: Spray,
+    lens: Lens,
+    view_mode: u32,
+    particles: Vec<Billboard>,
+    instances: Buffer,
+    engine: [f32; 4],
+    heat: Heat,
+    wind: Vec2,
+    weather_origin: Vec2,
+    time: f32,
+    next_probe: f32,
+}
+fn attachment(
+    device: &Device,
+    c: &SurfaceConfiguration,
+    format: TextureFormat,
+    sample_count: u32,
+) -> TextureView {
+    device
+        .create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d {
+                width: c.width,
+                height: c.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | if sample_count == 1 {
+                    TextureUsages::TEXTURE_BINDING
+                } else {
+                    TextureUsages::empty()
+                },
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+#[wasm_bindgen]
+pub async fn start(
+    canvas: web_sys::HtmlCanvasElement,
+    materials: &[u8],
+    jet_materials: &[u8],
+    deck_materials: &[u8],
+    hull_materials: &[u8],
+    fittings: &[u8],
+) -> Result<Engine, JsValue> {
+    console_error_panic_hook::set_once();
+    let instance = Instance::default();
+    let surface = instance
+        .create_surface(SurfaceTarget::Canvas(canvas.clone()))
+        .map_err(|e| e.to_string())?;
+    let adapter = instance
+        .request_adapter(&RequestAdapterOptions {
+            power_preference: PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        })
+        .await
+        .ok_or("WebGPU adapter unavailable")?;
+    let (device, queue) = adapter
+        .request_device(
+            &DeviceDescriptor {
+                required_features: adapter.features() & Features::TIMESTAMP_QUERY,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut config = surface
+        .get_default_config(&adapter, canvas.width(), canvas.height())
+        .ok_or("Unsupported display")?;
+    config.format = config.format.remove_srgb_suffix();
+    surface.configure(&device, &config);
+    let seed = Vec2::new(js_sys::Math::random() as f32, js_sys::Math::random() as f32);
+    let (terrain, coast) = Terrain::seeded(seed * crate::world::PERIOD);
+    let coastal_relief: Vec<_> = terrain
+        .relief()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(coast)
+        .map(|(&[depth, shadow], [distance, sand])| [depth, shadow, distance, sand])
+        .collect();
+    let relief = map_texture(
+        &device,
+        &queue,
+        bytemuck::cast_slice(&coastal_relief),
+        (SIZE as u32, SIZE as u32),
+        1,
+        1,
+        TextureFormat::Rgba8Unorm,
+    );
+    drop(coastal_relief);
+    let habitat = map_texture(
+        &device,
+        &queue,
+        bytemuck::cast_slice(&ecology::habitat_map(&terrain)),
+        (SIZE as u32, SIZE as u32),
+        1,
+        1,
+        TextureFormat::Rgba8Unorm,
+    );
+    let maps = map_texture(
+        &device,
+        &queue,
+        materials,
+        (1024, 1024),
+        12,
+        11,
+        TextureFormat::Rgba8Unorm,
+    );
+    let pbr = |bytes, width, height: u32| {
+        map_texture(
+            &device,
+            &queue,
+            bytes,
+            (width, height),
+            3,
+            height.ilog2() + 1,
+            TextureFormat::Rgba8Unorm,
+        )
+    };
+    let skin = pbr(jet_materials, 2048, 2048);
+    let deck = pbr(deck_materials, 4096, 1024);
+    let hull = pbr(hull_materials, 2048, 512);
+    let equipment = pbr(fittings, 1024, 1024);
+    let mut offscreen = config.clone();
+    (offscreen.width, offscreen.height) = MIRROR_SIZE;
+    let mirror_depth = attachment(&device, &offscreen, TextureFormat::Depth24Plus, 1);
+    (offscreen.width, offscreen.height) = (1024, 1024);
+    let occlusion = attachment(&device, &offscreen, TextureFormat::Depth24Plus, 1);
+    (offscreen.width, offscreen.height) = (2048, 1024);
+    let ship_depth = attachment(&device, &offscreen, TextureFormat::Depth24Plus, 1);
+    let compare = device.create_sampler(&SamplerDescriptor {
+        compare: Some(CompareFunction::LessEqual),
+        min_filter: FilterMode::Linear,
+        mag_filter: FilterMode::Linear,
+        ..Default::default()
+    });
+    let depth = attachment(&device, &config, TextureFormat::Depth24Plus, SAMPLES);
+    let color = attachment(&device, &config, HDR, SAMPLES);
+    let make_uniform = || {
+        device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: (UNIFORMS * size_of::<f32>()) as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let uniform = make_uniform();
+    let reflected = make_uniform();
+    let water = device
+        .create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d {
+                width: 256,
+                height: 256,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        address_mode_u: AddressMode::Repeat,
+        address_mode_v: AddressMode::Repeat,
+        address_mode_w: AddressMode::Repeat,
+        mipmap_filter: FilterMode::Linear,
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    });
+    let module = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("Flight"),
+        source: ShaderSource::Wgsl(
+            concat!(
+                include_str!("scene.wgsl"),
+                "\n",
+                include_str!("surf.wgsl"),
+                "\n",
+                include_str!("water.wgsl"),
+                "\n",
+                include_str!("carrier.wgsl"),
+                "\n",
+                include_str!("airfield.wgsl"),
+                "\n",
+                include_str!("weather.wgsl"),
+                "\n",
+                include_str!("effects.wgsl"),
+                "\n",
+                include_str!("crash.wgsl"),
+                "\n",
+                include_str!("fire.wgsl"),
+                "\n",
+                include_str!("forest.wgsl"),
+                "\n",
+                include_str!("rocks.wgsl"),
+                "\n",
+                include_str!("reflections.wgsl"),
+                "\n",
+                include_str!("optics.wgsl"),
+                "\n",
+                include_str!("lens.wgsl")
+            )
+            .into(),
+        ),
+    });
+    let weather = Weather::new(&device, &queue, &module, &uniform, &sampler, &relief);
+    let ripples = Water::new(&device, &module, &sampler, &relief);
+    let optics = Optics::new(&device, &config, &module, &uniform, &weather.sunlight);
+    let waves = device.create_compute_pipeline(&ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("waves"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let layout = VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: VertexStepMode::Vertex,
+        attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Unorm16x2,4=>Snorm8x4,5=>Uint8x4],
+    };
+    let pipeline = |vs, fs: Option<&str>, buffers, write, mirror_pass, blend| {
+        let targets = [
+            Some(ColorTargetState {
+                format: HDR,
+                blend,
+                write_mask: ColorWrites::ALL,
+            }),
+            Some(ColorTargetState {
+                format: TextureFormat::R16Float,
+                blend: None,
+                write_mask: if blend.is_some() {
+                    ColorWrites::empty()
+                } else {
+                    ColorWrites::ALL
+                },
+            }),
+        ];
+        let outputs = if mirror_pass { 1 } else { 2 };
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(vs),
+            layout: None,
+            vertex: VertexState {
+                module: &module,
+                entry_point: Some(vs),
+                buffers,
+                compilation_options: Default::default(),
+            },
+            fragment: fs.map(|entry| FragmentState {
+                module: &module,
+                entry_point: Some(entry),
+                targets: &targets[..outputs],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            multisample: MultisampleState {
+                count: if fs.is_none() || mirror_pass {
+                    1
+                } else {
+                    SAMPLES
+                },
+                ..Default::default()
+            },
+            multiview: None,
+            cache: None,
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth24Plus,
+                depth_write_enabled: write,
+                depth_compare: CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+        })
+    };
+    let sky = pipeline("screen", Some("atmosphere"), &[], false, false, None);
+    let water_grid = pipeline("water_grid", Some("water_fragment"), &[], true, false, None);
+    let geometry = [layout];
+    let solid = pipeline("geometry", Some("surface"), &geometry, true, false, None);
+    let reflection = pipeline("geometry", Some("reflection"), &geometry, true, true, None);
+    let mirror_sky = pipeline("screen", Some("reflection_sky"), &[], false, true, None);
+    let shadow = pipeline("cast_shadow", None, &geometry, true, false, None);
+    let ship_shadow = pipeline("cast_carrier", None, &geometry, true, false, None);
+    let add = BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::Add,
+    };
+    let exhaust = pipeline(
+        "jet_bounds",
+        Some("plume"),
+        &[],
+        false,
+        false,
+        Some(BlendState {
+            color: add,
+            alpha: add,
+        }),
+    );
+    let preserve = BlendComponent {
+        src_factor: BlendFactor::Zero,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::Add,
+    };
+    let mirror_jet = pipeline(
+        "jet_bounds",
+        Some("plume"),
+        &[],
+        false,
+        true,
+        Some(BlendState {
+            color: add,
+            alpha: preserve,
+        }),
+    );
+    let instances = device.create_buffer(&BufferDescriptor {
+        label: Some("Flight particles"),
+        size: ((MAX_PARTICLES + MAX_SPRAY + weapons::MAX_EFFECTS) * size_of::<Billboard>()) as u64,
+        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let billboards = [VertexBufferLayout {
+        array_stride: size_of::<Billboard>() as u64,
+        step_mode: VertexStepMode::Instance,
+        attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4],
+    }];
+    let alpha_blend = Some(BlendState {
+        color: BlendState::ALPHA_BLENDING.color,
+        alpha: preserve,
+    });
+    let vapor = pipeline(
+        "billboard",
+        Some("condensate"),
+        &billboards,
+        false,
+        false,
+        alpha_blend,
+    );
+    let bind = |layout, entries: &[BindGroupEntry]| {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries,
+        })
+    };
+    let u = BindGroupEntry {
+        binding: 0,
+        resource: uniform.as_entire_binding(),
+    };
+    let sample = BindGroupEntry {
+        binding: 3,
+        resource: BindingResource::Sampler(&sampler),
+    };
+    let textures = BindGroupEntry {
+        binding: 5,
+        resource: BindingResource::TextureView(&maps),
+    };
+    let jet_textures = BindGroupEntry {
+        binding: 24,
+        resource: BindingResource::TextureView(&skin),
+    };
+    let sites = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: Some("Carrier landing points"),
+        contents: bytemuck::cast_slice(&[
+            carrier::SITES[0].to_array(),
+            carrier::SITES[1].to_array(),
+            [carrier::shuttle().y, carrier::NOSE_WHEEL],
+            [carrier::HOOK, carrier::WIRE_SPACING],
+        ]),
+        usage: BufferUsages::UNIFORM,
+    });
+    let locations = BindGroupEntry {
+        binding: 32,
+        resource: sites.as_entire_binding(),
+    };
+    let ship_textures = [
+        (&ship_depth, 33),
+        (&deck, 34),
+        (&hull, 35),
+        (&equipment, 36),
+    ]
+    .map(|(view, binding)| BindGroupEntry {
+        binding,
+        resource: BindingResource::TextureView(view),
+    });
+    let sunlight = BindGroupEntry {
+        binding: 10,
+        resource: BindingResource::TextureView(&weather.sunlight),
+    };
+    let relief = BindGroupEntry {
+        binding: 6,
+        resource: BindingResource::TextureView(&relief),
+    };
+    let scattering = [0, 1].map(|i| BindGroupEntry {
+        binding: 12,
+        resource: BindingResource::TextureView(&weather.scattering[i]),
+    });
+    let field = BindGroupEntry {
+        binding: 8,
+        resource: BindingResource::TextureView(&weather.field),
+    };
+    let shadow_map = BindGroupEntry {
+        binding: 13,
+        resource: BindingResource::TextureView(&occlusion),
+    };
+    let comparison = BindGroupEntry {
+        binding: 14,
+        resource: BindingResource::Sampler(&compare),
+    };
+    let elevations: Vec<u16> = (0..SIZE * SIZE)
+        .map(|i| (terrain.at(i % SIZE, i / SIZE).max(0.) * 16.) as u16)
+        .collect();
+    let elevation = map_texture(
+        &device,
+        &queue,
+        bytemuck::cast_slice(&elevations),
+        (SIZE as u32, SIZE as u32),
+        1,
+        1,
+        TextureFormat::Rg8Unorm,
+    );
+    let reflected_view = BindGroupEntry {
+        binding: 0,
+        resource: reflected.as_entire_binding(),
+    };
+    let burst = [false, true].map(|mirror| {
+        let program = pipeline(
+            "fragment_bounds",
+            Some("burst"),
+            &billboards,
+            false,
+            mirror,
+            alpha_blend,
+        );
+        let view = if mirror { &reflected_view } else { &u };
+        let group = bind(
+            program.get_bind_group_layout(0),
+            &[
+                view.clone(),
+                sample.clone(),
+                field.clone(),
+                textures.clone(),
+            ],
+        );
+        (program, group)
+    });
+    let fire = [false, true].map(|mirror| {
+        let program = pipeline(
+            "fire_bounds",
+            Some("combustion"),
+            &[],
+            false,
+            mirror,
+            alpha_blend,
+        );
+        let view = if mirror { &reflected_view } else { &u };
+        let group = bind(
+            program.get_bind_group_layout(0),
+            &[
+                view.clone(),
+                sample.clone(),
+                field.clone(),
+                textures.clone(),
+            ],
+        );
+        (program, group)
+    });
+    let habitat = BindGroupEntry {
+        binding: 37,
+        resource: BindingResource::TextureView(&habitat),
+    };
+    let reflections = Reflections::new(
+        &device,
+        &module,
+        &[
+            u.clone(),
+            sample.clone(),
+            relief.clone(),
+            field.clone(),
+            sunlight.clone(),
+            habitat.clone(),
+            BindGroupEntry {
+                binding: 20,
+                resource: BindingResource::TextureView(&elevation),
+            },
+        ],
+        &[
+            reflected_view.clone(),
+            sample.clone(),
+            field.clone(),
+            sunlight.clone(),
+        ],
+    );
+    let environment = BindGroupEntry {
+        binding: 21,
+        resource: BindingResource::TextureView(&reflections.probe.filtered),
+    };
+    let ocean = BindGroupEntry {
+        binding: 2,
+        resource: BindingResource::TextureView(&water),
+    };
+    let sea_mirror = BindGroupEntry {
+        binding: 4,
+        resource: BindingResource::TextureView(&reflections.mirror.filtered),
+    };
+    let clouds = BindGroupEntry {
+        binding: 26,
+        resource: BindingResource::TextureView(&reflections.clouds),
+    };
+    let mirror_bindings = scattering.each_ref().map(|scattering| {
+        [
+            bind(
+                mirror_sky.get_bind_group_layout(0),
+                &[reflected_view.clone(), sample.clone(), clouds.clone()],
+            ),
+            bind(
+                mirror_jet.get_bind_group_layout(0),
+                &[
+                    reflected_view.clone(),
+                    sample.clone(),
+                    field.clone(),
+                    scattering.clone(),
+                ],
+            ),
+        ]
+    });
+    let sea_inputs = scattering.each_ref().map(|scattering| {
+        [
+            u.clone(),
+            ocean.clone(),
+            sample.clone(),
+            sea_mirror.clone(),
+            textures.clone(),
+            relief.clone(),
+            sunlight.clone(),
+            scattering.clone(),
+            shadow_map.clone(),
+            comparison.clone(),
+            locations.clone(),
+            ship_textures[0].clone(),
+        ]
+    });
+    let water_bindings = sea_inputs.each_ref().map(|inputs| {
+        ripples.state.each_ref().map(|state| {
+            let mut entries = inputs.to_vec();
+            entries.push(BindGroupEntry {
+                binding: 28,
+                resource: BindingResource::TextureView(state),
+            });
+            bind(water_grid.get_bind_group_layout(0), &entries)
+        })
+    });
+    let bindings = [0, 1].map(|i| {
+        let scattering = &scattering[i];
+        [
+            bind(
+                waves.get_bind_group_layout(0),
+                &[
+                    u.clone(),
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&water),
+                    },
+                ],
+            ),
+            bind(sky.get_bind_group_layout(0), &sea_inputs[i]),
+            bind(
+                solid.get_bind_group_layout(0),
+                &[
+                    u.clone(),
+                    ocean.clone(),
+                    sea_mirror.clone(),
+                    sample.clone(),
+                    textures.clone(),
+                    relief.clone(),
+                    sunlight.clone(),
+                    scattering.clone(),
+                    shadow_map.clone(),
+                    comparison.clone(),
+                    environment.clone(),
+                    jet_textures.clone(),
+                    locations.clone(),
+                    ship_textures[0].clone(),
+                    ship_textures[1].clone(),
+                    ship_textures[2].clone(),
+                    ship_textures[3].clone(),
+                    habitat.clone(),
+                ],
+            ),
+            bind(
+                reflection.get_bind_group_layout(0),
+                &[
+                    reflected_view.clone(),
+                    sample.clone(),
+                    textures.clone(),
+                    relief.clone(),
+                    sunlight.clone(),
+                    shadow_map.clone(),
+                    comparison.clone(),
+                    environment.clone(),
+                    jet_textures.clone(),
+                    locations.clone(),
+                    ship_textures[0].clone(),
+                    ship_textures[1].clone(),
+                    ship_textures[2].clone(),
+                    ship_textures[3].clone(),
+                    clouds.clone(),
+                    habitat.clone(),
+                ],
+            ),
+            bind(
+                shadow.get_bind_group_layout(0),
+                &[u.clone(), locations.clone()],
+            ),
+            bind(
+                exhaust.get_bind_group_layout(0),
+                &[u.clone(), sample.clone(), field.clone(), scattering.clone()],
+            ),
+            bind(
+                vapor.get_bind_group_layout(0),
+                &[
+                    u.clone(),
+                    sample.clone(),
+                    relief.clone(),
+                    field.clone(),
+                    sunlight.clone(),
+                    scattering.clone(),
+                ],
+            ),
+        ]
+    });
+    let stand = [VertexBufferLayout {
+        array_stride: size_of::<ecology::Instance>() as u64,
+        step_mode: VertexStepMode::Instance,
+        attributes: &vertex_attr_array![0=>Float32x4],
+    }];
+    let make_scenery = |vs,
+                        fs,
+                        (roots, patches): (Vec<ecology::Instance>, Vec<Grove>),
+                        density,
+                        extra: &[BindGroupEntry]| {
+        let pipeline = pipeline(vs, Some(fs), &stand, true, false, None);
+        let bindings = scattering.each_ref().map(|scattering| {
+            let mut entries = vec![
+                u.clone(),
+                sample.clone(),
+                relief.clone(),
+                sunlight.clone(),
+                scattering.clone(),
+            ];
+            entries.extend_from_slice(extra);
+            bind(pipeline.get_bind_group_layout(0), &entries)
+        });
+        let instances = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some(vs),
+            contents: bytemuck::cast_slice(&roots),
+            usage: BufferUsages::VERTEX,
+        });
+        Scenery {
+            pipeline,
+            bindings,
+            instances,
+            patches,
+            density,
+        }
+    };
+    let crowns = map_texture(
+        &device,
+        &queue,
+        &canopy::atlas(),
+        (canopy::SIZE, canopy::SIZE),
+        canopy::VARIANTS,
+        canopy::SIZE.ilog2() + 1,
+        TextureFormat::Rgba8Unorm,
+    );
+    let foliage = BindGroupEntry {
+        binding: 38,
+        resource: BindingResource::TextureView(&crowns),
+    };
+    let scenery = [
+        make_scenery(
+            "tree",
+            "foliage",
+            forest::plant(&terrain),
+            forest::density,
+            &[habitat, foliage],
+        ),
+        make_scenery(
+            "rock",
+            "rocks",
+            rocks::scatter(&terrain),
+            rocks::density,
+            &[textures, shadow_map, comparison],
+        ),
+    ];
+    let outlines = Outlines::new(&device);
+    let mesh = Mesh::create(&device, &terrain);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &ship_depth,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&ship_shadow);
+        mesh.carrier_shadow(&mut pass);
+    }
+    queue.submit([encoder.finish()]);
+    let rendered = (config.width, config.height);
+    Ok(Engine {
+        timer: Timer::new(&device),
+        scenery,
+        outlines,
+        rendered,
+        detail_pixels: 0.,
+        sweep: 0,
+        surface,
+        device,
+        queue,
+        config,
+        color,
+        depth,
+        history: History::default(),
+        optics,
+        waves,
+        ripples,
+        water_grid,
+        water_bindings,
+        weather,
+        cloud_width: weather::VIEW.0,
+        previous_cloud_width: weather::VIEW.0,
+        reflection_steps: 28,
+        probe_interval: 1. / 20.,
+        sky,
+        solid,
+        reflection,
+        reflections,
+        mirror_bindings,
+        mirror_sky,
+        mirror_jet,
+        shadow,
+        occlusion,
+        exhaust,
+        vapor,
+        burst,
+        fire,
+        bindings,
+        mirror_depth,
+        reflected,
+        terrain,
+        uniform,
+        mesh,
+        rig: Rig::default(),
+        track: Track::default(),
+        wheels: [0.; 7],
+        deck_part: 0.,
+        pendant: [0.; 4],
+        crash: None,
+        weapons: Weapons::default(),
+        wake: Wake::default(),
+        spray: Spray::default(),
+        lens: Lens::default(),
+        view_mode: 0,
+        particles: Vec::new(),
+        instances,
+        engine: [0.; 4],
+        heat: Heat::default(),
+        wind: Vec2::ZERO,
+        weather_origin: seed * 40960.,
+        time: 0.,
+        next_probe: 0.,
+    })
+}
+#[wasm_bindgen]
+impl Engine {
+    #[wasm_bindgen(js_name = setQuality)]
+    pub fn set_quality(&mut self, cloud_width: u32, reflection_steps: u32, probe_hz: u32) {
+        self.cloud_width = cloud_width.clamp(16, weather::VIEW.0);
+        self.reflection_steps = reflection_steps.min(64);
+        self.probe_interval = 1. / probe_hz.max(1) as f32;
+        self.next_probe = 0.;
+        self.history = History::default();
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if (width, height) == (self.config.width, self.config.height) {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.rendered = (width, height);
+        self.surface.configure(&self.device, &self.config);
+        self.depth = attachment(
+            &self.device,
+            &self.config,
+            TextureFormat::Depth24Plus,
+            SAMPLES,
+        );
+        self.color = attachment(&self.device, &self.config, HDR, SAMPLES);
+        self.history = History::default();
+        self.optics.resize(
+            &self.device,
+            &self.config,
+            &self.uniform,
+            &self.weather.sunlight,
+        );
+    }
+    /// Shade fewer pixels than the canvas holds. The temporal pass rebuilds the
+    /// full image, so changing this allocates nothing and keeps the history.
+    #[wasm_bindgen(js_name = setRenderScale)]
+    pub fn set_render_scale(&mut self, scale: f32) {
+        let size = |pixels: u32| ((pixels as f32 * scale.clamp(0.25, 1.)).round() as u32).max(1);
+        self.rendered = (size(self.config.width), size(self.config.height));
+    }
+
+    /// GPU milliseconds for a recent frame, or zero without a new measurement.
+    #[wasm_bindgen(js_name = gpuTime)]
+    pub fn gpu_time(&self) -> f32 {
+        self.timer.as_ref().map_or(0., Timer::take)
+    }
+
+    pub fn reset(&mut self, wind_east: f32, wind_north: f32) {
+        self.wind = Vec2::new(wind_east, -wind_north);
+        self.rig = Rig::default();
+        self.track = Track::default();
+        self.wheels = [0.; 7];
+        self.deck_part = 0.;
+        self.crash = None;
+        self.weapons = Weapons::default();
+        self.wake = Wake::default();
+        self.spray = Spray::default();
+        self.lens = Lens::default();
+        self.view_mode = 0;
+        self.history = History::default();
+        self.ripples.field = Default::default();
+        self.time = 0.;
+        self.next_probe = 0.;
+    }
+    #[wasm_bindgen(js_name = setArmed)]
+    pub fn set_armed(&mut self, armed: bool) {
+        self.weapons.loadout(armed);
+        self.history = History::default();
+    }
+
+    pub fn scramble(&mut self) {
+        self.weapons.combat.scramble(&self.terrain);
+    }
+
+    pub fn integrity(&self) -> f32 {
+        self.weapons.combat.health
+    }
+
+    pub fn trigger(&mut self, down: bool) {
+        self.weapons.combat.trigger = down && self.weapons.armed && self.crash.is_none();
+    }
+
+    #[wasm_bindgen(js_name = mouseAim)]
+    pub fn mouse_aim(&mut self, x: f32, y: f32, relative: bool) -> Vec<f32> {
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let camera = self
+            .rig
+            .view(self.track.pos, aspect, u32::from(self.view_mode == 1), 1.);
+        let cursor = self
+            .weapons
+            .combat
+            .sight
+            .unwrap_or(camera.body * Vec3::NEG_Z);
+        let movement = Vec2::new(x, y);
+        let direction = if relative && self.view_mode != 1 {
+            camera.sweep(aspect, cursor, movement)
+        } else {
+            camera.aim(aspect, relative.then_some(cursor), movement)
+        };
+        self.weapons.combat.sight = Some(direction);
+        vec![
+            direction.x.atan2(-direction.z),
+            direction.y.clamp(-1., 1.).asin(),
+        ]
+    }
+
+    #[wasm_bindgen(js_name = setAim)]
+    pub fn set_aim(&mut self, heading: f32, pitch: f32) {
+        self.weapons.combat.sight = Some(orientation(heading, pitch, 0.) * Vec3::NEG_Z);
+    }
+
+    #[wasm_bindgen(js_name = releaseAim)]
+    pub fn release_aim(&mut self) {
+        self.weapons.combat.sight = None;
+    }
+
+    #[wasm_bindgen(js_name = toggleLock)]
+    pub fn toggle_lock(&mut self) {
+        if self.crash.is_none() {
+            self.weapons.toggle_lock();
+        }
+    }
+
+    #[wasm_bindgen(js_name = nextSection)]
+    pub fn next_section(&mut self) {
+        self.weapons.next_section();
+    }
+
+    pub fn fire(&mut self) -> bool {
+        self.crash.is_none()
+            && self.weapons.launch(
+                &self.track,
+                self.rig.pose(),
+                self.rig.angular_velocity(),
+                &self.mesh.stations,
+            )
+    }
+
+    fn advance_combat(&mut self, dt: f32) {
+        let wind = Vec3::new(self.wind.x, 0., self.wind.y);
+        self.weapons.step(
+            dt,
+            &self.track,
+            self.rig.pose(),
+            wind,
+            &self.terrain,
+            |point, velocity| {
+                self.ripples.field.impact(point, velocity);
+            },
+        );
+    }
+
+    #[wasm_bindgen(js_name = startAirfield)]
+    pub fn start_airfield(&mut self, approach: bool) -> f32 {
+        self.wind = Vec2::ZERO;
+        self.track = Track::at_airfield(approach);
+        crate::terrain::FIELD_HEIGHT
+    }
+    #[wasm_bindgen(js_name = startCarrier)]
+    pub fn start_carrier(&mut self, north: bool, approach: bool) -> f32 {
+        self.wind = Vec2::ZERO;
+        self.track = Track::at_carrier(north, approach);
+        carrier::DECK
+    }
+    #[wasm_bindgen(js_name = caughtWire)]
+    pub fn caught_wire(&self) -> u8 {
+        self.track.wire
+    }
+    #[wasm_bindgen(js_name = nearNorthDeck)]
+    pub fn near_north_deck(&self) -> bool {
+        carrier::nearest(self.track.pos.xz()) == 1
+    }
+    #[wasm_bindgen(js_name = carrierFix)]
+    pub fn carrier_fix(&self) -> Vec<f32> {
+        if !self.track.sites() {
+            return Vec::new();
+        }
+        let p = self.track.pos;
+        for (i, site) in carrier::SITES.into_iter().enumerate() {
+            let d = carrier::relative(p.xz(), site);
+            if (0. ..6000.).contains(&d.y) && d.x.abs() < 450. {
+                return vec![i as f32, d.x, d.y, p.y - carrier::DECK];
+            }
+        }
+        Vec::new()
+    }
+    #[wasm_bindgen(js_name = carrierImpact)]
+    pub fn carrier_impact(&self) -> bool {
+        self.track.sites()
+            && self
+                .track
+                .contact
+                .is_some_and(|p| carrier::height(p.xz()).is_some())
+    }
+    #[wasm_bindgen(js_name = ridgeWind)]
+    pub fn ridge_wind(&self, east: f32, north: f32) -> f32 {
+        let pos = self.track.pos;
+        self.terrain
+            .ridge_wind(pos.xz(), pos.y, Vec2::new(east, -north))
+    }
+
+    #[wasm_bindgen(js_name = groundHeight)]
+    pub fn ground_height(&self) -> f32 {
+        self.terrain
+            .surface_in(self.track.pos.xz(), self.track.sector)
+    }
+
+    pub fn track(&mut self, dt: f64, east: f64, north: f64, altitude: f32, pose: &[f32]) -> bool {
+        self.time += dt as f32;
+        let body = orientation(pose[0], pose[1], pose[2]);
+        let velocity = Vec3::new(east as f32, pose[3], -north as f32);
+        self.engine = [pose[10], pose[11], pose[6] / 101325., pose[7]];
+        if dt == 0. {
+            self.heat.settle(pose[10], pose[11], pose[8]);
+        } else {
+            self.heat.advance(dt as f32, pose[10], pose[11]);
+        }
+        self.track.gear = pose[13];
+        self.wheels.copy_from_slice(&pose[14..21]);
+        if (1. ..=4.).contains(&pose[21]) {
+            if self.deck_part != pose[21] {
+                self.pendant = [0., -velocity.z, 0., 0.];
+            }
+            self.pendant[0] += dt as f32;
+            self.pendant[2] = -velocity.z;
+        }
+        self.deck_part = pose[21];
+        self.wake.advance(
+            dt as f32,
+            Emission {
+                body,
+                velocity: velocity - Vec3::new(self.wind.x, 0., self.wind.y),
+                altitude,
+                speed: pose[4],
+                kelvin: pose[5],
+                pascals: pose[6],
+                fuel: pose[7],
+                thrust: pose[8],
+                lift: pose[9],
+                updraft: pose[12],
+            },
+        );
+        let aircraft = Pose {
+            body,
+            velocity,
+            airspeed: pose[4],
+        };
+        self.rig.sight = self.weapons.combat.sight.filter(|_| self.view_mode == 0);
+        self.rig.advance(dt as f32, aircraft);
+        self.track
+            .update(dt, east, north, altitude, body, &self.terrain);
+        self.advance_combat(dt as f32);
+        self.advance_lens(dt as f32);
+        if let Some(origin) = self.track.contact {
+            let mut crash = Crash::new(origin, self.track.pos, body, velocity, &self.terrain);
+            crash.inherit_rotation(self.rig.angular_velocity());
+            if crash.water() {
+                self.ripples.field.impact(origin.xz(), velocity);
+            }
+            self.spray.impact(origin, velocity);
+            self.crash = Some(crash);
+            self.advance_lens(0.);
+            self.engine = [0.; 4];
+            self.history = History::default();
+        } else {
+            let pressure = self.ripples.field.flyby(
+                dt as f32,
+                self.track.pos,
+                velocity,
+                pose[8],
+                &self.terrain,
+            );
+            self.spray.sea(self.track.pos, velocity, pressure);
+            self.spray.roll(
+                dt as f32,
+                &self.track,
+                aircraft,
+                &self.wheels,
+                &self.terrain,
+            );
+        }
+        self.crash.is_some()
+    }
+
+    #[wasm_bindgen(js_name = waterImpact)]
+    pub fn water_impact(&self) -> bool {
+        self.crash.as_ref().is_some_and(Crash::water)
+    }
+
+    #[wasm_bindgen(js_name = advanceCrash)]
+    pub fn advance_crash(&mut self, dt: f32) -> f32 {
+        if let Some(crash) = &mut self.crash {
+            self.time += dt;
+            self.heat.shut_down(dt);
+            let age = crash.advance(dt, &self.terrain);
+            self.ripples.field.wreck(age, crash);
+            let steps = (dt * 120.).ceil() as u32;
+            for _ in 0..steps {
+                self.advance_combat(dt / steps as f32);
+            }
+            self.advance_lens(dt);
+            return age;
+        }
+        0.
+    }
+
+    fn camera(&self, aspect: f32, fraction: f32) -> View {
+        let mut camera = self
+            .rig
+            .view(self.track.pos, aspect, self.view_mode, fraction);
+        if let Some(crash) = &self.crash {
+            crash.camera(&mut camera, aspect, &self.terrain);
+        } else if self.view_mode == 6 {
+            self.weapons.follow(
+                &mut camera,
+                weapons::origin(&self.track),
+                fraction,
+                &self.terrain,
+            );
+        }
+        camera
+    }
+
+    fn advance_lens(&mut self, dt: f32) {
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let camera = self.camera(aspect, 1.);
+        let wind = Vec3::new(self.wind.x, 0., self.wind.y);
+        self.lens.advance(dt, camera, aspect, wind);
+        if dt > 0. {
+            self.spray.advance(dt, wind, &self.terrain, &mut self.lens);
+        }
+    }
+
+    pub fn frame(&mut self, view: u32, surfaces: &[f32], fraction: f32, audio: bool) -> Vec<f32> {
+        if self.view_mode != view {
+            self.view_mode = view;
+            self.lens = Lens::default();
+            self.advance_lens(0.);
+        }
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let camera = self.camera(aspect, fraction);
+        let mut data = [0_f32; UNIFORMS];
+        let scale = self.rendered.1 as f32 / self.config.height as f32;
+        let blocks = ((self.cloud_width as f32 * scale / 16.).round() as u32).max(1);
+        let clouds = (blocks * 16, blocks * 9);
+        data[96] = clouds.0 as f32;
+        data[97] = clouds.1 as f32;
+        data[98] = (self.reflection_steps as f32 * scale).ceil();
+        data[99] = self.track.gear;
+        data[WHEELS..WHEELS + 7].copy_from_slice(&self.wheels);
+        data[WHEELS + 7] = self.deck_part;
+        data[WHEELS + 8] = crate::terrain::FIELD_X;
+        data[WHEELS + 9] = crate::terrain::RUNWAY_END;
+        self.sweep = (self.sweep + 1) % 4;
+        let (sweep_x, sweep_y) = [(0., 0.), (1., 1.), (1., 0.), (0., 1.)][self.sweep];
+        data[WHEELS + 10] = sweep_x;
+        data[WHEELS + 11] = sweep_y;
+        let volume = self.sweep & 1;
+        let (width, height) = (self.rendered.0 as f32, self.rendered.1 as f32);
+        if let Some(crash) = &self.crash {
+            crash.uniforms(&mut data[100..WHEELS]);
+        }
+        let origin = weapons::origin(&self.track);
+        let stores = self.weapons.cues(&camera, aspect, origin);
+        let mut cues = Vec::with_capacity(
+            stores.len()
+                + 13
+                + weapons::BANDITS * 8
+                + if audio {
+                    crate::acoustics::FRAME_SIZE
+                } else {
+                    5
+                },
+        );
+        cues.extend(camera.cues(aspect));
+        if audio {
+            crate::acoustics::append(
+                &mut cues,
+                &camera,
+                &self.wheels,
+                &self.terrain,
+                self.crash.is_some(),
+            );
+        }
+        self.weapons.combat.cues(
+            &camera,
+            aspect,
+            origin,
+            &self.terrain,
+            Vec3::new(self.wind.x, 0., self.wind.y),
+            &mut cues,
+        );
+        cues.extend(stores);
+        let View {
+            body: rotation,
+            position: pos,
+            eye,
+            look,
+            right,
+            up,
+            tan,
+            ..
+        } = camera;
+        let Ok(frame) = self.surface.get_current_texture() else {
+            self.surface.configure(&self.device, &self.config);
+            return cues;
+        };
+        let projection = Mat4::perspective_rh(2. * f32::atan(tan), aspect, 0.5, 19000.)
+            * Mat4::look_to_rh(Vec3::ZERO, look, up);
+        let offset = self.history.advance(
+            Frame {
+                mode: if view == 6 {
+                    view + self.weapons.fired() as u32
+                } else {
+                    view
+                },
+                time: self.time,
+                eye,
+                projection,
+                aircraft: Mat4::from_rotation_translation(rotation, pos - eye),
+            },
+            &mut data[60..],
+        );
+        let shift = offset * Vec2::new(2. / width, -2. / height);
+        data[93..95].copy_from_slice(&shift.to_array());
+        data[95] = MIRROR_SCALE;
+        let vp =
+            Mat4::from_translation(-shift.extend(0.)) * projection * Mat4::from_translation(-eye);
+        let model = Mat4::from_rotation_translation(rotation, pos);
+        let main = Frustum::new(vp);
+        let ray = look + tan * (right * aspect * shift.x + up * shift.y);
+        let lowest = ray.y - tan * (right.y.abs() * aspect + up.y.abs());
+        let water = main.sees_water(eye, lowest);
+        let patch = self.ripples.field.placement(eye.xz(), &main);
+        if water {
+            data[WHEELS + 12..WHEELS + 16].copy_from_slice(&patch);
+        }
+        let focal_pixels = height / (2. * tan);
+        if data[92] == 0. {
+            self.detail_pixels = focal_pixels;
+        } else {
+            self.detail_pixels += (focal_pixels - self.detail_pixels).clamp(-9., 9.);
+        }
+        let scenery_scale = (self.detail_pixels / 1000.).clamp(0.55, 1.);
+        let area = if water && self.reflection_steps > 0 {
+            mirror_extent(eye.y, lowest, focal_pixels)
+        } else {
+            (0, 0)
+        };
+        let mirror = area.0 > 0;
+        data[WHEELS + 20..WHEELS + 24].copy_from_slice(&self.pendant);
+        let region = origin.xz();
+        data[WHEELS + 24..WHEELS + 26].copy_from_slice(&region.to_array());
+        data[WHEELS + 26] = self.weapons.fired() as f32;
+        let missiles = self
+            .weapons
+            .uniforms(&mut data[STORES..FIRES], origin, fraction);
+        let fires = self
+            .weapons
+            .fire_groups(&mut data[FIRES..FIGHTERS], self.wind, look);
+        let fighters = self
+            .weapons
+            .combat
+            .models(&mut data[FIGHTERS..], origin, fraction);
+        let mounted = self.weapons.mounted();
+        let models = |visible: bool| Models {
+            region,
+            aircraft: visible.then_some(pos),
+            gear: self.track.gear,
+            mounted,
+            missiles,
+            fighters,
+        };
+        data[WHEELS + 16..WHEELS + 20].copy_from_slice(&[
+            area.0 as f32,
+            area.1 as f32,
+            scenery_scale,
+            self.previous_cloud_width as f32,
+        ]);
+        self.previous_cloud_width = clouds.0;
+        let flying = self.crash.is_none();
+        let aircraft = self
+            .crash
+            .as_ref()
+            .map_or_else(|| view != 1 && main.sphere(pos, 12.), Crash::visible_wreck);
+        let plume = pos + rotation * Vec3::Z * 14.;
+        if let Some(crash) = &self.crash {
+            crash.particles(&camera, self.wind, &self.terrain, &mut self.particles);
+        } else {
+            self.wake.visible_particles(
+                fraction,
+                eye - pos,
+                look,
+                Some(&Frustum::new(vp * Mat4::from_translation(pos))),
+                &mut self.particles,
+            );
+        }
+        let vapor_count = if flying {
+            self.particles.len() as u32
+        } else {
+            0
+        };
+        self.weapons.particles(
+            &camera,
+            origin,
+            fraction,
+            Vec3::new(self.wind.x, 0., self.wind.y),
+            &mut self.particles,
+        );
+        let reflected_count = self.particles.len() as u32;
+        self.spray
+            .particles(&camera, self.lens.velocity, fraction, &mut self.particles);
+        if !self.particles.is_empty() {
+            self.queue
+                .write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.particles));
+        }
+        data[56..60].copy_from_slice(&self.engine);
+        data[48..54].copy_from_slice(surfaces);
+        data[54..56]
+            .copy_from_slice(&(self.wind * self.time - region - self.weather_origin).to_array());
+        data[..16].copy_from_slice(&vp.to_cols_array());
+        data[16..32].copy_from_slice(&model.to_cols_array());
+        data[32..48].copy_from_slice(bytemuck::cast_slice(
+            &[
+                eye.extend(self.time),
+                ray.extend(self.heat.0),
+                (right * tan * aspect).extend(width),
+                (up * tan).extend(height),
+            ]
+            .map(|v| v.to_array()),
+        ));
+        self.queue
+            .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
+        // Reflect geometry across y=0 and evaluate lighting from the mirrored eye.
+        let reflected_vp = Mat4::from_scale(Vec3::new(MIRROR_SCALE, MIRROR_SCALE, 1.))
+            * vp
+            * Mat4::from_scale(Vec3::new(1., -1., 1.));
+        let reflected = Frustum::new(reflected_vp);
+        let reflected_aircraft = mirror
+            && if flying {
+                reflected.sphere(pos, 12.)
+            } else {
+                aircraft
+            };
+        if mirror {
+            data[..16].copy_from_slice(&reflected_vp.to_cols_array());
+            data[33] = -eye.y;
+            data[37] = -data[37];
+            for axis in [40, 44] {
+                data[axis + 1] *= -1.;
+                for v in &mut data[axis..axis + 3] {
+                    *v /= MIRROR_SCALE;
+                }
+            }
+            data[43] = area.0 as f32;
+            data[47] = area.1 as f32;
+            self.queue
+                .write_buffer(&self.reflected, 0, bytemuck::cast_slice(&data));
+        }
+        let target = frame.texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("Sea, sky and surroundings"),
+                timestamp_writes: self.timer.as_mut().and_then(Timer::begin),
+            });
+            self.ripples.integrate(&self.queue, &mut pass);
+            if water {
+                pass.set_pipeline(&self.waves);
+                pass.set_bind_group(0, &self.bindings[volume][0], &[]);
+                pass.dispatch_workgroups(32, 32, 1);
+            }
+            if mirror {
+                self.reflections.reflect_clouds(&mut pass, area);
+            }
+            self.weather.integrate(&mut pass, clouds, volume);
+            if flying && (aircraft || reflected_aircraft) && self.time >= self.next_probe {
+                self.reflections.capture(&mut pass);
+                self.next_probe = self.time + self.probe_interval / scale;
+            }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.occlusion,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.shadow);
+            pass.set_bind_group(0, &self.bindings[volume][4], &[]);
+            if flying || (aircraft && !self.water_impact()) {
+                self.mesh
+                    .aircraft(&mut pass, self.track.gear, true, mounted);
+            }
+        }
+        for (is_mirror, color, depth) in [
+            (true, &self.reflections.mirror.base, &self.mirror_depth),
+            (false, &self.color, &self.depth),
+        ] {
+            if is_mirror && !mirror {
+                continue;
+            }
+            if !is_mirror && mirror {
+                self.reflections.filter_mirror(&mut encoder, area);
+            }
+            let attachments = [
+                Some(RenderPassColorAttachment {
+                    view: color,
+                    resolve_target: (!is_mirror).then_some(&self.optics.scene),
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: if is_mirror {
+                            StoreOp::Store
+                        } else {
+                            StoreOp::Discard
+                        },
+                    },
+                }),
+                Some(RenderPassColorAttachment {
+                    view: &self.optics.motion,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                }),
+            ];
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &attachments[..if is_mirror { 1 } else { 2 }],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.),
+                        store: StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            if is_mirror {
+                pass.set_viewport(0., 0., area.0 as f32, area.1 as f32, 0., 1.);
+                pass.set_pipeline(&self.reflection);
+                pass.set_bind_group(0, &self.bindings[volume][3], &[]);
+                self.mesh.draw(
+                    &mut pass,
+                    &reflected,
+                    Vec3::new(eye.x, -eye.y, eye.z),
+                    area.1 as f32 * MIRROR_SCALE / (2. * tan),
+                    true,
+                    models(reflected_aircraft),
+                );
+            } else {
+                pass.set_viewport(0., 0., width, height, 0., 1.);
+                pass.set_pipeline(&self.solid);
+                pass.set_bind_group(0, &self.bindings[volume][2], &[]);
+                self.mesh.draw(
+                    &mut pass,
+                    &main,
+                    eye,
+                    self.detail_pixels,
+                    false,
+                    models(aircraft),
+                );
+                pass.set_index_buffer(self.outlines.indices.slice(..), IndexFormat::Uint16);
+                for (layer, levels) in self.scenery.iter().zip(&self.outlines.levels) {
+                    pass.set_pipeline(&layer.pipeline);
+                    pass.set_bind_group(0, &layer.bindings[volume], &[]);
+                    pass.set_vertex_buffer(0, layer.instances.slice(..));
+                    for patch in &layer.patches {
+                        if let Some((distance, instances)) =
+                            patch.visible(&main, eye, scenery_scale, layer.density)
+                        {
+                            let level = if distance < 240. {
+                                0
+                            } else if distance < 700. {
+                                1
+                            } else {
+                                2
+                            };
+                            pass.draw_indexed(levels[level].clone(), 0, instances);
+                        }
+                    }
+                }
+                if water && (patch[2] > 0. || eye.y < 276. * (-lowest).min(1.)) {
+                    self.ripples
+                        .draw(&mut pass, &self.water_grid, &self.water_bindings[volume]);
+                }
+                pass.set_pipeline(&self.sky);
+                pass.set_bind_group(0, &self.bindings[volume][1], &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if is_mirror {
+                pass.set_pipeline(&self.mirror_sky);
+                pass.set_bind_group(0, &self.mirror_bindings[volume][0], &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if vapor_count > 0 && !is_mirror {
+                pass.set_pipeline(&self.vapor);
+                pass.set_bind_group(0, &self.bindings[volume][6], &[]);
+                pass.set_vertex_buffer(0, self.instances.slice(..));
+                pass.draw(0..6, 0..vapor_count);
+            }
+            if fires > 0 {
+                let (pipeline, bindings) = &self.fire[usize::from(is_mirror)];
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bindings, &[]);
+                pass.draw(0..6, 0..fires);
+            }
+            let end = if is_mirror && flying {
+                reflected_count
+            } else {
+                self.particles.len() as u32
+            };
+            if end > vapor_count {
+                let (pipeline, bindings) = &self.burst[usize::from(is_mirror)];
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bindings, &[]);
+                pass.set_vertex_buffer(0, self.instances.slice(..));
+                pass.draw(0..6, vapor_count..end);
+            }
+            let engines = flying
+                && if is_mirror {
+                    eye.y < 160. && reflected.sphere(plume, 8.)
+                } else {
+                    view != 1 && main.sphere(plume, 8.)
+                };
+            if engines || missiles > 0 {
+                if is_mirror {
+                    pass.set_pipeline(&self.mirror_jet);
+                    pass.set_bind_group(0, &self.mirror_bindings[volume][1], &[]);
+                } else {
+                    pass.set_pipeline(&self.exhaust);
+                    pass.set_bind_group(0, &self.bindings[volume][5], &[]);
+                }
+                pass.draw(0..6, if engines { 0 } else { 2 }..2 + missiles);
+            }
+        }
+        self.optics.draw(
+            &self.queue,
+            &mut encoder,
+            &target,
+            self.rendered,
+            &self.lens,
+            self.timer.as_ref(),
+        );
+        if let Some(timer) = &self.timer {
+            timer.resolve(&mut encoder);
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some(timer) = &self.timer {
+            timer.read();
+        }
+        frame.present();
+        cues
+    }
+}

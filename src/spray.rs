@@ -1,0 +1,312 @@
+use crate::{
+    carrier,
+    lens::{Lens, Material, relative},
+    terrain::{FIELD_X, RUNWAY_END, Terrain},
+    view::{Pose, View},
+    wake::Billboard,
+    world::Track,
+};
+use glam::{Vec3, Vec3Swizzles};
+use std::collections::VecDeque;
+
+pub const MAX_SPRAY: usize = 2048;
+const LIFE: f32 = 1.45;
+
+struct Particle {
+    material: Material,
+    position: Vec3,
+    velocity: Vec3,
+    seed: f32,
+    age: f32,
+}
+
+#[derive(Default)]
+pub struct Spray {
+    airborne: VecDeque<Particle>,
+    seed: u32,
+    carry: [f32; 4],
+    speed: f32,
+    loaded: [bool; 3],
+    step: f32,
+}
+
+fn grit_at(point: Vec3) -> f32 {
+    if carrier::height(point.xz()).is_some() {
+        return 0.24;
+    }
+    let x = point.x - FIELD_X;
+    let runway = x.abs() < 43. && point.z.abs() < RUNWAY_END + 76.;
+    let taxi = (x - 122.).abs() < 14. && point.z.abs() < 2054.;
+    let apron = (110. ..202.).contains(&x) && (point.z - 1790.).abs() < 250.;
+    let exit = (28. ..122.).contains(&x) && ((point.z / 680.).round() * 680. - point.z).abs() < 14.;
+    if runway || taxi || apron || exit {
+        0.52
+    } else {
+        2.1
+    }
+}
+
+impl Spray {
+    fn random(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (self.seed >> 8) as f32 / 16777216.
+    }
+
+    fn count(&mut self, source: usize, amount: f32) -> usize {
+        self.carry[source] += amount;
+        let count = self.carry[source] as usize;
+        self.carry[source] -= count as f32;
+        count
+    }
+
+    pub fn emit(&mut self, material: Material, position: Vec3, velocity: Vec3) {
+        if self.airborne.len() == MAX_SPRAY {
+            self.airborne.pop_front();
+        }
+        let seed = self.random();
+        self.airborne.push_back(Particle {
+            material,
+            position,
+            velocity,
+            seed,
+            age: 0.,
+        });
+    }
+
+    pub fn roll(
+        &mut self,
+        dt: f32,
+        track: &Track,
+        pose: Pose,
+        wheels: &[f32; 7],
+        terrain: &Terrain,
+    ) {
+        let velocity = pose.velocity.with_y(0.);
+        let speed = velocity.length();
+        let previous = std::mem::replace(&mut self.speed, speed);
+        let was_loaded = self.loaded;
+        self.loaded = std::array::from_fn(|i| track.gear == 1. && wheels[i] > 0.);
+        if dt <= 0. || speed < 1.5 || !self.loaded.contains(&true) {
+            return;
+        }
+        let forward = velocity / speed;
+        let right = forward.cross(Vec3::Y);
+        let slip = velocity.dot(pose.body * Vec3::X);
+        let acceleration = (speed - previous) / dt;
+        let braking = (-acceleration / 5.).clamp(0., 1.);
+        let launch = ((acceleration - 18.) / 16.).clamp(0., 1.);
+        let scrub = (slip.abs() * 0.25 + wheels[3].abs() * 1.8 + braking + launch).min(2.);
+        for (i, (x, z)) in [(0., -4.97), (-1.304, 1.53), (1.304, 1.53)]
+            .into_iter()
+            .enumerate()
+        {
+            if !self.loaded[i] {
+                continue;
+            }
+            let mut point = track.pos + pose.body * Vec3::new(x, -2.59 + wheels[i], z);
+            point.y = terrain.surface_in(point.xz(), track.sector);
+            if point.y == 0. {
+                continue;
+            }
+            let load = (wheels[i] / 0.09).min(1.6);
+            let landing = if was_loaded[i] { 0. } else { speed * 0.4 };
+            let amount = dt * speed * load * (1.6 + 2.2 * scrub) + landing;
+            for _ in 0..self.count(i, amount * grit_at(point)) {
+                let rise = (3.8 + speed * (0.05 + 0.23 * self.random()))
+                    * (1. + 0.15 * scrub + 0.3 * launch);
+                let side = speed * (0.18 * (self.random() - 0.5) - wheels[3] * 0.09) - slip * 0.5;
+                let kick = velocity * (0.32 * self.random() - 0.21) + right * side + Vec3::Y * rise;
+                self.emit(Material::Grit, point + Vec3::Y * 0.03, kick);
+            }
+        }
+    }
+
+    pub fn sea(&mut self, pos: Vec3, velocity: Vec3, pressure: f32) {
+        if pressure <= 0. {
+            return;
+        }
+        let motion = velocity.with_y(0.);
+        let forward = motion.normalize_or_zero();
+        let right = forward.cross(Vec3::Y);
+        let lift = motion.length() * (pressure / 3.).min(1.).sqrt();
+        for _ in 0..self.count(3, pressure * 5.) {
+            let offset = (self.random() - 0.5) * 5.;
+            let point = pos.with_y(0.04) - forward * 3. + right * offset;
+            let side = lift * (0.035 * offset + 0.12 * (self.random() - 0.5));
+            let rise = lift * (0.065 + 0.32 * self.random());
+            let kick = motion * (0.23 * self.random() - 0.04) + right * side + Vec3::Y * rise;
+            self.emit(Material::Water, point, kick);
+        }
+    }
+
+    pub fn impact(&mut self, point: Vec3, velocity: Vec3) {
+        let material = if point.y == 0. {
+            Material::Water
+        } else {
+            Material::Grit
+        };
+        let speed = velocity.length().min(285.);
+        let forward = velocity.with_y(0.).try_normalize().unwrap_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y);
+        for _ in 0..(speed * 6.) as usize {
+            let angle = (self.random() - 0.5) * 4.;
+            let side = right * angle.sin() - forward * angle.cos();
+            let radial = speed * (0.18 + 0.46 * self.random());
+            let rise = speed * (0.08 + 0.36 * self.random());
+            self.emit(
+                material,
+                point + Vec3::Y * 0.1,
+                side * radial + Vec3::Y * rise,
+            );
+        }
+    }
+
+    pub fn advance(&mut self, dt: f32, wind: Vec3, terrain: &Terrain, lens: &mut Lens) {
+        self.step = dt;
+        let drag = 1. - (-1.1 * dt).exp();
+        self.airborne.retain_mut(|p| {
+            let from = p.position;
+            p.age += dt;
+            p.velocity = p.velocity.lerp(wind, drag) - Vec3::Y * (9.81 * dt);
+            p.position += p.velocity * dt;
+            p.age < LIFE
+                && p.position.y > terrain.surface(p.position.xz())
+                && !lens.intercept(from, p.position, p.material, p.seed)
+        });
+    }
+
+    pub fn particles(&self, view: &View, motion: Vec3, fraction: f32, output: &mut Vec<Billboard>) {
+        let lag = self.step * (1. - fraction.clamp(0., 1.));
+        for p in &self.airborne {
+            let pos = p.position - p.velocity * lag;
+            let depth = relative(pos, view.eye).dot(view.look);
+            if p.age < lag || !(0.5..120.).contains(&depth) {
+                continue;
+            }
+            let center = relative(pos, view.position);
+            let axis = ((p.velocity - motion) * 0.0012).clamp_length_max(depth * 0.038);
+            let width = (0.008 + 0.017 * p.seed).min(depth * 0.005);
+            let opacity = (1. - p.age / LIFE) * (depth * 0.18).min(0.82);
+            let kind = if p.material == Material::Water {
+                6.
+            } else {
+                5.
+            };
+            output.push([
+                center.x, center.y, center.z, width, axis.x, axis.y, axis.z, opacity, p.seed,
+                p.age, kind, depth,
+            ]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{lens::MAX_MARKS, terrain::FIELD_HEIGHT, view::Rig, water::Field};
+    use std::sync::LazyLock;
+
+    static TERRAIN: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
+    const DT: f32 = 1. / 120.;
+
+    #[test]
+    fn only_loaded_moving_wheels_throw_grit_and_scrub_and_soft_ground_raise_the_rate() {
+        let trail = |x, speed, gear, compression, steering| {
+            let mut track = Track::at_airfield(false);
+            track.pos = Vec3::new(x, FIELD_HEIGHT + 2.5, 900.);
+            track.gear = gear;
+            let pose = Pose {
+                velocity: Vec3::NEG_Z * speed,
+                ..Default::default()
+            };
+            let mut spray = Spray::default();
+            let wheels = [0., compression, 0., steering, 0., 0., 0.];
+            for i in 0..=120 {
+                spray.roll(
+                    if i == 0 { 0. } else { DT },
+                    &track,
+                    pose,
+                    &wheels,
+                    &TERRAIN,
+                );
+            }
+            assert!(spray.airborne.iter().all(|p| {
+                p.material == Material::Grit
+                    && p.velocity.y > 0.
+                    && p.position.x < x
+                    && (p.position.y - FIELD_HEIGHT).abs() < 0.05
+            }));
+            spray.airborne.len()
+        };
+        assert_eq!(trail(FIELD_X, 0., 1., 0.1, 0.), 0);
+        assert_eq!(trail(FIELD_X, 70., 0., 0.1, 0.), 0);
+        assert_eq!(trail(FIELD_X, 70., 1., 0., 0.), 0);
+        let roll = trail(FIELD_X, 70., 1., 0.1, 0.);
+        assert!(roll > trail(FIELD_X, 15., 1., 0.1, 0.));
+        assert!(roll < trail(FIELD_X, 70., 1., 0.1, 0.35));
+        assert!(roll < trail(FIELD_X - 90., 70., 1., 0.1, 0.));
+    }
+
+    #[test]
+    fn the_same_airborne_spray_can_strike_chase_but_miss_a_distant_camera() {
+        let run = |water: bool, mode| {
+            let mut spray = Spray::default();
+            let mut lens = Lens::default();
+            let mut rig = Rig::default();
+            let mut field = Field::default();
+            let mut track = Track::default();
+            let speed = if water { 210. } else { 78. };
+            let pose = Pose {
+                velocity: Vec3::NEG_Z * speed,
+                airspeed: speed,
+                ..Default::default()
+            };
+            track.pos = if water {
+                Vec3::Y * 5.
+            } else {
+                Vec3::new(FIELD_X, FIELD_HEIGHT + 2.5, 900.)
+            };
+            track.gear = f32::from(!water);
+            rig.advance(0., pose);
+            let camera = |pos| rig.view(pos, 1.78, mode, 1.);
+            let mut marks = [[0.; 8]; MAX_MARKS];
+            for i in 0..240 {
+                track.pos += pose.velocity * DT;
+                lens.advance(DT, camera(track.pos), 1.78, Vec3::ZERO);
+                spray.advance(DT, Vec3::ZERO, &TERRAIN, &mut lens);
+                let pressure = field.flyby(DT, track.pos, pose.velocity, 90000., &TERRAIN);
+                spray.sea(track.pos, pose.velocity, pressure);
+                spray.roll(DT, &track, pose, &[0.1, 0.1, 0.1, 0., 0., 0., 0.], &TERRAIN);
+                if i < 10 {
+                    assert_eq!(lens.instances(&mut marks), 0);
+                }
+            }
+            let mut particles = Vec::new();
+            spray.particles(&camera(track.pos), lens.velocity, 1., &mut particles);
+            assert!(particles.len() <= MAX_SPRAY);
+            assert!(particles.iter().flatten().all(|v| v.is_finite()));
+            let count = lens.instances(&mut marks);
+            assert!(marks[..count].iter().all(|p| p[7] == f32::from(water)));
+            count
+        };
+        for water in [true, false] {
+            assert!(run(water, 0) > 0);
+            assert_eq!(run(water, 5), 0);
+        }
+    }
+
+    #[test]
+    fn an_impact_burst_uses_its_contact_material_and_expires() {
+        let mut spray = Spray::default();
+        let mut lens = Lens::default();
+        spray.impact(Vec3::ZERO, Vec3::NEG_Z * 210.);
+        assert!(spray.airborne.iter().all(|p| p.material == Material::Water));
+        spray.impact(Vec3::Y * 10., Vec3::NEG_Z * 210.);
+        assert_eq!(spray.airborne.len(), MAX_SPRAY);
+        assert_eq!(spray.airborne.back().unwrap().material, Material::Grit);
+        for _ in 0..100 {
+            spray.advance(1. / 60., Vec3::X, &TERRAIN, &mut lens);
+        }
+        assert!(spray.airborne.is_empty());
+    }
+}

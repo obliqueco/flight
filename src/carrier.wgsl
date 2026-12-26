@@ -1,0 +1,126 @@
+struct Carrier {
+    south:vec2f, north:vec2f,
+    shuttle_z:f32, nose_wheel:f32, hook:f32, wire_spacing:f32
+}
+@group(0) @binding(32) var<uniform> ship:Carrier;
+@group(0) @binding(33) var carrier_depth:texture_depth_2d;
+@group(0) @binding(34) var deck_maps:texture_2d_array<f32>;
+@group(0) @binding(35) var hull_maps:texture_2d_array<f32>;
+@group(0) @binding(36) var fitting_maps:texture_2d_array<f32>;
+
+fn carrier_origin(site:vec2f)->vec3f{
+    let p=site-f.region;
+    return vec3f(p.x,0.,p.y);
+}
+
+fn deck_motion(p:vec3f,part:u32,origin:vec3f)->vec3f{
+    if(part!=5u || part!=u32(f.wheels.w) || f.impact.y>0.){return p;}
+    let jet=f.model[3].xyz-origin;
+    if(abs(jet.z)>500.){return p;}
+    let nose=jet-ship.nose_wheel*f.model[2].xyz;
+    return p-vec3f(0.,0.,clamp(ship.shuttle_z-nose.z,0.,101.));
+}
+
+fn hook_seat()->vec3f{
+    let tip=f.model[3].xyz+ship.hook*f.model[2].xyz;
+    return vec3f(tip.x,max(20.102,tip.y-2.68),tip.z);
+}
+
+fn tailhook(p:vec3f,n:vec3f,part:u32)->Articulated{
+    let jet=f.model[3].xyz;
+    let a=jet-carrier_origin(ship.south);
+    let b=jet-carrier_origin(ship.north);
+    let approach=select(a,b,abs(b.z)<abs(a.z));
+    let down=smoothstep(.2,1.,f.gear)*(1.-smoothstep(75.,160.,abs(approach.x)))*
+        smoothstep(-65.,-46.,approach.z)*(1.-smoothstep(1150.,1250.,approach.z));
+    let caught=f.wheels.w>=1. && f.wheels.w<=4.;
+    let deploy=select(down,1.,caught);
+    let pivot=vec3f(0.,-.66,3.08);
+    let inverse=transpose(mat3x3f(f.model[0].xyz,f.model[1].xyz,f.model[2].xyz));
+    let seat=mix(vec3f(0.,-.59,6.54),inverse*(hook_seat()-jet),deploy);
+    let joint=vec3f(0.,.145,.06);
+    let shaft=seat+joint-pivot;
+    let axis=normalize(shaft);
+    let right=normalize(cross(vec3f(0.,1.,0.),axis));
+    let basis=mat3x3f(right,cross(axis,right),axis);
+    if(part==15u){return Articulated(seat+p,n,right);}
+    return Articulated(pivot+basis*vec3f(p.xy,p.z*length(shaft)),basis*n,right);
+}
+
+fn rope_path(u:f32,hook:vec2f)->vec3f{
+    let t=abs(u);
+    let span=11.116-sign(u)*hook.x;
+    let length_m=length(vec2f(span,hook.y));
+    let d=t*length_m;
+    let age=f.pendant.x;
+    let bend=.095/length_m;
+    let along=(sqrt(t*t+bend*bend)-bend)/(sqrt(1.+bend*bend)-bend);
+    let x=hook.x*(1.-along)+11.116*u+.075*(1.-t)*u/sqrt(u*u+bend*bend)*smoothstep(0.,5.,hook.y);
+    let wave=saturate(age*270./span);
+    let pull=mix(max(0.,1.-t/max(.001,wave)),1.-along,wave*wave);
+    let load=saturate(f.pendant.z/65.);
+    let sag=min(.068,9.81*length_m*length_m/(8.*mix(95.,310.,load)*mix(95.,310.,load)));
+    let kick=.13*saturate(f.pendant.y/80.)*exp(-4.8*age)*sin(47.*age-.32*d)*sin(3.141593*t)*smoothstep(0.,.025,age-d/270.);
+    let y=max(.034,.102-4.*sag*t*(1.-t)+kick);
+    return vec3f(x,y,-hook.y*pull);
+}
+
+fn rope_vertex(p:vec3f,n:vec3f,uv:vec2f,part:u32,origin:vec3f)->Varyings{
+    let z=-ship.wire_spacing*f32(part-1u);
+    let h=hook_seat()-origin;
+    let u=p.x/11.116;
+    var center=vec3f(p.x,.102-.025*(1.-u*u),0.);
+    var tangent=vec3f(1.,0.,0.);
+    var travel=p.x;
+    if(part==u32(f.wheels.w) && f.impact.y<=0. && abs(h.z)<500.){
+        let hook=vec2f(clamp(h.x,-11.,11.),max(0.,z-h.z));
+        center=rope_path(u,hook);
+        tangent=normalize(rope_path(u+.0001,hook)-rope_path(u-.0001,hook));
+        travel=u*length(vec2f(11.116-sign(u)*hook.x,hook.y));
+    }
+    let side=normalize(cross(tangent,vec3f(0.,1.,0.)));
+    let normal=n.y*cross(side,tangent)+n.z*side;
+    let point=origin+vec3f(0.,20.,z)+center+.032*normal;
+    return Varyings(f.vp*vec4f(point,1),point,normal,vec4f(1.),vec3f(travel,0.,0.),uv,vec4f(tangent,1.),vec3f(13.,1.,1.));
+}
+
+fn carrier_light_space(p:vec3f)->vec3f{
+    let x=normalize(cross(sun,vec3f(0,1,0)));
+    let y=cross(x,sun);
+    let q=p-vec3f(18.,17.,-132.);
+    return vec3f(dot(q,x)/140.,dot(q,y)/78.,.5-dot(q,sun)/400.);
+}
+
+@vertex fn cast_carrier(@location(0) p:vec3f)->@builtin(position) vec4f{
+    return vec4f(carrier_light_space(p),1.);
+}
+
+fn carrier_shadow(p:vec3f)->f32{
+    let a=p-carrier_origin(ship.south);
+    let b=p-carrier_origin(ship.north);
+    let delta=select(a,b,abs(b.z)<abs(a.z));
+    if(abs(delta.x)>200. || abs(delta.z+132.)>360. || p.y>72.){return 1.;}
+    let light=carrier_light_space(delta);
+    if(any(abs(light.xy)>vec2f(1.))){return 1.;}
+    let uv=.5+light.xy*vec2f(.5,-.5);
+    return textureSampleCompareLevel(carrier_depth,shadow_filter,uv,min(1.,light.z-.0005));
+}
+
+fn paint_maps(m:texture_2d_array<f32>,uv:vec2f,dx:vec2f,dy:vec2f)->Material{
+    let color=textureSampleGrad(m,linear_repeat,uv,0,dx,dy).rgb;
+    let base=select(color/12.92,pow((color+.055)/1.055,vec3f(2.4)),color>vec3f(.04045));
+    let normal=textureSampleGrad(m,linear_repeat,uv,1,dx,dy).rgb*2.-1.;
+    let arm=textureSampleGrad(m,linear_repeat,uv,2,dx,dy).rgb;
+    return Material(base,normal,arm);
+}
+
+fn deck_occlusion(p:vec3f)->f32{
+    let delta=f.model[3].xyz-p;
+    if(f.impact.y>0. || dot(delta,delta)>400.){return 1.;}
+    let q=vec2f(abs(dot(delta,f.model[0].xyz)),-dot(delta,f.model[2].xyz));
+    let belly=(q-vec2f(0.,1.))/vec2f(4.1,6.8);
+    let main=(q-vec2f(1.304,1.53))/vec2f(.46,.66);
+    let nose=(q-vec2f(.16,-ship.nose_wheel))/vec2f(.33,.48);
+    let tires=exp(-min(dot(main,main),dot(nose,nose)))*f.gear*(1.-smoothstep(2.6,3.2,delta.y));
+    return 1.-.39*exp(-dot(belly,belly))*(1.-smoothstep(2.5,10.,delta.y))-.49*tires;
+}

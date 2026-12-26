@@ -1,0 +1,439 @@
+use crate::{
+    carrier,
+    world::{PERIOD, height},
+};
+use glam::Vec2;
+
+pub const SIZE: usize = 1024;
+pub const CELL: f32 = PERIOD / SIZE as f32;
+pub const FIELD_X: f32 = -384.;
+pub const FIELD_HEIGHT: f32 = 8.;
+pub const RUNWAY_END: f32 = 2240.;
+
+fn subsidence(p: Vec2) -> f32 {
+    let span = 5. * PERIOD;
+    let q = p - (p / span).round() * span;
+    let inland = ramp(4900., 10500., q.length());
+    if inland == 0. {
+        return 0.;
+    }
+    let a = q * (std::f32::consts::TAU / span);
+    let bend = (a.x * 4. + a.y * 3.).sin();
+    let basin = (a.x * 9. - a.y * 5. + bend * 2.).sin()
+        + 0.72 * (a.y * 13. + a.x * 6. - bend).cos()
+        + 0.38 * (a.x * 23. + a.y * 17.).sin();
+    inland * (115. + 155. * basin).max(0.)
+}
+
+pub fn on_airfield(p: Vec2) -> bool {
+    (p.x - FIELD_X).abs() <= 224. && p.y.abs() <= RUNWAY_END + 128.
+}
+
+fn smooth_relief(grid: &mut [f32], scratch: &mut [f32]) {
+    for (i, h) in grid.iter().enumerate() {
+        let (x, z) = (i % SIZE, i / SIZE);
+        scratch[i] = 0.5 * h + 0.25 * (grid[index(x + SIZE - 1, z)] + grid[index(x + 1, z)]);
+    }
+    for (i, h) in grid.iter_mut().enumerate() {
+        let (x, z) = (i % SIZE, i / SIZE);
+        let filtered =
+            0.5 * scratch[i] + 0.25 * (scratch[index(x, z + SIZE - 1)] + scratch[index(x, z + 1)]);
+        *h += (filtered - *h).clamp(-16., 16.);
+    }
+}
+
+fn ramp(start: f32, end: f32, value: f32) -> f32 {
+    let t = ((value - start) / (end - start)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn shore_distance(grid: &[f32], distance: &mut [f32]) {
+    distance.fill(160.);
+    for (i, &h) in grid.iter().enumerate() {
+        let (x, z) = (i % SIZE, i / SIZE);
+        for j in [index(x + 1, z), index(x, z + 1)] {
+            if (h > 0.) != (grid[j] > 0.) {
+                let fraction = h / (h - grid[j]);
+                distance[i] = distance[i].min(CELL * fraction);
+                distance[j] = distance[j].min(CELL * (1. - fraction));
+            }
+        }
+    }
+    for direction in [1, SIZE - 1, 1, SIZE - 1] {
+        for k in 0..grid.len() {
+            let i = if direction == 1 {
+                grid.len() - k - 1
+            } else {
+                k
+            };
+            let (x, z) = (i % SIZE, i / SIZE);
+            let row = z + direction;
+            let axial = distance[index(x + direction, z)].min(distance[index(x, row)]);
+            let diagonal = distance[index(x + SIZE - 1, row)].min(distance[index(x + 1, row)]);
+            distance[i] = distance[i]
+                .min(axial + CELL)
+                .min(diagonal + CELL * std::f32::consts::SQRT_2);
+        }
+    }
+    for (d, &height) in distance.iter_mut().zip(grid) {
+        if height > 0. {
+            *d = -*d;
+        }
+    }
+}
+
+fn beaches(grid: &mut [f32], distance: &mut [f32], heights: &mut [f32]) -> Vec<[u8; 2]> {
+    shore_distance(grid, distance);
+    heights.copy_from_slice(grid);
+    let mut coast = vec![[0; 2]; grid.len()];
+    for (i, h) in grid.iter_mut().enumerate() {
+        let d = distance[i];
+        coast[i][0] = (d + 96.).round().clamp(0., 255.) as u8;
+        if !(-96. ..150.).contains(&d) {
+            continue;
+        }
+        let (x, z) = (i % SIZE, i / SIZE);
+        let adjacent = |step: usize| {
+            [
+                index(x + step, z),
+                index(x + SIZE - step, z),
+                index(x, z + step),
+                index(x, z + SIZE - step),
+            ]
+        };
+        let fetch = adjacent(6)
+            .into_iter()
+            .map(|k| distance[k])
+            .fold(d, f32::max);
+        let exposure = ramp(12., 84., fetch);
+        if d > CELL {
+            let average = adjacent(1).into_iter().map(|k| distance[k]).sum::<f32>() * 0.25;
+            coast[i][0] = (d + 96. + (average - d) * 0.72 * ramp(CELL, 44., d)).round() as u8;
+        }
+        let p = Vec2::new(x as f32, z as f32) * CELL - PERIOD * 0.5;
+        let q = p * (std::f32::consts::TAU / PERIOD);
+        let drift = (q.x * 17. + q.y * 23.).sin() + 0.45 * (q.x * 39. - q.y * 31.).cos();
+        let ridge = adjacent(4)
+            .into_iter()
+            .map(|k| heights[k])
+            .fold(*h, f32::max);
+        let outside = Vec2::new((p.x - FIELD_X).abs() - 224., p.y.abs() - RUNWAY_END - 128.)
+            .max(Vec2::ZERO)
+            .length();
+        let sand = (1. - ramp(21., 69., ridge + 11. * drift)) * ramp(0., 28., outside);
+        coast[i][1] = (if d > 0. { exposure } else { sand } * 255.).round() as u8;
+        let width = 54. + 13. * drift;
+        let blend = if d < 0. {
+            sand * (1. - ramp(width, width + 22., -d))
+        } else {
+            (0.32 + 0.68 * sand) * (1. - ramp(56., 148., d))
+        };
+        let grade = if d < 0. {
+            0.076 + 0.012 * drift
+        } else {
+            0.073 + 0.00062 * d
+        };
+        *h += blend * (-d * grade - *h);
+    }
+    coast
+}
+
+// One periodic grid drives the mesh, collision queries and underwater relief.
+pub struct Terrain(Vec<f32>);
+
+fn index(x: usize, z: usize) -> usize {
+    (z % SIZE) * SIZE + x % SIZE
+}
+impl Terrain {
+    pub fn generate() -> Self {
+        Self::generate_with_coast().0
+    }
+    pub fn generate_with_coast() -> (Self, Vec<[u8; 2]>) {
+        Self::seeded(Vec2::ZERO)
+    }
+    pub fn seeded(seed: Vec2) -> (Self, Vec<[u8; 2]>) {
+        let mut grid = Vec::with_capacity(SIZE * SIZE);
+        for z in 0..SIZE {
+            for x in 0..SIZE {
+                let p = Vec2::new(x as f32, z as f32) * CELL - Vec2::splat(PERIOD / 2.);
+                grid.push(height(p, seed));
+            }
+        }
+        // Route rainfall down the steepest gradient. Concentrated runoff scours
+        // gullies and deposits sediment as it slows near the waterline.
+        let mut flow = vec![1_f32; grid.len()];
+        let mut next = vec![0_f32; grid.len()];
+        let mut sediment = vec![0_f32; grid.len()];
+        for _ in 0..12 {
+            next.fill(1.);
+            for (i, &h) in grid.iter().enumerate() {
+                if h <= 0. {
+                    continue;
+                }
+                let x = i % SIZE;
+                let z = i / SIZE;
+                let mut low = i;
+                for j in [
+                    index(x + 1, z),
+                    index(x + SIZE - 1, z),
+                    index(x, z + 1),
+                    index(x, z + SIZE - 1),
+                ] {
+                    if grid[j] < grid[low] {
+                        low = j
+                    }
+                }
+                if low == i {
+                    continue;
+                }
+                next[low] += flow[i] * 0.91;
+                let cut = (flow[i].sqrt() * 0.39 * (h - grid[low]) / CELL).min(2.);
+                sediment[i] -= cut;
+                sediment[low] += cut * if grid[low] < 12. { 0.86 } else { 0.22 };
+            }
+            for (h, change) in grid.iter_mut().zip(&mut sediment) {
+                *h += *change;
+                *change = 0.;
+            }
+            std::mem::swap(&mut flow, &mut next);
+        }
+        smooth_relief(&mut grid, &mut next);
+        // Wave abrasion cuts a bench. Sheltered low-gradient coasts retain more sand.
+        for (i, h) in grid.iter_mut().enumerate() {
+            if h.abs() < 80. {
+                let exposure = 1. - 0.4 * (flow[i] / 12.).min(1.);
+                let abrasion = (1. - h.abs() / 80.).powi(2);
+                *h -= abrasion * (*h * 0.65 + 10. * exposure);
+            }
+            let x = (i % SIZE) as f32 * CELL - PERIOD / 2. - FIELD_X;
+            let z = (i / SIZE) as f32 * CELL - PERIOD / 2.;
+            let beyond = z.abs() - RUNWAY_END;
+            if beyond > 0. {
+                let clearance = FIELD_HEIGHT + 0.025 * beyond + (x.abs() - 96.).max(0.);
+                *h = h.min(clearance);
+            }
+            let margin = Vec2::new(x.abs() - 224., beyond - 128.)
+                .max(Vec2::ZERO)
+                .length();
+            if margin < 96. && *h > 0. {
+                let t = margin / 96.;
+                *h = FIELD_HEIGHT + (*h - FIELD_HEIGHT) * (t * t * (3. - 2. * t));
+            }
+        }
+        let coast = beaches(&mut grid, &mut next, &mut sediment);
+        (Self(grid), coast)
+    }
+    pub fn at(&self, x: usize, z: usize) -> f32 {
+        self.0[index(x, z)]
+    }
+    pub fn surface(&self, p: Vec2) -> f32 {
+        self.surface_in(p, Vec2::ZERO)
+    }
+    pub fn surface_in(&self, p: Vec2, sector: Vec2) -> f32 {
+        if sector == Vec2::ZERO && let Some(deck) = carrier::height(p) {
+            return deck;
+        }
+        self.sample_region(p, sector).max(0.)
+    }
+    pub fn sample(&self, p: Vec2) -> f32 {
+        self.interpolate(p, |_| 0.)
+    }
+    pub fn sample_region(&self, p: Vec2, sector: Vec2) -> f32 {
+        self.interpolate(p, |v| subsidence(v + sector * PERIOD))
+    }
+    fn interpolate(&self, p: Vec2, lower: impl Fn(Vec2) -> f32) -> f32 {
+        let q = (p + Vec2::splat(PERIOD * 0.5)) / CELL;
+        let f = q - q.floor();
+        let x = q.x.floor() as i32 as usize;
+        let z = q.y.floor() as i32 as usize;
+        let (x, z) = (x % SIZE, z % SIZE);
+        let origin = p - f * CELL;
+        let h = self.at(x, z) - lower(origin);
+        let d = self.at(x + 1, z + 1) - lower(origin + CELL);
+        let b = self.at(x + 1, z) - lower(origin + Vec2::X * CELL);
+        let c = self.at(x, z + 1) - lower(origin + Vec2::Y * CELL);
+        // Use the same diagonal as the near-field triangles.
+        if f.x + f.y <= 1. {
+            h + f.x * (b - h) + f.y * (c - h)
+        } else {
+            d + (1. - f.x) * (c - d) + (1. - f.y) * (b - d)
+        }
+    }
+    /// Estimate air deflected upward on the windward face and downward in
+    /// the lee. Wider terrain features affect the flow higher above ground.
+    /// The boundary condition for shallow slopes is w = U · grad(height).
+    pub fn ridge_wind(&self, point: Vec2, altitude: f32, wind: Vec2) -> f32 {
+        let speed = wind.length();
+        if speed < 0.01 {
+            return 0.;
+        }
+        let direction = wind / speed;
+        let clearance = (altitude - self.sample(point).max(0.)).max(0.);
+        let height = |p| self.sample(p).max(0.);
+        let mut vertical = 0.;
+        // Average slopes at several lengths to avoid turning individual
+        // 16 m terrain triangles into sharp gusts. Water is flat.
+        for (radius, weight) in [(80., 0.25), (240., 0.45), (640., 0.30)] {
+            let span = direction * radius;
+            let slope = (height(point + span) - height(point - span)) / (2. * radius);
+            vertical += weight * speed * slope.atan().sin() * (-clearance / radius).exp();
+        }
+        vertical
+    }
+    pub fn relief(&self) -> Vec<u8> {
+        let mut map = vec![0; SIZE * SIZE * 2];
+        let mut horizon = [0_f32; SIZE];
+        for row in 0..2 * SIZE {
+            let z = row % SIZE;
+            let mut next = [0_f32; SIZE];
+            for x in 0..SIZE {
+                let height = self.at(x, z);
+                let shadow = 0.5 * (horizon[x] + horizon[(x + 1) % SIZE]) - CELL * 0.32;
+                next[x] = shadow.max(height);
+                if row >= SIZE {
+                    let i = 2 * index(x, z);
+                    map[i] = ((24. - height) * 2.).clamp(0., 255.) as u8;
+                    map[i + 1] = (shadow / 8.).clamp(0., 255.) as u8;
+                }
+            }
+            horizon = next;
+        }
+        map
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn breakers_follow_the_subcell_shore_across_map_edges() {
+        let mut grid = vec![-3.; SIZE * SIZE];
+        for z in 0..SIZE {
+            for x in 0..16 {
+                grid[index(x, z)] = 1.;
+            }
+        }
+        let mut distances = vec![0.; grid.len()];
+        shore_distance(&grid, &mut distances);
+        for z in [0, SIZE / 2, SIZE - 1] {
+            assert_eq!(distances[index(0, z)], -4.);
+            assert_eq!(distances[index(SIZE - 1, z)], 12.);
+            for offset in 0..8 {
+                let a = distances[index(SIZE - 1 - offset, z)];
+                assert_eq!(a, 12. + CELL * offset as f32);
+                assert_eq!(a, distances[index(16 + offset, z)]);
+            }
+        }
+    }
+
+    #[test]
+    fn beaches_leave_the_runway_level_and_extend_into_shallow_water() {
+        let (terrain, coast) = Terrain::generate_with_coast();
+        let mut beaches = 0;
+        let mut shallows = 0;
+        for (i, [encoded, cover]) in coast.into_iter().enumerate() {
+            let p = Vec2::new((i % SIZE) as f32, (i / SIZE) as f32) * CELL - PERIOD * 0.5;
+            let d = encoded as i32 - 96;
+            let h = terrain.0[i];
+            if on_airfield(p) {
+                assert_eq!(h, FIELD_HEIGHT);
+                assert_eq!(cover, 0);
+            }
+            if d < 0 {
+                assert!(h > 0.);
+            }
+            if d > 0 {
+                assert!(h < 0.);
+            }
+            if !(-160. ..0.).contains(&p.x) || p.y.abs() > 1500. {
+                continue;
+            }
+            if (-48..-12).contains(&d) && cover > 220 && (0. ..5.).contains(&h) {
+                beaches += 1;
+            }
+            if (12..48).contains(&d) && cover > 220 && (-6. ..0.).contains(&h) {
+                shallows += 1;
+            }
+        }
+        assert!(beaches > 150 && shallows > 150, "{beaches} {shallows}");
+    }
+
+    #[test]
+    fn relief_keeps_depth_and_casts_shadows_across_both_seams() {
+        let mut terrain = Terrain(vec![0.; SIZE * SIZE]);
+        terrain.0[index(SIZE - 1, SIZE - 1)] = 128.;
+        terrain.0[index(0, SIZE - 1)] = 128.;
+        terrain.0[index(3, 3)] = -20.;
+        let map = terrain.relief();
+        let shadow = |x, z| map[2 * index(x, z) + 1];
+        assert_eq!(map[2 * index(3, 3)], 88);
+        assert_eq!(map[2 * index(0, SIZE - 1)], 0);
+        assert_eq!(shadow(SIZE - 1, 0), 15);
+        assert!(shadow(0, 0) > 0);
+        assert_eq!(shadow(1, 0), 0);
+        assert_eq!(shadow(SIZE - 1, 32), 0);
+    }
+
+    #[test]
+    fn ridge_flow_reverses_and_fades_with_height() {
+        let terrain = Terrain::generate();
+        let point = Vec2::new(-1480., -2350.);
+        let h = terrain.sample(point);
+        let wind = Vec2::new(-10., 0.);
+        let lift = terrain.ridge_wind(point, h + 50., wind);
+        assert!(lift > 0.5);
+        assert_eq!(terrain.ridge_wind(point, h + 50., -wind), -lift);
+        assert!(terrain.ridge_wind(point, h + 3000., wind).abs() < 0.1);
+        assert_eq!(terrain.ridge_wind(point, h, Vec2::ZERO), 0.);
+    }
+
+    #[test]
+    fn runway_is_level_with_clear_approaches() {
+        let terrain = Terrain::generate();
+        for z in (-3500..=3500).step_by(8) {
+            for dx in [-32., 0., 32.] {
+                let p = Vec2::new(FIELD_X + dx, z as f32);
+                if on_airfield(p) {
+                    assert_eq!(terrain.sample(p), FIELD_HEIGHT);
+                } else {
+                    assert!(terrain.sample(p) < FIELD_HEIGHT + 0.04 * (p.y.abs() - RUNWAY_END));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn seeded_fields_stay_dry_and_decks_only_exist_in_the_home_sector() {
+        for seed in [Vec2::ZERO, Vec2::new(457., 8931.), Vec2::new(12578., 873.)] {
+            let terrain = Terrain::seeded(seed).0;
+            for z in (-2368..=2368).step_by(16) {
+                for x in (-224..=224).step_by(16) {
+                    let p = Vec2::new(FIELD_X + x as f32, z as f32);
+                    assert!(height(p, seed) > 0.);
+                    assert_eq!(terrain.sample_region(p, Vec2::ZERO), FIELD_HEIGHT);
+                }
+            }
+            for site in carrier::SITES {
+                for x in -2..=2 {
+                    for z in -2..=2 {
+                        let sector = Vec2::new(x as f32, z as f32);
+                        let h = terrain.surface_in(site, sector);
+                        assert_eq!(h, if sector == Vec2::ZERO { carrier::DECK } else { 0. });
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shoreline_and_wrap() {
+        let terrain = Terrain::generate();
+        assert!(terrain.sample(Vec2::ZERO) < 0.);
+        assert!(terrain.sample(Vec2::new(-2010., -2350.)) > 100.);
+        assert!(terrain.0.iter().all(|v| v.is_finite()));
+        for z in (0..SIZE).step_by(7) {
+            let p = Vec2::new(-PERIOD * 0.5, z as f32 * CELL);
+            assert_eq!(terrain.sample(p), terrain.sample(p + Vec2::X * PERIOD));
+        }
+    }
+}

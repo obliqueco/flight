@@ -1,0 +1,563 @@
+// JSBSim owns the equations of motion. These settings describe the keyboard
+// and simulation clock. The F-16 XML maps 50% lever to full dry thrust.
+export const flightConfig = {
+  // Velocity toward north/east in m/s. Wind at 20 ft sets low-level
+  // Dryden intensity. JSBSim severity 3 selects light turbulence aloft.
+  weather: { north: -4, east: 9, wind20: 8, severity: 3 },
+  hz: 120,
+  maxFrameSeconds: 0.1,
+  stickTravelSeconds: 0.1,
+  stickReleaseSeconds: 0.075,
+  centerSensitivity: 0.55,
+  precisionScale: 0.32,
+  pitch: 1,
+  roll: 0.65,
+  rudder: 0.65,
+  throttlePerSecond: 0.4,
+  ratedThrustLbf: 29000,
+};
+
+interface Module {
+  HEAPF64: Float64Array;
+  _telemetry(): number;
+  _reset(
+    dt: number,
+    wind20: number,
+    severity: number,
+    north: number,
+    east: number,
+    altitudeFt: number,
+    speedKts: number,
+    headingDeg: number,
+    fieldMetres: number,
+    gearDown: number,
+    pathDeg: number,
+  ): number;
+  _step(
+    pitch: number,
+    roll: number,
+    yaw: number,
+    throttle: number,
+    flap: number,
+    brake: number,
+    gear: number,
+    north: number,
+    east: number,
+    up: number,
+    ground: number,
+    wheelBrake: number,
+    deckG: number,
+    holdback: number,
+    turnLift: number,
+  ): number;
+}
+
+interface World {
+  ridgeWind?(east: number, north: number): number;
+  groundHeight?(): number;
+  caughtWire?(): number;
+  integrity?(): number;
+  setAim?(heading: number, pitch: number): void;
+  track(
+    dt: number,
+    east: number,
+    north: number,
+    altitude: number,
+    pose: Float32Array,
+  ): boolean;
+}
+
+const dt = 1 / flightConfig.hz;
+const kNPerLbf = 0.004448221615;
+const knotsPerMps = 3600 / 1852;
+const wheelRadii = [0.306, 0.418, 0.418];
+const calm = { north: 0, east: 0, wind20: 0, severity: 0 };
+
+const clamp = (x: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, x));
+const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
+// Approximate a spring-centred stick. Taps pass through the gentler part
+// of the force curve, while a held key can still reach full deflection.
+function pilotInput(value: number, target: number) {
+  const c = flightConfig;
+  const returning = value * target <= 0 || Math.abs(value) > Math.abs(target);
+  const step = dt / (returning ? c.stickReleaseSeconds : c.stickTravelSeconds);
+  return value + clamp(target - value, -step, step);
+}
+
+function response(x: number) {
+  const gain = flightConfig.centerSensitivity;
+  return x * (gain + (1 - gain) * x * x);
+}
+
+function nudge(axis: number, offset: number, limit: number, rate: number) {
+  return axis * dt * rate * clamp(1 - (Math.sign(axis) * offset) / limit, 0, 1);
+}
+
+export class Flight {
+  private module: Module;
+  private ticks = 0;
+  private stick = [0, 0, 0];
+  private rollRate = 0;
+  private pitchRate = 0;
+  private headingRate = 0;
+  private steering?: {
+    heading: number;
+    pitch: number;
+    course: number;
+    yawTrim: number;
+    turnLift: number;
+  };
+  aim?: Float32Array;
+  health = 100;
+  east = 0;
+  north = 0;
+  altitude = 0;
+  heading = 0;
+  pitch = 0;
+  bank = 0;
+  knots = 0;
+  speedTrend = 0;
+  throttle = 0;
+  thrust = 0;
+  alpha = 0;
+  beta = 0;
+  load = 0;
+  crashed = false;
+
+  climb = 0;
+  windNorth = 0;
+  windEast = 0;
+  windUp = 0;
+  lift = 0;
+  drag = 0;
+  pose = new Float32Array(22);
+  // Radians, in the same order as the bridge and shader uniforms.
+  surfaces = new Float32Array(6);
+  flapCommand = -1;
+  brake = false;
+  gearDown = false;
+  onGround = false;
+  wheelBrake = false;
+  brakePressure = 0;
+  deck?: "ready" | "launch" | "arrest" | "secured";
+  wire = 0;
+  private launchTime = 0;
+  private runout = 0;
+  private field: number | undefined;
+  pressure = 0;
+  coreRpm = 0;
+  ignition: "normal" | "flameout" | "relighting" = "normal";
+  private weather: typeof flightConfig.weather;
+
+  constructor(module: Module, weather = flightConfig.weather) {
+    this.weather = weather;
+    this.module = module;
+    this.reset();
+  }
+
+  get fraction() {
+    return this.crashed ? 1 : this.ticks;
+  }
+
+  get gearPosition() {
+    return this.pose[13];
+  }
+
+  get groundSpeed() {
+    return Math.hypot(this.east, this.north) * knotsPerMps;
+  }
+
+  get enginePower() {
+    return clamp(this.thrust / flightConfig.ratedThrustLbf, 0, 1);
+  }
+
+  get thrustKN() {
+    return this.thrust * kNPerLbf;
+  }
+
+  telemetry() {
+    const start = this.module._telemetry() / Float64Array.BYTES_PER_ELEMENT;
+    const data = this.module.HEAPF64.subarray(start, start + 23);
+    const triple = (offset: number, scale: number) =>
+      Array.from(data.subarray(offset, offset + 3), (v) => v * scale);
+    const degrees = 180 / Math.PI;
+    const [flap, left, tail, rudder, brake, leading] = this.surfaces;
+    return {
+      knots: this.knots,
+      mach: data[0],
+      load: this.load,
+      alpha: this.alpha * degrees,
+      beta: this.beta * degrees,
+      commandPct: triple(2, 100),
+      rateDegS: triple(5, degrees),
+      momentKNm: triple(8, kNPerLbf * 0.3048),
+      cgMetres: triple(11, 0.0254),
+      forces: [this.lift, this.drag, this.thrust].map((lbf, i) => ({
+        kN: lbf * kNPerLbf,
+        body: triple(14 + i * 3, kNPerLbf),
+      })),
+      surfaces: {
+        left: left * degrees,
+        right: data[1] * degrees,
+        tail: tail * degrees,
+        rudder: rudder * degrees,
+        leading: leading * degrees,
+        flap: flap * degrees,
+        brake: brake * degrees,
+      },
+    };
+  }
+
+  private read(ptr: number) {
+    if (!ptr) throw new Error("JSBSim failed to advance the F-16");
+    // Match sample() in public/jsbsim/source/bridge.cpp. Reacquire after memory growth.
+    const i = ptr / Float64Array.BYTES_PER_ELEMENT;
+    const data = this.module.HEAPF64.subarray(i, i + 40);
+    if (!data.every(Number.isFinite)) throw new Error("Invalid JSBSim state");
+    [
+      this.east,
+      this.north,
+      this.altitude,
+      this.heading,
+      this.pitch,
+      this.bank,
+      this.knots,
+      this.throttle,
+      this.thrust,
+      this.alpha,
+      this.beta,
+      this.load,
+      this.climb,
+      this.windNorth,
+      this.windEast,
+      this.windUp,
+      this.lift,
+      this.drag,
+    ] = data;
+    this.pose.set(data.subarray(3, 6));
+    this.pose[3] = this.climb;
+    this.pose[4] = (this.knots * 1852) / 3600;
+    this.surfaces.set(data.subarray(18, 24));
+    this.pressure = data[24];
+    this.coreRpm = data[25];
+    this.pose.set(data.subarray(26, 29), 5);
+    this.pose[8] = this.thrust * kNPerLbf * 1000;
+    this.pose[9] = this.lift * kNPerLbf * 1000;
+    this.pose[10] = this.coreRpm / 100;
+    const combustion = clamp(
+      this.thrust / (flightConfig.ratedThrustLbf * 0.3),
+      0,
+      1,
+    );
+    this.pose[11] = data[29] * clamp(2 * this.throttle - 1, 0, 1) * combustion;
+    this.pose[12] = this.windUp;
+    this.pose[13] = data[30];
+    this.pose.set(data.subarray(31, 34), 14);
+    this.pose[17] = data[37];
+    this.onGround = data[38] !== 0;
+    this.ignition =
+      data[39] === 1 ? "flameout" : data[39] === 2 ? "relighting" : "normal";
+    for (let j = 0; j < 3; j++) {
+      const roll = (data[34 + j] * dt) / wheelRadii[j];
+      this.pose[18 + j] = (this.pose[18 + j] - roll) % (2 * Math.PI);
+    }
+  }
+
+  reset(cruise = false) {
+    this.startAt(cruise ? 36000 : 800, cruise ? 520 : 408);
+  }
+
+  startRunway(elevation: number, approach = false) {
+    this.startAt(
+      (elevation + (approach ? 55 : 2.6)) / 0.3048,
+      approach ? 175 : 0,
+      0,
+      elevation,
+    );
+  }
+
+  startCarrier(elevation: number, approach = false) {
+    this.startRunway(elevation, approach);
+    if (!approach) this.deck = "ready";
+  }
+
+  startAt(
+    altitudeFt: number,
+    speedKts: number,
+    headingDeg = 0,
+    field?: number,
+  ) {
+    this.field = field;
+    this.deck = undefined;
+    this.launchTime = this.wire = 0;
+    const weather = field === undefined ? this.weather : calm;
+    this.ticks = 0;
+    this.stick.fill(0);
+    this.rollRate = this.pitchRate = this.headingRate = 0;
+    this.steering = undefined;
+    this.aim = undefined;
+    this.health = 100;
+    this.crashed = false;
+    this.speedTrend = 0;
+    this.flapCommand = -1;
+    this.brake = false;
+    this.gearDown = field !== undefined;
+    this.wheelBrake = speedKts === 0;
+    this.brakePressure = Number(this.wheelBrake);
+    this.pose.fill(0, 18);
+    this.read(
+      this.module._reset(
+        dt,
+        weather.wind20,
+        weather.severity,
+        weather.north,
+        weather.east,
+        altitudeFt,
+        speedKts,
+        headingDeg,
+        field ?? 0,
+        Number(this.gearDown),
+        this.gearDown && speedKts > 0 ? -2.5 : 0,
+      ),
+    );
+  }
+
+  private steer(axes: Float32Array, world: World) {
+    if (!this.aim || this.onGround || this.deck) {
+      this.steering = undefined;
+      return axes;
+    }
+    const aim = this.aim;
+    if (axes[0] || axes[2]) {
+      const offset = wrap(aim[0] - this.heading);
+      const rate = Math.min(1.15, 0.4 + Math.abs(offset) * 15);
+      aim[0] = wrap(aim[0] + nudge(axes[2], offset, 0.245, rate));
+      aim[1] = clamp(
+        aim[1] + nudge(axes[0], aim[1] - this.pitch, 0.2, 0.4),
+        -1.5,
+        1.5,
+      );
+      world.setAim?.(aim[0], aim[1]);
+    }
+    const target = (this.steering ??= {
+      heading: this.heading,
+      pitch: this.pitch,
+      course: this.heading,
+      yawTrim: 0,
+      turnLift: 0,
+    });
+    const sweep = wrap(aim[0] - target.course);
+    const urgency = clamp((Math.abs(sweep) - 0.02) / 0.1, 0, 1);
+    target.heading +=
+      wrap(aim[0] - target.heading) * (dt / (0.09 - 0.05 * urgency));
+    target.pitch += (aim[1] - target.pitch) * (dt / 0.09);
+    target.course += sweep * (dt / (0.21 - 0.155 * urgency));
+    const level = Math.cos(this.pitch);
+    const horizontal = clamp(
+      wrap(target.heading - this.heading) * level,
+      -0.32,
+      0.32,
+    );
+    const vertical = target.pitch - this.pitch;
+    const wind = this.field === undefined ? this.weather : calm;
+    const course = Math.atan2(this.east - wind.east, this.north - wind.north);
+    const turn = clamp(
+      wrap(target.course - this.heading - 0.8 * wrap(course - this.heading)) *
+        level,
+      -0.4,
+      0.4,
+    );
+    const bankGain = 6 + Math.min(13, Math.abs(turn) * 180);
+    const desiredBank = clamp(
+      Math.atan2(bankGain * turn, Math.max(0.3, 1 + 13 * vertical)),
+      -1.47,
+      1.47,
+    );
+    const up = Math.cos(this.bank);
+    const right = Math.sin(this.bank);
+    const pull = vertical * up + horizontal * right;
+    const slip = horizontal * up - vertical * right;
+    const pitchRate = this.pitchRate * up + this.headingRate * right;
+    const yawRate = this.headingRate * up - this.pitchRate * right;
+    const rudder = clamp(slip * 8 - yawRate * 0.65, -0.35, 0.35);
+    const fast = clamp((this.pressure - 50000) / 20000, 0, 1);
+    const damper = 4.5 * yawRate - 18 * this.beta;
+    target.yawTrim += (damper - target.yawTrim) * (dt / 0.4);
+    const fastRudder = clamp(slip * 8, -0.09, 0.09) + damper - target.yawTrim;
+    const hardTurn = clamp((Math.abs(turn) - 0.025) / 0.15, 0, 1);
+    const lift = this.gearDown
+      ? 0
+      : 0.735 *
+        clamp((horizontal * right - 0.023) / 0.095, 0, 1) *
+        Math.abs(right) ** 3 *
+        clamp((this.knots - 180) / 120, 0, 1) *
+        Math.min(1, 24200 / this.pressure) ** 1.5 *
+        (this.health / 100);
+    target.turnLift += (lift - target.turnLift) * (dt / 0.095);
+    return [
+      clamp(pull * 8 - pitchRate * 0.35 + (1 - up) * 0.19, -0.93, 1),
+      axes[1] ||
+        clamp(
+          wrap(desiredBank - this.bank) * (1.9 + hardTurn * 0.6) -
+            this.rollRate * (0.23 + hardTurn * 0.1),
+          -1,
+          1,
+        ),
+      clamp(rudder + (fastRudder - rudder) * fast, -0.35, 0.35),
+    ];
+  }
+
+  private spin(world: World) {
+    this.aim = undefined;
+    this.throttle = this.thrust = this.coreRpm = 0;
+    this.east *= 1 - 0.11 * dt;
+    this.north *= 1 - 0.11 * dt;
+    this.climb -= (9.81 + 0.035 * this.climb) * dt;
+    this.altitude += this.climb * dt;
+    this.bank = wrap(this.bank + 3.8 * dt);
+    this.heading = wrap(this.heading + 0.62 * dt);
+    this.pitch += (-1.24 + 0.25 * Math.sin(this.bank) - this.pitch) * dt;
+    const speed = Math.hypot(this.east, this.north, this.climb);
+    this.knots = speed * knotsPerMps;
+    this.pose.set([this.heading, this.pitch, this.bank, this.climb, speed]);
+    this.pose.fill(0, 7, 12);
+    this.crashed = world.track(
+      dt,
+      this.east,
+      this.north,
+      this.altitude,
+      this.pose,
+    );
+  }
+
+  advance(seconds: number, axes: Float32Array, world: World) {
+    const c = flightConfig;
+    this.ticks += clamp(seconds, 0, c.maxFrameSeconds) * c.hz;
+    while (this.ticks >= 1 && !this.crashed) {
+      this.ticks--;
+      this.health = world.integrity?.() ?? 100;
+      if (this.health <= 0) {
+        this.spin(world);
+        continue;
+      }
+      const damage = 1 - this.health / 100;
+      const commands = this.steer(axes, world);
+      const { north, east } = this.field === undefined ? this.weather : calm;
+      for (let i = 0; i < 3; i++)
+        this.stick[i] = pilotInput(
+          this.stick[i],
+          commands[i] * (1 - 0.46 * damage),
+        );
+      const [p, r, y] = this.stick;
+      const roll =
+        this.steering && !axes[1] && !this.gearDown
+          ? c.roll + 0.17 * Math.abs(r) ** 3
+          : c.roll;
+      const { knots, windEast, windNorth, windUp } = this;
+      const ground = world.groundHeight?.() ?? this.field ?? 0;
+      let throttle = clamp(
+        this.throttle + dt * axes[3] * c.throttlePerSecond,
+        0,
+        1,
+      );
+      let pitch = response(p) * c.pitch;
+      let deckG = 0;
+      if (this.deck && !ground && this.deck !== "launch") this.deck = undefined;
+      if (this.deck === "ready" && throttle >= 0.95 && !axes[4])
+        this.deck = "launch";
+      if (this.deck === "launch") {
+        this.launchTime += dt;
+        if (this.onGround && this.launchTime < 2.1 && this.groundSpeed < 185)
+          deckG = 3.6;
+        if (!p && this.groundSpeed > 125)
+          pitch = clamp(6 * (0.17 - this.pitch), 0, 1);
+        if (this.launchTime > 3.6) this.deck = undefined;
+      } else if (this.deck === "arrest") {
+        throttle = 0;
+        this.runout += this.north * dt;
+        const lead = this.runout / Math.hypot(11.12, this.runout);
+        deckG = -Math.min(3.5 * lead, this.groundSpeed * 0.22);
+        if (this.groundSpeed < 0.5) this.deck = "secured";
+      } else if (this.deck === "secured" && throttle > 0) {
+        this.deck = undefined;
+      }
+      if (this.onGround) this.gearDown = true;
+      this.wheelBrake =
+        this.deck === "ready" ||
+        this.deck === "arrest" ||
+        !!axes[4] ||
+        (this.onGround && throttle === 0 && this.groundSpeed < 0.5);
+      const pressure = this.wheelBrake && this.pose[14] > 0 ? 1 : 0;
+      this.brakePressure += clamp(
+        pressure - this.brakePressure,
+        -8 * dt,
+        2 * dt,
+      );
+      const oldBank = this.bank;
+      const oldPitch = this.pitch;
+      const oldHeading = this.heading;
+      this.read(
+        this.module._step(
+          pitch,
+          (response(r) + damage * damage * 0.055) * roll,
+          this.deck === "ready" || this.deck === "launch"
+            ? 0
+            : response(y) * c.rudder,
+          Math.min(throttle, 1 - damage * 0.53),
+          this.flapCommand,
+          Number(this.brake),
+          Number(this.gearDown),
+          north,
+          east,
+          world.ridgeWind?.(east, north) ?? 0,
+          ground,
+          this.brakePressure,
+          deckG,
+          Number(this.deck === "ready"),
+          this.steering?.turnLift ?? 0,
+        ),
+      );
+      this.rollRate = wrap(this.bank - oldBank) / dt;
+      this.pitchRate = (this.pitch - oldPitch) / dt;
+      this.headingRate =
+        (wrap(this.heading - oldHeading) * Math.cos(this.pitch)) / dt;
+      const knotsAtPreviousWind =
+        Math.hypot(
+          this.east - windEast,
+          this.north - windNorth,
+          this.climb - windUp,
+        ) * knotsPerMps;
+      const acceleration = (knotsAtPreviousWind - knots) / dt;
+      this.speedTrend += (acceleration - this.speedTrend) * (dt / 0.25);
+      this.pose[21] =
+        this.deck === "arrest" || this.deck === "secured"
+          ? this.wire
+          : this.deck === "launch"
+            ? 5
+            : 0;
+      this.crashed = world.track(
+        dt,
+        this.east,
+        this.north,
+        this.altitude,
+        this.pose,
+      );
+      if (!this.crashed && this.onGround && !this.deck) {
+        this.wire = world.caughtWire?.() ?? 0;
+        if (this.wire) {
+          this.runout = 0;
+          this.deck = "arrest";
+        }
+      }
+    }
+  }
+}
+
+export async function loadFlight() {
+  // An absolute URL keeps Vite dev from appending ?import to this public
+  // Emscripten module. It resolves fdm.wasm relative to its own URL.
+  const url = new URL("./jsbsim/fdm.mjs", window.location.href).href;
+  const { default: create } = await import(/* @vite-ignore */ url);
+  return new Flight(await create());
+}

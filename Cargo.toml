@@ -1,0 +1,19 @@
+[package]
+name="vector"
+edition="2024"
+version="0.1.0"
+[lib]
+crate-type=["cdylib","rlib"]
+[dependencies]
+glam="0.30"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu={version="24",default-features=false,features=["webgpu","wgsl"]}
+wasm-bindgen="=0.2.131"
+wasm-bindgen-futures="0.4"
+web-sys={version="0.3",features=["HtmlCanvasElement"]}
+bytemuck={version="1",features=["derive"]}
+gltf={version="1",default-features=false,features=["utils","names"]}
+console_error_panic_hook="0.1"
+[profile.release]
+lto="thin"
