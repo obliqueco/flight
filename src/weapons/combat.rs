@@ -371,7 +371,7 @@ impl Combat {
             if bot.impact.is_some() {
                 return None;
             }
-            let p = bot.previous.position.lerp(bot.jet.position, fraction) - origin;
+            let p = bot.position(fraction) - origin;
             let rotation = bot.previous.pose.body.slerp(bot.jet.pose.body, fraction);
             let model = Mat4::from_rotation_translation(rotation, p);
             data[i * 16..i * 16 + 16].copy_from_slice(&model.to_cols_array());

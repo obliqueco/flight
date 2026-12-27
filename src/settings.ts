@@ -37,6 +37,13 @@ export const presets = {
     probeHz: 30,
     raindrops: 24000,
   },
+  Epic: {
+    scale: 1.5,
+    cloudWidth: 1152,
+    reflectionSteps: 56,
+    probeHz: 45,
+    raindrops: 36000,
+  },
 };
 
 export type Quality = keyof typeof presets;
@@ -107,7 +114,7 @@ export function renderSize(
   const native = Math.min(pixelRatio, Math.sqrt(2_100_000 / (width * height)));
   const presetScale = native * presets[quality].scale;
   const target =
-    quality === "Ultra"
+    quality === "Ultra" || quality === "Epic"
       ? Math.max(
           presetScale,
           Math.min(pixelRatio, Math.sqrt(8_294_400 / (width * height))),

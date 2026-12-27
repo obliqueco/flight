@@ -19,6 +19,7 @@ struct Particle {
     seed: f32,
     age: f32,
     radius: f32,
+    mist: bool,
 }
 
 #[derive(Default)]
@@ -61,14 +62,21 @@ impl Spray {
     }
 
     pub fn emit(&mut self, material: Material, position: Vec3, velocity: Vec3) {
-        self.spawn(material, position, velocity, 0.);
+        self.spawn(material, position, velocity, 0., false);
     }
 
     pub fn drip(&mut self, position: Vec3, velocity: Vec3, radius: f32) {
-        self.spawn(Material::Water, position, velocity, radius);
+        self.spawn(Material::Water, position, velocity, radius, false);
     }
 
-    fn spawn(&mut self, material: Material, position: Vec3, velocity: Vec3, radius: f32) {
+    fn spawn(
+        &mut self,
+        material: Material,
+        position: Vec3,
+        velocity: Vec3,
+        radius: f32,
+        mist: bool,
+    ) {
         if self.airborne.len() == MAX_SPRAY {
             self.airborne.pop_front();
         }
@@ -80,6 +88,7 @@ impl Spray {
             seed,
             age: 0.,
             radius,
+            mist,
         });
     }
 
@@ -149,6 +158,29 @@ impl Spray {
         }
     }
 
+    pub fn flyby(&mut self, pos: Vec3, velocity: Vec3, pressure: f32) {
+        if pressure <= 0. {
+            return;
+        }
+        self.sea(pos, velocity, pressure);
+        let motion = velocity.with_y(0.);
+        let forward = motion.normalize_or_zero();
+        let right = forward.cross(Vec3::Y);
+        let lift = pressure.sqrt();
+        for side in [-1., 1.] {
+            let offset = right * side;
+            let point = pos.with_y(0.15) - forward * (5. + side + self.random()) + offset;
+            let kick = offset * (5. + 4. * self.random()) + Vec3::Y * (2. + 5. * self.random());
+            self.spawn(
+                Material::Water,
+                point,
+                kick * lift + motion * 0.12,
+                0.,
+                true,
+            );
+        }
+    }
+
     pub fn impact(&mut self, point: Vec3, velocity: Vec3) {
         let material = if point.y == 0. {
             Material::Water
@@ -189,7 +221,9 @@ impl Spray {
                 && (p.radius == 0.
                     || carrier::height(p.position.xz()).is_none_or(|h| p.position.y > h))
                 && p.position.y > terrain.surface(p.position.xz())
-                && (p.radius > 0. || !lens.intercept(from, p.position, p.material, p.seed))
+                && (p.mist
+                    || p.radius > 0.
+                    || !lens.intercept(from, p.position, p.material, p.seed))
         });
     }
 
@@ -198,10 +232,21 @@ impl Spray {
         for p in &self.airborne {
             let pos = p.position - p.velocity * lag;
             let depth = relative(pos, view.eye).dot(view.look);
-            if p.age < lag || !(0.5..120.).contains(&depth) {
+            if p.age < lag || depth < 0.5 || (!p.mist && depth >= 120.) {
                 continue;
             }
             let center = relative(pos, view.position);
+            if p.mist {
+                let age = p.age - lag;
+                let radius = 0.75 + 0.75 * p.seed + age * 3.5;
+                let axis = p.velocity * 0.16;
+                let opacity = 0.48 * (1. - age / LIFE).powi(3);
+                output.push([
+                    center.x, center.y, center.z, radius, axis.x, axis.y, axis.z, opacity, p.seed,
+                    age, 17., depth,
+                ]);
+                continue;
+            }
             let axis = ((p.velocity - motion) * 0.0012).clamp_length_max(depth * 0.038);
             let (width, opacity) = if p.radius > 0. {
                 (p.radius, (1. - p.age / LIFE) * 0.64)
@@ -232,6 +277,24 @@ mod tests {
 
     static TERRAIN: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
     const DT: f32 = 1. / 120.;
+
+    #[test]
+    fn a_deck_observer_sees_the_spray_cloud_beyond_individual_droplet_range() {
+        let mut spray = Spray::default();
+        let eye = Vec3::Y * 23.;
+        let mut view = Rig::default().view(eye, 1.78, 8, 1.);
+        view.eye = eye;
+        view.look = Vec3::NEG_Z;
+        let jet = Vec3::new(0., 8., -350.);
+        let velocity = Vec3::NEG_Z * 235.;
+        let mut particles = Vec::new();
+        spray.flyby(jet, velocity, 0.);
+        assert!(spray.airborne.is_empty());
+        spray.flyby(jet, velocity, 2.);
+        spray.particles(&view, Vec3::ZERO, 1., &mut particles);
+        assert_eq!(particles.len(), 2);
+        assert!(particles.iter().all(|p| p[10] == 17. && p[11] > 300.));
+    }
 
     #[test]
     fn runoff_falls_under_gravity_and_catches_the_crosswind() {

@@ -2,11 +2,54 @@ use crate::{
     ecology::{self, Grove, Instance, TILE, smoothstep},
     terrain::Terrain,
 };
+use glam::Vec2;
 #[cfg(test)]
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 
 const SPACING: f32 = 8.5;
 pub const REACH: f32 = 2450.;
+#[cfg(target_arch = "wasm32")]
+pub const CANOPY_SIZE: u32 = 4096;
+
+#[cfg(target_arch = "wasm32")]
+pub fn canopy_map(trees: &[Instance]) -> Vec<u8> {
+    let size = CANOPY_SIZE as usize;
+    let cell = crate::world::PERIOD / size as f32;
+    let mut field = Vec::with_capacity(size * size * 4 / 3);
+    field.resize(size * size, 0u8);
+    for &[x, _, z, _] in trees {
+        let p = Vec2::new(x, z) / cell + (size as f32 * 0.5 - 0.5);
+        let center = p.round().as_ivec2();
+        let seed = x.to_bits().wrapping_mul(1664525) ^ z.to_bits().wrapping_mul(1013904223);
+        let height = 6. + 12. * (seed >> 16) as f32 / 65536.;
+        let radius = (1.7 + height * 0.28) / cell;
+        for j in center.y - 2..=center.y + 2 {
+            for i in center.x - 2..=center.x + 2 {
+                let d = p.distance_squared(Vec2::new(i as f32, j as f32));
+                let cover = (1. - d / (radius * radius)).max(0.).sqrt();
+                let k = (j as usize % size) * size + i as usize % size;
+                field[k] = field[k].max((cover * height * 14.) as u8);
+            }
+        }
+    }
+    let mut start = 0;
+    let mut width = size;
+    while width > 1 {
+        for y in (0..width).step_by(2) {
+            for x in (0..width).step_by(2) {
+                let k = start + y * width + x;
+                let sum = [k, k + 1, k + width, k + width + 1]
+                    .map(|i| u16::from(field[i]))
+                    .into_iter()
+                    .sum::<u16>();
+                field.push(((sum + 2) / 4) as u8);
+            }
+        }
+        start += width * width;
+        width /= 2;
+    }
+    field
+}
 
 pub fn density(distance: f32) -> f32 {
     1. - smoothstep(480., REACH, distance)

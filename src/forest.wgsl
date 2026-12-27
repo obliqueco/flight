@@ -34,11 +34,13 @@ fn growth(rank:f32,coverage:f32)->f32{
     let delta=f.eye.xyz-origin;
     let d=length(delta)/f.scenery_scale;
     let seed=hash(root.xz*.37);
-    let humid=habitat_at(root.xz).r;
-    let pine=seed<.25+.59*smoothstep(65.,420.,root.y)+.18*(1.-humid);
+    let habitat_data=habitat_at(root.xz);
+    let humid=habitat_data.r;
+    let pine=seed<.22+.61*smoothstep(65.,420.,root.y)+.2*(1.-humid)+.37*(habitat_data.b-.5)+.26*f.epic;
     let cover=1.-smoothstep(480.,2450.,d);
-    let height=mix(7.2,15.8,hash(root.zx*.53))*growth(root.w,cover);
-    let width=height*select(.88,.61,pine)*(.84+.27*hash(root.xz*.22));
+    let size_seed=(bitcast<u32>(root.x)*1664525u)^(bitcast<u32>(root.z)*1013904223u);
+    let height=(6.+12.*f32(size_seed>>16u)/65536.)*growth(root.w,cover);
+    let width=height*select(.98,.58,pine)*(.79+.42*hash(root.xz*.22))*(1.+.13*f.epic);
     let uv=vec2f(f32(index%2u),f32((index/2u)%2u));
     let card=index/4u;
     let layer=select(0,4,pine)+(i32(hash(root.zx*.21)*4.)+i32(card))%4;
@@ -55,11 +57,15 @@ fn growth(rank:f32,coverage:f32)->f32{
         vertical=up;
         weight=select(1.-smoothstep(420.,700.,d),1.-smoothstep(140.,240.,d),card==2u);
     }
-    let wind=.014*uv.y*sin(f.eye.w*1.7+root.x*.13+root.z*.09);
+    let wind=(.006+.001*min(22.,f.storm.y))*uv.y*sin(f.eye.w*1.7+root.x*.13+root.z*.09);
     let center=origin+height*(up*.525+vec3f(wind,0.,wind*.47));
-    let p=center+(uv.x-.5)*width*along+(uv.y-.57)*height*vertical;
-    let deciduous=mix(vec3f(.101,.113,.036),vec3f(.046,.104,.031),humid);
-    let tint=select(deciduous,vec3f(.029,.061,.029),pine)*(.72+.56*hash(root.xz*.71+3.));
+    let lean=vec3f(seed-.5,0.,hash(root.zx*.36)-.5)*.14*f.epic;
+    let p=center+(uv.x-.5)*width*along+(uv.y-.57)*height*vertical+height*uv.y*lean;
+    let variation=hash(root.xz*.71+3.);
+    let summer=saturate(humid*.68+habitat_data.b*.53+.23*(variation-.5));
+    let deciduous=mix(vec3f(.168,.128,.046),vec3f(.056,.098,.037),summer);
+    let spruce=mix(vec3f(.073,.091,.039),vec3f(.03,.061,.038),summer);
+    let tint=select(deciduous,spruce,pine)*(.64+.57*variation)*(1.+.19*f.epic);
     let light=direct_light(origin+up*height*.72);
     return Leaf(f.vp*vec4f(p,1.),uv,p,tint,layer,vec3f(light,weight,dot(along,f.key.xyz)));
 }
@@ -71,7 +77,15 @@ struct LeafPixel {
 }
 
 @fragment fn foliage(v:Leaf)->LeafPixel{
-    let sample=textureSampleBias(crowns,linear_repeat,v.uv,v.layer,-.33);
+    var sample:vec4f;
+    if(f.epic>0.){
+        let tile=vec2f(f32(v.layer%4),f32(v.layer/4));
+        let uv=(v.uv+tile)*vec2f(.25,.5);
+        let tree=textureSampleBias(maps,linear_repeat,uv,20,-.55).rgb;
+        sample=vec4f(tree.rg,tree.b,tree.b);
+    }else{
+        sample=textureSampleBias(crowns,linear_repeat,v.uv,v.layer,-.33);
+    }
     let alpha=smoothstep(.08,.79,sample.a)*v.lighting.y;
     let count=u32(round(4.*alpha));
     if(count==0u){discard;}
@@ -81,11 +95,78 @@ struct LeafPixel {
     let view=v.world-f.eye.xyz;
     let dist=length(view);
     let toward_sun=dot(view/dist,f.key.xyz);
-    let through=.32*pow(saturate(toward_sun),4.)*texel.b;
+    let through=.51*pow(saturate(toward_sun),4.)*texel.b;
     let side=(v.uv.x-.5)*1.35+(texel.g-.5)*1.55;
-    let sunny=saturate(.24+.38*v.uv.y+side*v.lighting.z-.27*toward_sun);
-    let light=vec3f(.31,.43,.56)*(.58+.42*v.uv.y)*skylight(v.world.y)+vec3f(2.45,1.87,1.26)*f.light.rgb*v.lighting.x*(sunny+through)
+    let crown=smoothstep(.09,.88,v.uv.y);
+    let sunny=saturate(.08+.63*crown+side*v.lighting.z-.31*toward_sun+.37*(texel.r-.5));
+    let sky=mix(vec3f(.105,.116,.077),vec3f(.42,.55,.67),crown)*skylight(v.world.y);
+    let light=sky+vec3f(2.45,1.87,1.26)*f.light.rgb*v.lighting.x*(sunny+through*vec3f(1.28,1.1,.46))*(.34+.66*crown)
         +headlight(v.world,normalize(f.eye.xyz-v.world));
     let rgb=composite(albedo*light,v.clip.xy/vec2f(f.right.w,f.up.w),dist);
+    return LeafPixel(vec4f(rgb,0.),1./v.clip.w,(1u<<count)-1u);
+}
+
+struct Tuft {
+    @builtin(position) clip:vec4f,
+    @location(0) uv:vec2f,
+    @location(1) color:vec3f,
+    @location(2) dist:f32,
+}
+
+fn blade_ground(cell:vec2i)->f32{
+    let rg=textureLoad(elevation,(cell+512)&vec2i(1023),0).rg;
+    return dot(rg,vec2f(1.,256.))*(255./16.);
+}
+
+@vertex fn grass(@builtin(vertex_index) index:u32,@builtin(instance_index) instance:u32)->Tuft{
+    let near=instance>=192u*192u;
+    let spacing=select(.5,.15625,near);
+    let cell=floor(f.eye.xz/spacing)+vec2f(f32(instance%192u),f32((instance/192u)%192u))-96.;
+    let seed=hash(cell);
+    let p=(cell+vec2f(seed,hash(cell.yx+23.)))*spacing;
+    let delta=p-f.eye.xz;
+    let limit=94.*spacing;
+    if(dot(delta,delta)>limit*limit || dot(delta,f.look.xz)< -3.-limit*abs(f.look.y)){return Tuft();}
+    let field=p+f.region-vec2f(f.field.x,0.);
+    let strip=abs(field.x)<209. && abs(field.y)<f.field.y+84.;
+    if(strip && paved_ground(field)){return Tuft();}
+    let grid=p*(1024./period);
+    let tile=vec2i(floor(grid));
+    let b=blade_ground(tile+vec2i(1,0));
+    let c=blade_ground(tile+vec2i(0,1));
+    let local=fract(grid);
+    let flip=local.x+local.y>1.;
+    let h=blade_ground(tile+vec2i(i32(flip)));
+    let slope=select(vec2f(b,c)-h,h-vec2f(c,b),flip);
+    let height=h+dot(slope,select(local,local-1.,flip))-subsidence(p);
+    if(height<6. || height>610. || dot(slope,slope)>158.){return Tuft();}
+    let root=vec3f(p.x,height,p.y);
+    let dist=distance(root,f.eye.xyz);
+    let growth_factor=1.-smoothstep(.45*limit,limit,dist);
+    if(growth_factor<=0.){return Tuft();}
+    let habitat_data=habitat_at(p);
+    let clump=noise(p*.25);
+    let variant=hash(cell+4.);
+    let size=(.22+.33*variant)*(.67+.71*clump)*select(1.,.57,strip)*growth_factor*select(1.,.8,near);
+    let corner=vec2f(f32(index%2u),f32(index/2u));
+    let axis=normalize(vec2f(-delta.y,delta.x)+delta*(seed-.5)*2.5+vec2f(.0001,0.));
+    let wind=sin(dot(p,vec2f(.44,.29))+f.eye.w*2.7)*min(.25,.043+.009*f.storm.y);
+    let offset=axis*(corner.x-.5)*size*2.+corner.y*size*wind*vec2f(1.,.48);
+    let point=root+vec3f(offset.x,(corner.y-.13)*size+dot(slope,offset)/16.-.024,offset.y);
+    let crown=textureSampleLevel(canopy_height,linear_repeat,p/period+.5,0.).r;
+    let shade=direct_light(root)*aircraft_shadow(root)*(1.-.9*crown);
+    let leaf=mix(vec3f(.128,.093,.045),vec3f(.049,.079,.032),saturate(habitat_data.r+.35*clump-.36*f32(strip)));
+    let light=vec3f(.29,.41,.55)*skylight(height)+vec3f(1.51,1.28,.93)*shade*f.light.rgb*saturate(dot(f.key.xyz,normalize(vec3f(-slope.x,16.,-slope.y)))+.14);
+    let tint=leaf*light*(.42+1.1*corner.y)*(.62+.65*seed);
+    let uv=(corner+floor(vec2f(4.*variant%2.,2.*variant)))*.5;
+    return Tuft(f.vp*vec4f(point,1.),uv,tint,dist);
+}
+
+@fragment fn blades(v:Tuft)->LeafPixel{
+    let blade=textureSampleBias(maps,linear_repeat,v.uv,21,-.35).rgb;
+    let count=u32(round(4.*smoothstep(.09,.78,blade.b)));
+    if(count==0u){discard;}
+    let color=v.color*blade.r*1.95/max(.01,blade.b);
+    let rgb=composite(color,v.clip.xy/vec2f(f.right.w,f.up.w),v.dist);
     return LeafPixel(vec4f(rgb,0.),1./v.clip.w,(1u<<count)-1u);
 }

@@ -63,7 +63,7 @@ Choose **Photo mode** from the main menu for an airborne shot over the coast. Du
 - **Stage:** **Add fighter** (**N**) adds up to four more aircraft. Select a number or **My jet**, then press **C** to frame it or **F** to toggle cannon fire. **Delete** removes an added fighter, never your own jet.
 - **Time the shot:** A burst is visible even when paused. **Space** plays or pauses the staged action at one-tenth speed. Scrub the 400 ms timeline to place the tracers exactly where you want them.
 - **Develop:** In **Camera**, set roll, field of view, lighting and depth blur. Focus follows the selected jet. In **Effects**, pick a look or tune exposure, contrast, saturation, warmth, bloom, vignette and grain.
-- **Save:** Choose **Render photo** (**Enter**), then **Save PNG** or **Edit**. The renderer uses Ultra at full scale, with a fresh frame and eight subpixel samples. It preserves the viewport shape within a 4K pixel budget (3840 × 2160 at 16:9). The PNG contains no HUD, menus or guides.
+- **Save:** Choose **Render photo** (**Enter**), then **Save PNG** or **Edit**. The renderer uses Epic at full scale, with a fresh frame and eight subpixel samples. It preserves the viewport shape within a 4K pixel budget (3840 × 2160 at 16:9). The PNG contains no HUD, menus or guides.
 
 ## Free roam
 
@@ -157,8 +157,11 @@ Press **G** or choose the gear in the toolbar or pause menu. Flight freezes whil
 | Medium | 80% | 512 × 288 | 16 | 12 Hz |
 | High (default) | 100% | 640 × 360 | 28 | 20 Hz |
 | Ultra | 133% | 960 × 540 | 40 | 30 Hz |
+| Epic | 150% | 1152 × 648 | 56 | 45 Hz |
 
-`src/pacing.ts` measures the browser's refresh interval at startup and targets 60–120 Hz. Repeated misses or six sustained GPU overruns lower the internal resolution in steps, down to 60% of the preset in each dimension. The cloud grid, reflection budget and scene detail follow the scale. The temporal pass reconstructs a full-size image while quality recovers gradually. This is a frame-time target, not a guaranteed minimum on every display or GPU. Flight physics still runs at 120 Hz.
+**Epic** layers fractured rock, scree, meadow and intertidal scans over the terrain. It extends scenery range, uses more detailed tree silhouettes and draws wind-blown grass within 47 m, keeping pavement clear. Water gains fine ripples, crossing waves, foam filaments, submerged rock and an additional layer of refracted sunlight. Epic allows up to 36,000 raindrops. Use High for more GPU headroom. Ultra and Epic can also use native display resolution up to 4K on high-DPI screens.
+
+`src/pacing.ts` measures the browser's refresh interval at startup and targets 60–120 Hz. Two missed refreshes under load or sustained GPU overruns lower the internal resolution in steps, down to 60% of the preset in each dimension. The cloud grid, reflection budget and scene detail follow the scale. The temporal pass reconstructs a full-size image while quality recovers gradually. This is a frame-time target, not a guaranteed minimum on every display or GPU. Flight physics still runs at 120 Hz.
 
 Render scale applies to each dimension relative to High, which uses the display resolution up to 2.1 megapixels. The panel shows the actual drawing buffer size. Reflection update rates are upper limits. Presets leave the HUD, flight model and collision grid unchanged.
 
@@ -167,7 +170,8 @@ Render scale applies to each dimension relative to High, which uses the display 
 [JSBSim 1.2.4](https://github.com/JSBSim-Team/jsbsim/tree/v1.2.4) runs in its own WebAssembly module at 120 Hz. The F-16A model by Erik Hofman drives the existing visual jet. JSBSim solves rigid-body translation and rotation using aerodynamic force and moment tables, mass and inertia, gravity, atmosphere, fuel consumption and an F100-PW-229 turbine. Runway starts use ground trim at idle. Takeoff trim reduces as calibrated airspeed rises. The coastal, low-pass and cruise starts use longitudinal trim with the gear stowed. The model reaches full dry power at 50% lever travel and uses the upper half for augmentation.
 
 - `src/flight.ts` sets weather, timing and keyboard sensitivity. `src/weather.ts` supplies a wind that follows the weather, from about 10 kt in clear skies to 41 kt in a storm, always within about 40° of the bow for deck and runway starts. It is half as strong at the surface, builds up over a few seconds after a start and carries smoothed random gusts. Without live weather, as in most flight tests, JSBSim’s own Dryden turbulence is used instead. Terrain slopes add updrafts and downdrafts. The simulator uses relative airflow for aerodynamic forces and ground velocity for map motion. The HUD reports wind from the indicated direction, vertical speed in feet per minute and normal load in g.
-- Mouse steering holds a direction, not a bank angle. The controller filters gusts and small inputs separately from large changes of course. With the gear down, a trimmed approach stays hands-off until the mouse moves. Each animation frame can catch up by at most 100 ms.
+- Mouse steering holds a direction, not a bank angle. The controller filters gusts and small inputs separately from large changes of course. With the gear down, a trimmed approach stays hands-off until the mouse moves.
+- Slow frames run extra 120 Hz physics steps to keep flight in real time. Hiding the tab or going more than two seconds without a frame pauses flight instead of flying on without you.
 - Tight, banked turns with the gear up get extra lift through JSBSim's `fcs/turn-lift` coefficient. This is a gameplay aid, not a measured F-16 performance figure. It fades with low speed, high dynamic pressure or airframe damage.
 - `public/jsbsim/source/bridge.cpp` reads true airspeed, altitude above sea level, attitude, local velocity, thrust, angle of attack, sideslip and normal load. The HUD shows the lever setting. The renderer also receives the turbine's actual augmentation state, fuel flow, core RPM, atmospheric temperature and static pressure.
 - `src/world.rs` projects east and north velocity onto the periodic terrain. The runway, taxiway, apron and carrier decks support landings with fully extended gear, a near-level bank and a sink rate no greater than 6 m/s. Hard landings, airframe strikes, water and off-field contact still trigger impacts.
@@ -179,9 +183,11 @@ Render scale applies to each dimension relative to High, which uses the display 
 
 ### Throttle and speed
 
-The speed tape shows ground speed on the wheels and true airspeed in flight. The throttle arc shows **lever travel** and switches to A/B in the afterburner range. The flight data panel shows net engine thrust in kN. At high speed, intake drag can exceed idle thrust, giving a negative reading. At 0% the engine is still running.
+In flight the speed tape shows **TAS** (true airspeed through the surrounding air) with **GS** (horizontal speed across the map) below it. On the wheels they swap places. Both are in knots. At **408 kt GS** you cover about **210 metres per second**. A headwind or steep climb can make GS lower than TAS. The flight report uses speed relative to the world, including vertical motion, for peak and impact speed.
 
-The speed tape and telemetry show acceleration in knots per second. The calculation holds wind constant across each physics step and smooths the result over 0.25 seconds so changing gusts don't dominate the indication.
+The speed tape and telemetry show acceleration in knots per second, smoothed over 0.25 seconds. This follows ground speed on the wheels. In flight it holds wind constant across each physics step so changing gusts don't dominate the indication.
+
+The throttle arc shows **lever travel** and switches to A/B in the afterburner range. The flight data panel shows net engine thrust in kN. At high speed, intake drag can exceed idle thrust, giving a negative reading. At 0% the engine is still running.
 
 From coastal flight (**O**), try a half-second pull with **S** while holding **Ctrl** to idle, then release both. Watch the acceleration turn negative while the climb rate is still positive: the jet is trading speed for height. It will crest and descend without further input.
 
@@ -254,7 +260,9 @@ The three WebP atlases in `public/materials` were graded and packed from Unity's
 
 ### Forests, rocks and model detail
 
-At startup `src/forest.rs` and `src/rocks.rs` scatter trees and boulders in 256 m patches using the same habitat rules as the terrain. `src/canopy.rs` builds eight conifer and broadleaf silhouettes with filtered coverage. Trees transition from three overlapping planes to one, then thin into the painted canopy from 480 m to 2.45 km at full detail. Boulders morph through three meshes and thin from 240 m to 1.6 km. Both are visual only: the jet passes through them and the sea mirror uses the underlying terrain.
+At startup `src/forest.rs` and `src/rocks.rs` scatter trees and boulders in 256 m patches using the same habitat rules as the terrain. `src/canopy.rs` builds eight conifer and broadleaf silhouettes with filtered coverage. Trees transition from three overlapping planes to one, then thin from 480 m to 2.45 km at full detail. The same tree positions and heights feed a filtered canopy map. Its samples along the sun direction approximate shadows on the ground, and its coarser levels keep distant woods visible in the landscape and sea mirror. This follows the near/far lighting principle in [Bruneton and Neyret's forest research](https://doi.org/10.1111/j.1467-8659.2012.03016.x). Boulders morph through three meshes and thin from 240 m to 1.6 km. Trees and boulders are visual only: the jet passes through them.
+
+`src/world.rs` shapes the ridges and `src/terrain.rs` cuts gullies at three scales along the slope before simulating runoff. The terrain mesh and collision queries use the same eroded heights. Inspired by [Afterlight](https://developers.openai.com/blog/building-afterlight-with-astra), the renderer separates lighting that can be precomputed from effects that depend on the sun and camera. Unlike its fixed-sun [path tracing](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/Path_Tracing), Vector estimates sky visibility and neighboring slopes' reflectance along eight horizons at startup. The shader uses these estimates for indirect light while the sun and mountain shadows move.
 
 `src/mesh.rs` drops small jet fittings and selects four levels of carrier detail by projected size, independently for the camera and sea mirror. The design draws on [Guerrilla's procedural placement in Horizon Zero Dawn](https://www.guerrilla-games.com/read/gpu-based-procedural-placement-in-horizon-zero-dawn) and [GPU Gems 2 on terrain morphing](https://developer.nvidia.com/gpugems/gpugems2/part-i-geometric-complexity/chapter-2-terrain-rendering-using-gpu-based-geometry). This smaller, repeating world allows placement to run once on the CPU.
 
@@ -263,6 +271,8 @@ At startup `src/forest.rs` and `src/rocks.rs` scatter trees and boulders in 256 
 Press **O** to follow the beach along the runway, or **C** twice from there for a side view. `src/terrain.rs` measures distance to the coast across the repeating map. Sheltered, low-lying shores turn into sand and gently sloping shallows, while steep headlands stay rocky. The airfield keeps its original grade.
 
 `src/surf.wgsl` sends wave sets toward shore, shortening their spacing as they approach. Foam gathers on the crests, washes up the beach and retreats over darker wet sand. Enclosed coves get weaker surf. The same grid that carries the aircraft wake also displaces nearby swells and breakers. Beyond 276 m the ocean keeps its animated shading without the extra geometric detail.
+
+As in [GPU Gems' water model](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-1-effective-water-simulation-physical-models), larger waves shape the surface while shorter waves alter its normals. [Fresnel reflection](https://dev.epicgames.com/documentation/en-us/unreal-engine/using-fresnel-in-your-unreal-engine-materials) favors the mirrored view at grazing angles. A refracted ray estimates the path to the seabed. [Absorption](https://www.pbr-book.org/4ed/Volume_Scattering/Volume_Scattering_Processes) removes red light faster than green or blue along that path. The moving bright lines in shallow water approximate focused sunlight rather than tracing it through each wave.
 
 Press **J** for a low pass, then **C** three times for the Wake view. The jet pushes down a narrow strip of water, raising ridges on either side. The pressure footprint sweeps the flight path between steps, grows with speed and thrust, and fades to zero at 32 m. A crash drives a trough and an outward wave at the first point of contact. Subsequent contacts along the wreckage path disturb the same water.
 
@@ -401,6 +411,7 @@ Recordings were excerpted, filtered, levelled and layered for the simulator. The
 | Wind, buffet | [Heavy gusts of wind](https://freesound.org/people/SamsterBirdies/sounds/565140/) by SamsterBirdies and [Aircraft-Glider](https://freesound.org/people/craigsmith/sounds/437745/) by craigsmith |
 | Terrain impact | [Large explosion](https://freesound.org/people/SamsterBirdies/sounds/592000/) by SamsterBirdies, [Real explosion recording](https://freesound.org/people/modusmogulus/sounds/784163/) by modusmogulus and [S17-28 Large explosion with debris](https://freesound.org/people/craigsmith/sounds/674899/) by craigsmith |
 | Water impact | [5 meters dive](https://freesound.org/people/bruno.auzet/sounds/529794/) by bruno.auzet, [Crashing Waves into Rocks 1](https://freesound.org/people/amholma/sounds/376799/) by amholma and [water movements big splashes and waves](https://freesound.org/people/kyles/sounds/637952/) by kyles |
+| Airshow flyby | [Jet Plane Flyby](https://freesound.org/people/qubodup/sounds/189446/) by qubodup, CC0 |
 
 The appearance of U.S. Department of War (DoW) visual information does not imply or constitute DoW endorsement.
 
@@ -415,6 +426,8 @@ The nine JPEGs in `public/materials` are original 1K downloads from [Poly Haven]
 | [Coast Sand Rocks 02](https://polyhaven.com/a/coast_sand_rocks_02) | Beach and shallow seabed |
 
 Each set includes diffuse, OpenGL normal and packed ambient occlusion, roughness and metallic maps. `src/materials.ts` decodes the terrain scans locally at their native 1,024 px resolution with eleven mip levels. The shader blends triplanar rock, grass and sand using texture gradients and GGX lighting. Fine surface grain fades out first; distant terrain uses the broad biome color without the scan lookups. No external asset service is required during flight.
+
+Epic's additional WebP maps pack tangent normal XY and relative brightness from the 2K CC0 Poly Haven scans [Cliff Side](https://polyhaven.com/a/cliff_side), [Aerial Rocks 04](https://polyhaven.com/a/aerial_rocks_04), [Leafy Grass](https://polyhaven.com/a/leafy_grass) and [Coast Land Rocks 01](https://polyhaven.com/a/coast_land_rocks_01) into 1,024² layers. `woodland.webp` combines four conifers adapted from rubberduck's [high-res tree textures](https://opengameart.org/content/high-res-tree-textures) (CC0) with four procedurally branched broadleaf crowns. `tufts.webp` contains four procedural grass clumps. Their blue channels store coverage.
 
 ## Verify and build
 

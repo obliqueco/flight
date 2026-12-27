@@ -13,7 +13,7 @@ export const flightConfig = {
   wingLoss: [0, 0.08, 0.22, 0.47, 1],
   enginePower: [1, 0.78, 0.42, 0],
   hz: 120,
-  maxFrameSeconds: 0.1,
+  pauseAfterSeconds: 2,
   stickTravelSeconds: 0.1,
   stickReleaseSeconds: 0.075,
   centerSensitivity: 0.55,
@@ -152,6 +152,7 @@ export class Flight {
   pitch = 0;
   bank = 0;
   knots = 0;
+  peakSpeed = 0;
   speedTrend = 0;
   throttle = 0;
   thrust = 0;
@@ -205,6 +206,10 @@ export class Flight {
 
   get groundSpeed() {
     return Math.hypot(this.east, this.north) * knotsPerMps;
+  }
+
+  get worldSpeed() {
+    return Math.hypot(this.east, this.north, this.climb) * knotsPerMps;
   }
 
   get enginePower() {
@@ -274,6 +279,7 @@ export class Flight {
       this.lift,
       this.drag,
     ] = data;
+    this.peakSpeed = Math.max(this.peakSpeed, this.worldSpeed);
     this.pose.set(data.subarray(3, 6));
     this.pose[3] = this.climb;
     this.pose[4] = (this.knots * 1852) / 3600;
@@ -347,6 +353,7 @@ export class Flight {
     this.health = 100;
     this.leftWing = this.rightWing = this.engineDamage = 0;
     this.crashed = false;
+    this.peakSpeed = 0;
     this.speedTrend = 0;
     this.flapCommand = -1;
     this.brake = false;
@@ -525,9 +532,13 @@ export class Flight {
 
   advance(seconds: number, axes: Float32Array, world: World) {
     const c = flightConfig;
-    this.ticks += clamp(seconds, 0, c.maxFrameSeconds) * c.hz;
-    while (this.ticks >= 1 && !this.crashed) {
-      this.ticks--;
+    if (!Number.isFinite(seconds) || seconds <= 0 || this.crashed) return 0;
+    this.ticks += seconds * c.hz;
+    const steps = Math.floor(this.ticks + 1e-9);
+    this.ticks = Math.max(0, this.ticks - steps);
+    let completed = 0;
+    while (completed < steps && !this.crashed) {
+      completed++;
       this.health = world.integrity?.() ?? 100;
       const damage = world.damage?.() ?? 0;
       this.leftWing = damage & 255;
@@ -541,7 +552,7 @@ export class Flight {
         this.steering && !axes[1] && !this.gearDown
           ? c.roll + 0.17 * Math.abs(r) ** 3
           : c.roll;
-      const { knots, windEast, windNorth, windUp } = this;
+      const { knots, windEast, windNorth, windUp, groundSpeed } = this;
       const ground = world.groundHeight?.() ?? this.field ?? 0;
       const [north, east, up] = this.breathe(ground);
       let throttle = clamp(
@@ -625,7 +636,10 @@ export class Flight {
           this.north - windNorth,
           this.climb - windUp,
         ) * knotsPerMps;
-      const acceleration = (knotsAtPreviousWind - knots) / dt;
+      const acceleration =
+        (this.onGround
+          ? this.groundSpeed - groundSpeed
+          : knotsAtPreviousWind - knots) / dt;
       this.speedTrend += (acceleration - this.speedTrend) * (dt / 0.25);
       this.pose[21] =
         this.deck === "arrest" || this.deck === "secured"
@@ -648,6 +662,7 @@ export class Flight {
         }
       }
     }
+    return completed;
   }
 }
 

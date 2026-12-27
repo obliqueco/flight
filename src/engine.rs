@@ -148,6 +148,7 @@ pub struct Engine {
     cloud_width: u32,
     previous_cloud_width: u32,
     reflection_steps: u32,
+    epic: bool,
     probe_interval: f32,
     sky: RenderPipeline,
     solid: RenderPipeline,
@@ -165,6 +166,8 @@ pub struct Engine {
     fire: [(RenderPipeline, BindGroup); 2],
     bindings: [[BindGroup; 8]; 2],
     scenery: [Scenery; 2],
+    grass: RenderPipeline,
+    grass_bindings: [BindGroup; 2],
     outlines: Outlines,
     mirror_depth: TextureView,
     reflected: Buffer,
@@ -178,6 +181,8 @@ pub struct Engine {
     pendant: [f32; 4],
     crash: Option<Crash>,
     weapons: Weapons,
+    airshow: Option<weapons::Airshow>,
+    show_ticks: f64,
     wake: Wake,
     spray: Spray,
     runoff: Runoff,
@@ -307,7 +312,7 @@ pub async fn start(
         &queue,
         materials,
         (1024, 1024),
-        15,
+        22,
         11,
         TextureFormat::Rgba8Unorm,
     );
@@ -742,6 +747,10 @@ pub async fn start(
         binding: 37,
         resource: BindingResource::TextureView(&habitat),
     };
+    let heights = BindGroupEntry {
+        binding: 20,
+        resource: BindingResource::TextureView(&elevation),
+    };
     let reflections = Reflections::new(
         &device,
         &module,
@@ -753,10 +762,7 @@ pub async fn start(
             sunlight.clone(),
             precipitation.clone(),
             habitat.clone(),
-            BindGroupEntry {
-                binding: 20,
-                resource: BindingResource::TextureView(&elevation),
-            },
+            heights.clone(),
         ],
         &[
             reflected_view.clone(),
@@ -826,6 +832,20 @@ pub async fn start(
             bind(water_grid.get_bind_group_layout(0), &entries)
         })
     });
+    let trees = forest::plant(&terrain);
+    let canopy = map_texture(
+        &device,
+        &queue,
+        &forest::canopy_map(&trees.0),
+        (forest::CANOPY_SIZE, forest::CANOPY_SIZE),
+        1,
+        forest::CANOPY_SIZE.ilog2() + 1,
+        TextureFormat::R8Unorm,
+    );
+    let cover = BindGroupEntry {
+        binding: 43,
+        resource: BindingResource::TextureView(&canopy),
+    };
     let bindings = [0, 1].map(|i| {
         let scattering = &scattering[i];
         [
@@ -862,6 +882,7 @@ pub async fn start(
                     ship_textures[3].clone(),
                     ship_textures[4].clone(),
                     habitat.clone(),
+                    cover.clone(),
                     precipitation.clone(),
                     tracks.clone(),
                 ],
@@ -886,6 +907,7 @@ pub async fn start(
                     ship_textures[4].clone(),
                     clouds.clone(),
                     habitat.clone(),
+                    cover.clone(),
                     precipitation.clone(),
                     tracks.clone(),
                 ],
@@ -963,13 +985,32 @@ pub async fn start(
         binding: 38,
         resource: BindingResource::TextureView(&crowns),
     };
+    let grass = pipeline("grass", Some("blades"), &[], true, false, None);
+    let grass_bindings = scattering.each_ref().map(|volume| {
+        bind(
+            grass.get_bind_group_layout(0),
+            &[
+                u.clone(),
+                sample.clone(),
+                relief.clone(),
+                sunlight.clone(),
+                volume.clone(),
+                textures.clone(),
+                habitat.clone(),
+                heights.clone(),
+                cover.clone(),
+                shadow_map.clone(),
+                comparison.clone(),
+            ],
+        )
+    });
     let scenery = [
         make_scenery(
             "tree",
             "foliage",
-            forest::plant(&terrain),
+            trees,
             forest::density,
-            &[habitat, foliage],
+            &[habitat, foliage, textures.clone()],
         ),
         make_scenery(
             "rock",
@@ -1001,6 +1042,8 @@ pub async fn start(
         relight: false,
         timer: Timer::new(&device),
         scenery,
+        grass,
+        grass_bindings,
         outlines,
         rendered,
         detail_pixels: 0.,
@@ -1021,6 +1064,7 @@ pub async fn start(
         cloud_width: weather::VIEW.0,
         previous_cloud_width: weather::VIEW.0,
         reflection_steps: 28,
+        epic: false,
         probe_interval: 1. / 20.,
         sky,
         solid,
@@ -1049,6 +1093,8 @@ pub async fn start(
         pendant: [0.; 4],
         crash: None,
         weapons: Weapons::default(),
+        airshow: None,
+        show_ticks: 0.,
         wake: Wake::default(),
         spray: Spray::default(),
         runoff,
@@ -1067,6 +1113,30 @@ pub async fn start(
 }
 #[wasm_bindgen]
 impl Engine {
+    #[wasm_bindgen(js_name = firstFrameReady)]
+    pub fn first_frame_ready(&self) -> js_sys::Promise {
+        let fence = self.device.create_buffer(&BufferDescriptor {
+            label: Some("First frame"),
+            size: 4,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&fence, 0, None);
+        self.queue.submit([encoder.finish()]);
+        js_sys::Promise::new(&mut |resolve, reject| {
+            let buffer = fence.clone();
+            fence.slice(..).map_async(MapMode::Read, move |result| {
+                if result.is_ok() {
+                    buffer.unmap();
+                    let _ = resolve.call0(&JsValue::UNDEFINED);
+                } else {
+                    let _ = reject.call1(&JsValue::UNDEFINED, &"First frame failed".into());
+                }
+            });
+        })
+    }
+
     #[wasm_bindgen(js_name = setQuality)]
     pub fn set_quality(
         &mut self,
@@ -1074,7 +1144,9 @@ impl Engine {
         reflection_steps: u32,
         probe_hz: u32,
         raindrops: u32,
+        epic: bool,
     ) {
+        self.epic = epic;
         self.storm.raindrops = raindrops.min(40_000);
         self.cloud_width = cloud_width.clamp(16, weather::VIEW.0);
         self.reflection_steps = reflection_steps.min(64);
@@ -1129,6 +1201,8 @@ impl Engine {
         self.crash = None;
         self.terrain.hostiles = false;
         self.weapons = Weapons::default();
+        self.airshow = None;
+        self.show_ticks = 0.;
         self.wake = Wake::default();
         self.spray = Spray::default();
         self.runoff.clear();
@@ -1189,7 +1263,8 @@ impl Engine {
         let before = self.daylight.key;
         self.daylight = Daylight::at(phase);
         // The moon replaces the sun while neither is bright enough to notice.
-        self.relight |= cut || before.dot(self.daylight.key) < 0.99;
+        self.relight |=
+            (cut && before != self.daylight.key) || before.dot(self.daylight.key) < 0.99;
         if cut {
             self.history = History::default();
             self.next_probe = 0.;
@@ -1227,6 +1302,59 @@ impl Engine {
 
     pub fn scramble(&mut self) {
         self.weapons.combat.scramble(&self.terrain);
+    }
+
+    #[wasm_bindgen(js_name = showcase)]
+    pub fn showcase(&mut self, count: usize, dogfight: bool) {
+        self.reset(self.wind.x, -self.wind.y);
+        let show = weapons::Airshow::start(&mut self.weapons.combat, count, dogfight, 0);
+        self.track.pos = show.eye;
+        self.airshow = Some(show);
+        self.view_mode = 8;
+        self.advance_lens(0.);
+    }
+
+    #[wasm_bindgen(js_name = showcaseFrame)]
+    pub fn showcase_frame(&mut self, elapsed: f64) -> Vec<f32> {
+        const DT: f32 = 1. / 120.;
+        self.show_ticks += elapsed * 120.;
+        let wind = Vec3::new(self.wind.x, 0., self.wind.y);
+        while self.show_ticks >= 1. {
+            self.show_ticks -= 1.;
+            self.time += DT;
+            let show = self.airshow.as_mut().unwrap();
+            if show.step(&mut self.weapons.combat, DT, &self.terrain, wind) {
+                self.track.pos = show.eye;
+                self.lens = Lens::default();
+                self.history = History::default();
+                self.spray = Spray::default();
+                self.ripples.field = Default::default();
+                self.next_probe = 0.;
+            }
+            self.advance_lens(DT);
+            let mut jets = weapons::Airshow::jets(&self.weapons.combat);
+            let (pos, velocity) = jets.next().unwrap();
+            let pressure = self
+                .ripples
+                .field
+                .flyby(DT, pos, velocity, 90000., &self.terrain);
+            if pressure > 0. {
+                self.spray.flyby(pos, velocity, pressure);
+                for (pos, velocity) in jets {
+                    let pressure = crate::water::pressure(pos, velocity, 90000., &self.terrain);
+                    self.spray.flyby(pos, velocity, pressure);
+                }
+            }
+        }
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let fraction = self.show_ticks as f32;
+        let camera = self.camera(aspect, fraction);
+        self.draw(camera, &[0.; 6], fraction, None);
+        self.airshow
+            .as_ref()
+            .unwrap()
+            .sound(&self.weapons.combat)
+            .to_vec()
     }
 
     #[wasm_bindgen(js_name = nextStation)]
@@ -1518,6 +1646,25 @@ impl Engine {
         let mut camera = self
             .rig
             .view(self.track.pos, aspect, self.view_mode, fraction);
+        if let Some(show) = &self.airshow {
+            show.aim(&self.weapons.combat, &mut camera, aspect, fraction);
+        } else if self.view_mode == 7 {
+            let player = camera.position;
+            let t = self.time;
+            let radius = 29. + 9. * (t * 0.23).sin();
+            let angle = t * 0.25;
+            camera.eye = player
+                + Vec3::new(
+                    angle.sin() * radius,
+                    6. + 4. * (t * 0.31).sin(),
+                    angle.cos() * radius,
+                );
+            let focus = player + camera.body * Vec3::new(0., 1.2, -2.);
+            camera.look = (focus - camera.eye).normalize();
+            camera.right = camera.look.cross(Vec3::Y).normalize_or(Vec3::X);
+            camera.up = camera.right.cross(camera.look);
+            camera.tan = 0.42 + 0.05 * (t * 0.22).sin();
+        }
         if let Some(crash) = &self.crash {
             crash.camera(&mut camera, aspect, &self.terrain);
         } else if self.view_mode == 6 {
@@ -1676,10 +1823,7 @@ impl Engine {
             data[GRADING..GRADING + 9].copy_from_slice(shot.effects);
         }
         let scale = self.rendered.1 as f32 / self.config.height as f32;
-        let blocks = ((self.cloud_width as f32 * scale / 16.).round() as u32).max(1);
-        let clouds = (blocks * 16, blocks * 9);
-        data[96] = clouds.0 as f32;
-        data[97] = clouds.1 as f32;
+        data[GRADING + 9] = self.epic as u8 as f32;
         data[98] = (self.reflection_steps as f32 * scale).ceil();
         data[99] = self.track.gear;
         data[WHEELS..WHEELS + 7].copy_from_slice(&self.wheels);
@@ -1728,6 +1872,15 @@ impl Engine {
             },
             &mut data[60..],
         );
+        let cloud_scale = if data[92] == 0. && photo.is_none() && self.time > 0. {
+            scale * 0.56
+        } else {
+            scale
+        };
+        let blocks = ((self.cloud_width as f32 * cloud_scale / 16.).round() as u32).max(1);
+        let clouds = (blocks * 16, blocks * 9);
+        data[96] = clouds.0 as f32;
+        data[97] = clouds.1 as f32;
         let shift = offset * Vec2::new(2. / width, -2. / height);
         data[93..95].copy_from_slice(&shift.to_array());
         data[95] = MIRROR_SCALE;
@@ -1748,7 +1901,11 @@ impl Engine {
         } else {
             self.detail_pixels += (focal_pixels - self.detail_pixels).clamp(-9., 9.);
         }
-        let scenery_scale = (self.detail_pixels / 1000.).clamp(0.55, 1.);
+        let scenery_scale = if self.epic {
+            (self.detail_pixels / 840.).clamp(0.72, 1.32)
+        } else {
+            (self.detail_pixels / 1000.).clamp(0.55, 1.)
+        };
         let area = if water && self.reflection_steps > 0 {
             mirror_extent(eye.y, lowest, focal_pixels)
         } else {
@@ -1819,11 +1976,12 @@ impl Engine {
             self.previous_cloud_width as f32,
         ]);
         self.previous_cloud_width = clouds.0;
-        let flying = self.crash.is_none();
-        let aircraft = self
-            .crash
-            .as_ref()
-            .map_or_else(|| view != 1 && main.sphere(pos, 12.), Crash::visible_wreck);
+        let flying = self.crash.is_none() && self.airshow.is_none();
+        let aircraft = self.airshow.is_none()
+            && self
+                .crash
+                .as_ref()
+                .map_or_else(|| view != 1 && main.sphere(pos, 12.), Crash::visible_wreck);
         let plume = pos + rotation * Vec3::Z * 14.;
         if let Some(crash) = &self.crash {
             crash.particles(&camera, self.wind, &self.terrain, &mut self.particles);
@@ -1856,6 +2014,7 @@ impl Engine {
         });
         let models = |visible: bool| Models {
             region,
+            deck_camera: self.airshow.is_some(),
             hostiles,
             aircraft: visible.then_some(pos),
             gear: self.track.gear,
@@ -1941,8 +2100,12 @@ impl Engine {
                 self.reflections.reflect_clouds(&mut pass, area);
             }
             self.weather.integrate(&mut pass, clouds, volume);
-            if flying
-                && (aircraft || reflected_aircraft || self.storm.wet() || staged.is_some())
+            if self.crash.is_none()
+                && (aircraft
+                    || reflected_aircraft
+                    || self.storm.wet()
+                    || staged.is_some()
+                    || self.airshow.is_some())
                 && self.time >= self.next_probe
             {
                 self.reflections.capture(&mut pass);
@@ -2074,6 +2237,11 @@ impl Engine {
                             pass.draw_indexed(levels[level].clone(), 0, instances);
                         }
                     }
+                }
+                if self.epic && eye.y < 700. && eye.y - self.terrain.sample(eye.xz()) < 125. {
+                    pass.set_pipeline(&self.grass);
+                    pass.set_bind_group(0, &self.grass_bindings[volume], &[]);
+                    pass.draw_indexed(0..6, 0, 0..2 * 192 * 192);
                 }
                 if water && (patch[2] > 0. || eye.y < 276. * (-lowest).min(1.)) {
                     self.ripples

@@ -32,19 +32,28 @@ pub fn height(p: Vec2, seed: Vec2) -> f32 {
     let q = t + 940. * Vec2::new(noise(t, 6), noise(t + 3217., 7));
     let shelf = 670. * noise(q, 5) + 350. * noise(q + 1700., 11) + 135. * noise(q, 23);
     let peaks = (0.55 + noise(q + 913., 4)).clamp(0., 1.);
-    let ridge = (1. - noise(q, 14).abs()).powi(3);
-    let detail = 135. * noise(t, 31)
-        + 71. * noise(t, 69)
-        + 38. * noise(t, 147)
-        + 21. * noise(t, 279)
-        + 10. * noise(t, 587);
-    let wild = shelf - 75. + peaks * (ridge * 490. + detail) + detail * 0.35;
+    let fold = t + 215. * Vec2::new(noise(t + 823., 13), noise(t, 17));
+    let spine = (1. - noise(fold, 10).abs()).powi(3);
+    let ribs = (1. - noise(fold + 731., 27).abs()).powi(2);
+    let ridge = spine * (0.58 + 0.42 * ribs);
+    let detail = 145. * noise(fold, 31)
+        + 75. * noise(t, 69)
+        + 32. * noise(t, 147)
+        + 15. * noise(t, 279)
+        + 8. * noise(t, 587);
+    let crest = (1. - noise(q, 14).abs()).powi(3);
+    let wild = shelf - 75. + peaks * (crest * 490. + detail) + detail * 0.35;
     let coast = -68. + 22. * noise(t, 24) + 9. * noise(t, 59);
     let plain = 28. + 2. * noise(t, 18);
-    let foothill = (-p.x - 850.).max(0.) * (0.54 + 0.045 * noise(t, 5));
-    let west = plain + foothill + detail * ((-p.x - 1650.) / 800.).clamp(0., 1.);
+    let toe = 950. + 255. * noise(t, 8) + 82. * noise(t, 19);
+    let inland = (-p.x - toe).max(0.);
+    let shoulder = (inland / 1420.).min(1.);
+    let rise = inland * (0.34 + 0.13 * noise(t + 911., 7));
+    let spurs = shoulder * (145. * ribs + 535. * ridge + detail);
+    let west = plain + (rise + spurs).max(0.);
     let channel = west.min((coast - p.x) * 0.54).max(-120.);
-    let east = ((p.x - 480.) * 0.45).max(-120.).min(wild);
+    let inlet = 660. + 290. * noise(t, 9) + 93. * noise(t, 24);
+    let east = ((p.x - inlet) * (0.49 + 0.23 * ribs)).max(-120.).min(wild);
     let valley = channel.max(east);
     let blend = ((p.x.abs() - 2250.).max(p.y.abs() - 3300.) / 1600.).clamp(0., 1.);
     let land = valley + (wild - valley) * blend * blend * (3. - 2. * blend);

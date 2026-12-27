@@ -47,6 +47,32 @@ fn ramp(start: f32, end: f32, value: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+fn carve_spurs(grid: &mut [f32], seed: Vec2, scratch: &mut [f32]) {
+    for (radius, frequency, depth) in [(9, 66, 73.), (4, 147, 33.), (2, 313, 15.)] {
+        for (i, &h) in grid.iter().enumerate() {
+            if h <= 60. {
+                continue;
+            }
+            let (x, z) = (i % SIZE, i / SIZE);
+            let slope = Vec2::new(
+                grid[index(x + radius, z)] - grid[index(x + SIZE - radius, z)],
+                grid[index(x, z + radius)] - grid[index(x, z + SIZE - radius)],
+            ) / (2. * radius as f32 * CELL);
+            let strength = ramp(60., 330., h) * ramp(0.06, 0.65, slope.length());
+            let along = slope.normalize_or_zero() * (CELL * radius as f32 * 0.68);
+            let p = Vec2::new(x as f32, z as f32) * CELL + seed;
+            let field = |offset| crate::world::noise(p + along * offset, frequency);
+            let cut = 0.5 * field(0.) + 0.25 * (field(-1.) + field(1.));
+            scratch[i] = h - strength * depth * (0.66 - cut.abs() * 1.7);
+        }
+        for (h, &eroded) in grid.iter_mut().zip(scratch.iter()) {
+            if *h > 60. {
+                *h = eroded;
+            }
+        }
+    }
+}
+
 fn shore_distance(grid: &[f32], distance: &mut [f32]) {
     distance.fill(160.);
     for (i, &h) in grid.iter().enumerate() {
@@ -168,6 +194,7 @@ impl Terrain {
         let mut flow = vec![1_f32; grid.len()];
         let mut next = vec![0_f32; grid.len()];
         let mut sediment = vec![0_f32; grid.len()];
+        carve_spurs(&mut grid, seed, &mut next);
         for _ in 0..12 {
             next.fill(1.);
             for (i, &h) in grid.iter().enumerate() {
@@ -235,6 +262,50 @@ impl Terrain {
     }
     pub fn at(&self, x: usize, z: usize) -> f32 {
         self.grid[index(x, z)]
+    }
+    pub fn horizon_light(&self, x: usize, z: usize, normal: [f32; 3]) -> [u8; 4] {
+        let h = self.at(x, z);
+        if h < -24. {
+            return [255, 0, 0, 0];
+        }
+        let n = glam::Vec3::from_array(normal).normalize();
+        let mut occlusion = 0.;
+        let mut bounce = 0.;
+        for (dx, dz) in [
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+        ] {
+            let axis = Vec2::new(dx as f32, dz as f32);
+            let run = axis.length() * CELL;
+            let mut horizon = -1.;
+            let mut wall = 0.;
+            for step in [1, 3, 8, 21, 55] {
+                let y = self
+                    .at(
+                        (x as i32 + dx * step) as usize,
+                        (z as i32 + dz * step) as usize,
+                    )
+                    .max(0.);
+                let rise = (y - h) / (step as f32 * run);
+                if rise > horizon {
+                    horizon = rise;
+                    wall = y;
+                }
+            }
+            let facing = axis.normalize().dot(Vec2::new(n.x, n.z));
+            let blocked = (facing + n.y * horizon).max(0.).powi(2) / (1. + horizon * horizon);
+            let reflectance = 0.12 + 0.1 * ramp(300., 600., wall) + 0.52 * ramp(800., 1150., wall);
+            occlusion += blocked;
+            bounce += blocked * reflectance;
+        }
+        let sky = (1. - 1.65 * occlusion / 8.).clamp(0.16, 1.);
+        [(sky * 255.) as u8, (bounce * 255. / 8.) as u8, 0, 0]
     }
     pub fn surface(&self, p: Vec2) -> f32 {
         self.surface_in(p, Vec2::ZERO)

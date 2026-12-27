@@ -56,6 +56,7 @@ fn textures(asset: &gltf::Gltf, name: &str) -> [Uint8Array; 3] {
 
 pub struct Models {
     pub region: Vec2,
+    pub deck_camera: bool,
     pub aircraft: Option<Vec3>,
     pub gear: f32,
     pub mounted: Option<usize>,
@@ -457,7 +458,8 @@ impl Mesh {
         let pivot = -Vec3::new(carrier::FIRST_WIRE.x, 0., carrier::FIRST_WIRE.y);
         for mesh in ship.meshes() {
             let start = vertices.len();
-            let section = match mesh.name().and_then(|name| name.split([' ', '.']).next()) {
+            let group = mesh.name().and_then(|name| name.split([' ', '.']).next());
+            let section = match group {
                 Some("07" | "20" | "21" | "30" | "33") => 3,
                 Some("05" | "22" | "32") => 2,
                 Some("06" | "14" | "23" | "31") => 1,
@@ -474,6 +476,13 @@ impl Mesh {
                     &mut vertices,
                     &mut sections[section],
                 );
+            }
+            if group == Some("32") {
+                for vertex in &mut vertices[start..] {
+                    if vertex.pos[1] > 22. {
+                        vertex.material[3] = 6;
+                    }
+                }
             }
             if mesh.name().is_some_and(|name| name.starts_with("30 ")) {
                 let shuttle = carrier::shuttle();
@@ -535,6 +544,7 @@ impl Mesh {
                         vertices.push(Vertex {
                             pos: [p.x, y, p.y],
                             normal,
+                            color: terrain.horizon_light(gx, gz, normal),
                             ..bytemuck::Zeroable::zeroed()
                         });
                     }
@@ -692,7 +702,7 @@ impl Mesh {
             let delta = ship.position() - models.region - eye.xz() - Vec2::Y * 132.;
             let center = Vec3::new(eye.x + delta.x, 30., eye.z + delta.y);
             if delta.length() < 7630. && frustum.sphere(center, 185.) {
-                let id = 26 + 32 * i as u32;
+                let id = 26 + 32 * i as u32 + u32::from(models.deck_camera && i == 0);
                 let footprint = (center.distance(eye) - 185.).max(0.) / focal_pixels;
                 let level = [2.2, 1.1, 0.48].partition_point(|&size| footprint < size);
                 pass.draw_indexed(self.carrier[level].clone(), 0, id..id + 1);

@@ -99,7 +99,7 @@ fn capture_environment(@builtin(global_invocation_id) id:vec3u){
             let dx=vec2f(25.,0.);
             let n=normalize(vec3f(probe_height(p.xz-dx)-probe_height(p.xz+dx),50.,
                                 probe_height(p.xz-dx.yx)-probe_height(p.xz+dx.yx)));
-            let color=land_light(biomes(p,n).base,n,direct_light(p),p.y);
+            let color=land_light(biomes(p,n,habitat_at(p.xz)).base,n,direct_light(p),p.y);
             background=mix(color,mist_light(),1.-exp(-distance_m*.00018));
             limit=distance_m;
             break;

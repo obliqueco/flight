@@ -115,26 +115,34 @@ impl Shades {
         let (along, across) = if by_row { (d.z, d.x) } else { (d.x, d.z) };
         let slide = across / along.abs();
         let fall = CELL * d.y / along.abs();
-        let whole = slide.floor();
-        let part = slide - whole;
-        let from = whole.rem_euclid(SIZE as f32) as usize;
         for line in self.line..self.line + lines {
             let at = line % SIZE;
             let at = if along < 0. { at } else { SIZE - 1 - at };
-            let next = (0..SIZE)
-                .map(|i| {
-                    let (x, z) = if by_row { (i, at) } else { (at, i) };
-                    let near = self.horizon[(i + from) % SIZE];
-                    let far = self.horizon[(i + from + 1) % SIZE];
-                    let shadow = near + (far - near) * part - fall;
-                    // The first pass only finds shadows that cross the seam.
-                    if line >= SIZE {
-                        self.texels[z * SIZE + x][1] = (shadow / 8.).clamp(0., 255.) as u8;
-                    }
-                    shadow.max(terrain.at(x, z))
-                })
-                .collect();
-            self.horizon = next;
+            let offset = (slide * line as f32).rem_euclid(SIZE as f32);
+            let shift = offset as usize;
+            let fraction = offset.fract();
+            for i in 0..SIZE {
+                let (x, z) = if by_row { (i, at) } else { (at, i) };
+                let j = (i + shift) % SIZE;
+                let shadow = self.horizon[j] - fall;
+                if line >= SIZE {
+                    let next = self.horizon[(j + 1) % SIZE] - fall;
+                    let height = shadow + (next - shadow) * fraction;
+                    self.texels[z * SIZE + x][1] = (height / 8.).round().clamp(0., 255.) as u8;
+                }
+            }
+            for i in 0..SIZE {
+                let (x, z) = if by_row { (i, at) } else { (at, i) };
+                let adjacent = if by_row {
+                    (x + SIZE - 1, z)
+                } else {
+                    (x, z + SIZE - 1)
+                };
+                let height = terrain.at(x, z);
+                let blocker = height + (terrain.at(adjacent.0, adjacent.1) - height) * fraction;
+                let ray = &mut self.horizon[(i + shift) % SIZE];
+                *ray = (*ray - fall).max(blocker);
+            }
         }
         self.line += lines;
     }

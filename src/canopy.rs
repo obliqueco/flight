@@ -51,8 +51,8 @@ impl Crown {
         for _ in 0..21 {
             let offset =
                 Vec2::from_angle(self.random() * std::f32::consts::TAU) * self.random().sqrt();
-            let radius = 0.006 + 0.021 * self.random();
-            let shade = light * (0.59 + 0.64 * self.random() + 0.24 * offset.y);
+            let radius = 0.004 + 0.016 * self.random();
+            let shade = light * (0.59 + 0.64 * self.random() + 0.41 * offset.y);
             self.stamp(p + offset * spread, radius, shade, true);
         }
     }
@@ -65,33 +65,36 @@ impl Crown {
         );
         self.branch(root, tip, 0.015);
         if evergreen {
-            for i in 0..23 {
-                let t = 0.24 + 0.75 * i as f32 / 22.;
+            let trunk = 0.15 + 0.17 * self.random();
+            for i in 0..26 {
+                let t = trunk + (0.99 - trunk) * i as f32 / 25.;
                 let joint = root.lerp(tip, t);
                 for side in [-1., 1.] {
-                    let length = (0.035 + 0.46 * (1. - t)) * (0.54 + 0.58 * self.random());
+                    let length = (0.035 + 0.46 * (1. - t)) * (0.38 + 0.79 * self.random());
                     let end =
                         joint + Vec2::new(length * side, -length * (0.12 + 0.32 * self.random()));
                     self.branch(joint, end, 0.005);
                     let light = 0.52 + 0.44 * t + 0.22 * self.random();
-                    for j in 0..5 {
-                        let p = joint.lerp(end, j as f32 / 4.);
-                        self.leaves(p, Vec2::new(0.035, 0.022 + 0.04 * length), light);
+                    for j in 0..8 {
+                        let p = joint.lerp(end, j as f32 / 7.);
+                        let tip = p + Vec2::new(0.025 * side, 0.035 * self.random());
+                        self.leaves(tip, Vec2::new(0.029, 0.015 + 0.062 * length), light);
                     }
                 }
             }
         } else {
-            for i in 0..19 {
+            let span = Vec2::new(0.24 + 0.09 * self.random(), 0.17 + 0.11 * self.random());
+            for i in 0..17 {
                 let angle = i as f32 * 2.399963 + 0.4 * self.random();
                 let offset = Vec2::from_angle(angle) * (0.47 + 0.53 * self.random());
-                let end = Vec2::new(tip.x, 0.62) + Vec2::new(0.304, 0.246) * offset;
+                let end = Vec2::new(tip.x, 0.61) + span * offset;
                 let joint = root.lerp(tip, 0.26 + 0.25 * self.random());
                 self.branch(joint, end, 0.009);
-                let light = 0.42 + 0.68 * end.y + 0.28 * self.random();
+                let light = 0.23 + 0.87 * end.y + 0.48 * self.random();
                 for _ in 0..12 {
                     let limb = Vec2::from_angle(self.random() * std::f32::consts::TAU)
                         * (0.1 * self.random());
-                    self.leaves(end + limb, Vec2::new(0.073, 0.057), light);
+                    self.leaves(end + limb, Vec2::new(0.066, 0.046), light + limb.y * 2.1);
                 }
             }
         }

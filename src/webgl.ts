@@ -371,6 +371,7 @@ export class WebGLCompatEngine {
     _reflectionSteps?: number,
     _probeHz?: number,
     _raindrops?: number,
+    _epic?: boolean,
   ) {}
 
   setWeather(

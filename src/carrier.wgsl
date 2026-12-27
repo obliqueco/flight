@@ -9,21 +9,34 @@ struct Carrier {
 @group(0) @binding(36) var fitting_maps:texture_2d_array<f32>;
 @group(0) @binding(42) var deck_paint:texture_2d<f32>;
 
-fn landing_stripes(base:vec3f,uv:vec2f,dx:vec2f,dy:vec2f)->vec3f{
-    let size=vec2f(8192.,2048.);
-    let p=uv*size;
+fn landing_stripes(base:vec3f,p:vec2f,span:f32)->vec3f{
     let slope=.15104;
     let cross_deck=p.y+slope*p.x;
     let port=cross_deck<1247.;
     let side=select(-1.,1.,port);
     let y=(cross_deck-select(1524.75,969.75,port))*side;
     let x=p.x-side*y*slope/(1.+slope*slope);
-    let span=max(length(dx*size),length(dy*size));
-    if(span>2. || y< -62. || x<120. || x>5643.){return base;}
+    if(y< -62. || x<120. || x>5643.){return base;}
+    let aa=max(.055,.55*span);
+    let center=cross_deck-1247.2;
+    if(abs(center)<22.){
+        let along_lane=p.x-.14767*center;
+        let mark=abs(along_lane-155.8-150.71*round((along_lane-155.8)/150.71));
+        let edge=max(mark-36.4,abs(center)-5.);
+        let dash=1.-smoothstep(-aa,aa,edge);
+        let trim=1.-smoothstep(1.65-aa,1.65+aa,edge);
+        let lane=1.-smoothstep(12.5-aa,12.5+aa,abs(center));
+        let wear=clamp(.65+.72*base.g,.66,1.);
+        let yellow=vec3f(.63,.34,.043)*wear;
+        let enamel=mix(mix(yellow,vec3f(.013,.016,.02),trim),vec3f(.6,.61,.56)*wear,dash);
+        let edge_coat=mix(vec3f(.014,.018,.022),enamel,lane);
+        let blend=(1.-smoothstep(3.,7.,span))*(1.-smoothstep(17.,22.,abs(center)));
+        return mix(base,edge_coat,blend);
+    }
+    if(span>2.){return base;}
     let gap=select(min(abs(x-2490.),abs(x-4963.)),abs(x-2191.),port);
     let fade=smoothstep(61.,66.,gap)*(1.-smoothstep(.45,2.,span));
     if(fade<=0.){return base;}
-    let aa=max(.055,.55*span);
     if(y< -34.){
         let phase=abs(fract((p.x-119.)/75.35)-.5);
         let red=1.-smoothstep(.25-aa/75.35,.25+aa/75.35,phase);
@@ -33,12 +46,7 @@ fn landing_stripes(base:vec3f,uv:vec2f,dx:vec2f,dy:vec2f)->vec3f{
         let painted=mix(mix(vec3f(.069,.083,.099),enamel,stripe),vec3f(.57,.58,.53),pin);
         return mix(base,painted,fade*smoothstep(-62.,-58.,y)*(1.-smoothstep(-38.,-34.,y)));
     }
-    if(y>120.){
-        let d=abs(cross_deck-1247.2);
-        let line=1.-smoothstep(12.3-aa,12.3+aa,d);
-        let gold=mix(vec3f(.012,.015,.018),max(base,vec3f(.24,.125,.021)),line);
-        return mix(base,gold,fade*(1.-smoothstep(1.,3.5,abs(d-12.3))));
-    }
+    if(y>120.){return base;}
     let along=x-select(82.,0.,port);
     let short_ticks=abs(along-clamp(round((along-340.)/119.),0.,2.)*119.-340.);
     let aft_ticks=min(abs(along-1078.),abs(along-1697.));
@@ -57,13 +65,37 @@ fn landing_stripes(base:vec3f,uv:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     return mix(base,mix(undercoat,pigment,coverage),fade*(1.-smoothstep(5.,8.,edge)));
 }
 
+fn deck_enamel(color:vec3f,fields:vec3f,span:f32)->vec3f{
+    let d=(fields*255.-128.)*.05;
+    let nearest=max(d.r,max(d.g,d.b));
+    if(nearest< -4. || span>4.){return color;}
+    let aa=clamp(.38*span,.115,1.25);
+    let cover=smoothstep(vec3f(-aa),vec3f(aa),d);
+    let white=vec3f(.59,.60,.55);
+    let yellow=vec3f(.66,.367,.044);
+    let red=vec3f(.45,.051,.031);
+    let asphalt=vec3f(.066,.079,.092);
+    let black=vec3f(.014,.017,.021);
+    let keyline=mix(asphalt,black,smoothstep(-3.7,-1.3,d.r)*smoothstep(-3.5,-.4,d.g));
+    let ground=mix(keyline,color,smoothstep(1.4,4.,-nearest));
+    let pigment=mix(mix(mix(ground,yellow,cover.g),red,cover.b),white,cover.r);
+    let wear=mix(.85,1.08,saturate(dot(color,vec3f(.65,.85,.45))));
+    let strength=(1.-smoothstep(1.4,4.,span))*(1.-smoothstep(1.6,4.,nearest));
+    return mix(color,pigment*wear,strength);
+}
+
 fn deck_surface(uv:vec2f,dx:vec2f,dy:vec2f)->Material{
-    let color=textureSampleGrad(deck_paint,linear_repeat,uv,dx,dy).rgb;
-    var base=landing_stripes(color,uv,dx,dy);
-    var normal=textureSampleGrad(deck_maps,linear_repeat,uv,0,dx,dy).rgb*2.-1.;
-    var arm=textureSampleGrad(deck_maps,linear_repeat,uv,1,dx,dy).rgb;
+    let color=textureSampleGrad(deck_paint,linear_repeat,uv,dx,dy);
+    let relief_map=textureSampleGrad(deck_maps,linear_repeat,uv,0,dx,dy);
+    let finish=textureSampleGrad(deck_maps,linear_repeat,uv,1,dx,dy);
+    var normal=relief_map.rgb*2.-1.;
+    var arm=finish.rgb;
     let size=vec2f(8192.,2048.);
-    let span=max(length(dx*size),length(dy*size));
+    let span2=max(dot(dx*size,dx*size),dot(dy*size,dy*size));
+    if(span2>=49.){return Material(color.rgb,normal,arm);}
+    let span=sqrt(span2);
+    let enamel=deck_enamel(color.rgb,vec3f(color.a,relief_map.a,finish.a),span);
+    var base=landing_stripes(enamel,uv*size,span);
     if(span<2.){
         let p=uv*size;
         let aa=max(.05,.5*span);
@@ -80,8 +112,12 @@ fn deck_surface(uv:vec2f,dx:vec2f,dy:vec2f)->Material{
         let q=select(socket,lamp,lit);
         let r=length(q);
         let plates=p-vec2f(4060.,1071.63);
-        let seams=abs(plates-vec2f(200.,100.)*round(plates/vec2f(200.,100.)));
+        let delta=plates-vec2f(200.,100.)*round(plates/vec2f(200.,100.));
+        let seams=abs(delta);
         let joint=1.-smoothstep(.06,.26+aa,min(seams.x,seams.y));
+        let bevel=sign(delta)*smoothstep(vec2f(0.),vec2f(.16+aa),seams)*
+            (1.-smoothstep(vec2f(.16),vec2f(.48+aa),seams));
+        normal=normalize(normal+vec3f(-bevel.x,bevel.y,0.)*(.46*fade));
         base*=1.-.38*joint*fade;
         if(r<5.5){
             let ring=1.-smoothstep(2.8-aa,2.8+aa,r);
@@ -98,7 +134,10 @@ fn deck_surface(uv:vec2f,dx:vec2f,dy:vec2f)->Material{
             let bed=select(base,vec3f(.069,.083,.099),lit || (base.g<.05 && abs(lane-1247.)>24.));
             base=mix(base,mix(bed,hardware,ring),mask);
             arm=mix(arm,vec3f(.86,select(.39,.21,lit),.8*(1.-inner)),ring*fade);
-            normal=normalize(normal+vec3f(q.x,-q.y,0.)*(.26*rim*fade));
+            let lip=clamp((r-2.42)*5.,-1.,1.)*(1.-smoothstep(.18,.52+aa,abs(r-2.42)));
+            let dome=select(0.,.13*inner,lit);
+            let metal_normal=normalize(vec3f(q.x,-q.y,0.)*(.36*lip+dome)+vec3f(0.,0.,1.));
+            normal=normalize(mix(normal,metal_normal,fade*(1.-smoothstep(2.8,3.2,r))));
         }
         if(p.x>1760. && p.x<2070. && p.y>725. && p.y<835.){
             let i=clamp(round((p.x-1797.)/118.),0.,2.);

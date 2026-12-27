@@ -395,7 +395,7 @@
   {#if !hidden}
     <div class="tray glass">
       <button onclick={back}><ArrowLeft />Edit</button>
-      <span>Ultra · {review.width} × {review.height}</span>
+      <span>Epic · {review.width} × {review.height}</span>
       <a class="primary" href={review.url} download={review.name}>
         <Download />Save PNG
       </a>
@@ -404,7 +404,7 @@
 {:else if capture}
   <div class="tray glass" role="status">
     <Aperture />
-    {pass === samples ? "Creating PNG…" : "Rendering Ultra…"}
+    {pass === samples ? "Creating PNG…" : "Rendering Epic…"}
     <progress value={pass} max={samples} aria-label="Rendering photo"
     ></progress>
     <button class="icon" title="Cancel render (Esc)" onclick={back}>
@@ -640,7 +640,7 @@
         <button class="primary" onclick={renderPhoto}>
           <Camera />Render photo <kbd>Enter</kbd>
         </button>
-        <small>Ultra · {size.width} × {size.height} · PNG</small>
+        <small>Epic · {size.width} × {size.height} · PNG</small>
         {#if error}<p role="alert">{error}</p>{/if}
       </footer>
     </section>

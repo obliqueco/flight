@@ -2,7 +2,7 @@ use wgpu::{util::DeviceExt, *};
 
 const NOISE: u32 = 128;
 const LIGHT: u32 = 256;
-pub const VIEW: (u32, u32) = (960, 540);
+pub const VIEW: (u32, u32) = (1152, 648);
 
 pub struct Weather {
     bake: (ComputePipeline, BindGroup),

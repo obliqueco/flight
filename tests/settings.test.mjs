@@ -10,7 +10,14 @@ import {
 
 test("quality presets increase resolution, cloud detail and reflection work", () => {
   const levels = Object.keys(presets);
-  assert.deepEqual(levels, ["Ultra Low", "Low", "Medium", "High", "Ultra"]);
+  assert.deepEqual(levels, [
+    "Ultra Low",
+    "Low",
+    "Medium",
+    "High",
+    "Ultra",
+    "Epic",
+  ]);
   assert.equal(presets["Ultra Low"].reflectionSteps, 0);
   for (let i = 1; i < levels.length; i++) {
     const lower = presets[levels[i - 1]];
@@ -19,7 +26,7 @@ test("quality presets increase resolution, cloud detail and reflection work", ()
   }
   assert.deepEqual(
     levels.map((level) => renderSize(1920, 1080, 1, level).width),
-    [960, 1248, 1536, 1920, 2560],
+    [960, 1248, 1536, 1920, 2560, 2880],
   );
 });
 
@@ -30,6 +37,10 @@ test("High keeps the original pixel budget on high-DPI displays", () => {
   assert.ok(Math.abs(width / height - 1.6) < 0.001);
   assert.deepEqual(renderSize(0, 0, 1, "Ultra Low"), { width: 1, height: 1 });
   assert.equal(renderSize(12000, 100, 2, "Ultra").width, 8192);
+  assert.deepEqual(renderSize(1920, 1080, 2, "Epic"), {
+    width: 3840,
+    height: 2160,
+  });
 });
 
 test("preferences round-trip and invalid fields fall back independently", (t) => {
@@ -49,6 +60,9 @@ test("preferences round-trip and invalid fields fall back independently", (t) =>
   const settings = { ...defaults, quality: "Low", volume: 47, sound: true };
   assert.equal(saveSettings(settings), true);
   assert.deepEqual(loadSettings(), settings);
+  const epic = { ...settings, quality: "Epic" };
+  assert.equal(saveSettings(epic), true);
+  assert.deepEqual(loadSettings(), epic);
   const [key] = store.keys();
   store.set(
     key,

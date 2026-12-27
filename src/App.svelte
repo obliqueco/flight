@@ -93,6 +93,7 @@
   let sim = $state.raw<Engine>();
   let flight = $state.raw<Flight>();
   let dirty = true;
+  let previous = 0;
   let hidden = $state(false);
   let ready = $state(false),
     paused = $state(false),
@@ -100,8 +101,13 @@
     crashed = $state<Report["surface"]>(),
     settled = $state(false),
     fullscreen = $state(false);
-  let menu = $state<"home" | "roam" | "scenarios">();
+  let menu = $state<"home" | "roam" | "scenarios" | "airshow">();
   let roam = $state(false);
+  let airshow = $state(false);
+  let airshowDogfight = $state(false);
+  let airshowCount = $state(2);
+  let idleShowcase = $state(false);
+  let idleSeconds = 0;
   let current: Start = "carrier";
   let error = $state(""),
     notice = $state(""),
@@ -117,7 +123,7 @@
   let dragging = false;
   let report = $state.raw<Report>();
   const freshRecord = () => ({
-    seconds: 0,
+    ticks: 0,
     topSpeed: 0,
     topAltitude: 0,
     topLoad: 0,
@@ -142,9 +148,9 @@
     hud = readHud(flight, sim!.groundHeight(), sim!.carrierFix());
     if (telemetry) telemetry = flight.telemetry();
   }
-  function recordFlight(flight: Flight, seconds: number) {
-    record.seconds += seconds;
-    record.topSpeed = Math.max(record.topSpeed, flight.knots);
+  function recordFlight(flight: Flight, ticks: number) {
+    record.ticks += ticks;
+    record.topSpeed = Math.max(record.topSpeed, flight.peakSpeed);
     record.topAltitude = Math.max(record.topAltitude, flight.altitude / 0.3048);
     record.topLoad = Math.max(record.topLoad, flight.load);
   }
@@ -158,7 +164,13 @@
   }
   let stopped = $derived(paused || help || settingsOpen || !!menu || !!photo);
   const canSteer = $derived(
-    ready && !stopped && !crashed && !following && airborne,
+    ready &&
+      !stopped &&
+      !crashed &&
+      !following &&
+      airborne &&
+      !airshow &&
+      !idleShowcase,
   );
   const gunsight = $derived(
     canSteer && camera < 2 && (settings.markers || !!stores?.total),
@@ -178,6 +190,7 @@
       canvas.requestPointerLock?.()?.catch(() => {});
   }
   function mouseDown(e: MouseEvent) {
+    markActivity();
     if (
       e.target !== canvas ||
       !canSteer ||
@@ -196,6 +209,7 @@
     else mouseTrigger = true;
   }
   function mouseMove(e: MouseEvent) {
+    if (e.movementX || e.movementY) markActivity();
     if (!canSteer || !flight || !sim) return;
     // A drag begun on the scene also works when pointer lock is unavailable.
     if (document.pointerLockElement !== canvas && !(dragging && e.buttons & 1))
@@ -225,11 +239,20 @@
   $effect(() => {
     saved = saveSettings(settings);
   });
+  function applyQuality(engine: Engine) {
+    const level = capture ? "Epic" : settings.quality;
+    const { cloudWidth, reflectionSteps, probeHz, raindrops } = presets[level];
+    engine.setQuality(
+      cloudWidth,
+      reflectionSteps,
+      probeHz,
+      raindrops,
+      level === "Epic",
+    );
+  }
   $effect(() => {
     if (!ready || !sim) return;
-    const { cloudWidth, reflectionSteps, probeHz, raindrops } =
-      presets[capture ? "Ultra" : settings.quality];
-    sim.setQuality(cloudWidth, reflectionSteps, probeHz, raindrops);
+    applyQuality(sim);
     dirty = true;
   });
   $effect(() => {
@@ -294,6 +317,10 @@
     if (start !== "carrier") roam = false;
     current = start;
     menu = undefined;
+    airshow = false;
+    airshowDogfight = false;
+    idleShowcase = false;
+    idleSeconds = 0;
     hidden = false;
     if (start !== "dogfight") releaseMouse();
     mouseTrigger = false;
@@ -336,7 +363,9 @@
     dirty = true;
     flapIndex = 0;
     audio.reset();
+    previous = 0;
     record = freshRecord();
+    recordFlight(flight, 0);
     crashed = report = undefined;
     paused = settled = help = false;
     camera = start === "cruise" ? 3 : 0;
@@ -351,6 +380,7 @@
         : undefined;
     if (deck === undefined || !sim || !flight) return reset("carrier");
     flight.startCarrier(deck);
+    previous = 0;
     sim.track(0, flight.east, flight.north, flight.altitude, flight.pose);
     releaseMouse();
     airborne = following = mouseTrigger = paused = false;
@@ -370,12 +400,29 @@
     roam = false;
     reset(start);
   }
+  function startAirshow(count: number, dogfight: boolean) {
+    if (!sim) return;
+    menu = undefined;
+    airshow = true;
+    airshowCount = count;
+    airshowDogfight = dogfight;
+    hidden = true;
+    previous = 0;
+    audio.reset();
+    sim.showcase(count, dogfight);
+    sky.sample(sim.stormCell());
+    applyWeather(true);
+    dirty = true;
+  }
   function openMenu() {
     roam = false;
     telemetry = undefined;
     reset("carrier", true);
     camera = wideCamera;
     menu = "home";
+    airshow = false;
+    idleShowcase = false;
+    idleSeconds = 0;
   }
   function openPhoto() {
     if (crashed) return;
@@ -386,8 +433,21 @@
   }
   function closePhoto() {
     if (photo === "home") openMenu();
+    previous = 0;
     photo = undefined;
     keys.clear();
+    dirty = true;
+  }
+  function markActivity() {
+    idleSeconds = 0;
+    if (airshow) {
+      hidden = true;
+      return;
+    }
+    if (!idleShowcase) return;
+    idleShowcase = false;
+    hidden = false;
+    camera = 0;
     dirty = true;
   }
   function pause() {
@@ -463,6 +523,7 @@
   // something. Flying controls stay silent.
   function keyDown(e: KeyboardEvent) {
     if (photo || e.defaultPrevented) return;
+    markActivity();
     const before = panels();
     const sound = settings.sound;
     down(e);
@@ -497,6 +558,12 @@
       else if (action === "settings") openSettings();
       else if (action === "sound") settings.sound = !settings.sound;
       else if (isStart(action)) startScenario(action);
+      return;
+    }
+    if (airshow) {
+      if (e.code === "Escape") openMenu();
+      else if (!e.repeat && action === "pause") pause();
+      else if (!e.repeat && action === "sound") settings.sound = !settings.sound;
       return;
     }
     e.preventDefault();
@@ -548,13 +615,12 @@
     }
     document.addEventListener("pointerlockchange", pointerLockChanged);
     let id = 0,
-      previous = 0,
       last = 0,
       frames = 0,
       sampleStart = 0,
       disposed = false;
     function render(sim: Engine, flight: Flight, fraction: number) {
-      const view = following ? cameras.length : camera;
+      const view = idleShowcase ? 7 : following ? cameras.length : camera;
       const frame = sim.frame(view, flight.surfaces, fraction, audio.active);
       const next = readWeapons(frame, sim.damage(), sim.nextStation());
       if (audio.active) {
@@ -570,10 +636,18 @@
       const gpu = sim.gpuTime();
       if (!stopped && previous)
         sim.setRenderScale(pacing.update(now - previous, gpu));
-      const dt = Math.min(
-        (now - previous) / 1000,
-        flightConfig.maxFrameSeconds,
-      );
+      const elapsed = previous ? (now - previous) / 1000 : 0;
+      const dt = photo || crashed ? Math.min(elapsed, 0.1) : elapsed;
+      if (!stopped && !crashed && !airshow && !idleShowcase) {
+        idleSeconds += elapsed;
+        if (idleSeconds >= 10) {
+          idleShowcase = true;
+          hidden = true;
+          releaseMouse();
+          dirty = true;
+        }
+      }
+      if (!stopped && !crashed && dt > flightConfig.pauseAfterSeconds) pause();
       if (settings.showFps && !stopped && !crashed && !hidden) {
         if (!frames) sampleStart = previous || now;
         frames++;
@@ -594,7 +668,13 @@
         }
         audio.weather(sky, flight, camera);
       }
-      if (photo) {
+      if (airshow) {
+        if (dirty || !stopped) {
+          const [pass, until, distance, speed] = sim.showcaseFrame(stopped ? 0 : dt);
+          if (!stopped) audio.flyby(pass, until, distance, speed);
+          dirty = false;
+        }
+      } else if (photo) {
         studio?.tick(dt, dirty);
         dirty = false;
       } else if (crashed) {
@@ -626,9 +706,9 @@
                 !flight.onGround &&
                 (mouseTrigger || pressed(keys, "cannon")),
             );
-            flight.advance(dt, axes, sim);
+            const ticks = flight.advance(dt, axes, sim);
             airborne = !flight.onGround && !flight.deck;
-            if (!flight.crashed) recordFlight(flight, dt);
+            recordFlight(flight, ticks);
           } catch (e) {
             console.error(e);
             paused = true;
@@ -648,8 +728,9 @@
           hidden = false;
           report = {
             ...record,
+            seconds: record.ticks / flightConfig.hz,
             surface: crashed,
-            speed: flight.knots,
+            speed: flight.worldSpeed,
             sink: (-flight.climb * 60) / 0.3048,
             shotDown:
               flight.health < 100 &&
@@ -678,7 +759,7 @@
           last = now;
         }
       }
-      previous = now;
+      previous = stopped && !photo ? 0 : now;
       id = requestAnimationFrame(loop);
     }
     const intervals: number[] = [];
@@ -713,10 +794,7 @@
         ],
       );
       if (disposed) return;
-      sim = await track(
-        4,
-        start(canvas, materials, jetMaterials, ...shipMaterials),
-      );
+      sim = await start(canvas, materials, jetMaterials, ...shipMaterials);
       if (disposed) {
         sim.free();
         return;
@@ -724,7 +802,14 @@
       flight = model;
       flight.sky = sky;
       sky.choose(settings.weather);
+      clock.choose(settings.time);
+      sim.setTime(clock.phase, true);
       openMenu();
+      applyQuality(sim);
+      render(sim, flight, 1);
+      await track(4, sim.firstFrameReady());
+      if (disposed) return;
+      sim.gpuTime();
       ready = true;
       pacing.calibrate(intervals);
       id = requestAnimationFrame(loop);
@@ -766,33 +851,91 @@
     if (e.target === canvas && canSteer) e.preventDefault();
   }}
   onpointerdown={(e) => {
+    markActivity();
     if (e.pointerType === "mouse") resumeAudio();
-    if (hidden && e.target === canvas) {
+    if (hidden && e.target === canvas && !airshow) {
       e.preventDefault();
       toggleHud();
     }
   }}
   onpointerup={(e) => {
+    markActivity();
     if (e.pointerType !== "mouse") resumeAudio();
   }}
   onkeyup={(e) => keys.delete(e.code)}
   onblur={() => {
     keys.clear();
-    if (ready && !crashed && !menu && !photo) paused = true;
+    if (ready && !crashed && !menu && !photo && !airshow) paused = true;
   }}
 />
 <svelte:document
+  onvisibilitychange={() => {
+    if (document.hidden && ready && !stopped && !crashed) pause();
+  }}
   onfullscreenchange={() => (fullscreen = !!document.fullscreenElement)}
 />
 <canvas
   bind:this={canvas}
   width={output.width}
   height={output.height}
-  class={{ hidden, flyable: canSteer }}
+  class={{ hidden: hidden && !airshow, flyable: canSteer }}
   aria-label="Coastal jet flight simulator"
 ></canvas>
 {#if camera === 1 && !following && !menu && !crashed && !photo}
   <div class={["cabin", { dark }]}></div>
+{/if}
+
+<style>
+  .showcase-banner {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: calc(100vw - 32px);
+    padding: 9px 13px;
+    transform: translateX(-50%);
+    background: #0b1319d9;
+    border: var(--border);
+    border-radius: 3px;
+    color: var(--muted);
+    font-size: 13px;
+    pointer-events: none;
+  }
+  .showcase-banner strong {
+    color: white;
+    font: 15px var(--instrument);
+  }
+  .airshow-banner {
+    pointer-events: auto;
+  }
+  .airshow-banner button {
+    height: 30px;
+    padding: 0 10px;
+    color: white;
+  }
+  @media (max-width: 640px) {
+    .showcase-banner {
+      bottom: 16px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+  }
+</style>
+{#if idleShowcase && !menu && !photo}
+  <div class="showcase-banner">
+    <strong>Cinematic camera</strong>
+    <span>Move or press any key to return to flight</span>
+  </div>
+{/if}
+{#if airshow && !menu && !photo}
+  <div class="showcase-banner airshow-banner">
+    <strong>{airshowDogfight ? "Dogfight showcase" : "Formation flyby"}</strong>
+    <span>{airshowCount} {airshowCount === 1 ? "fighter" : "fighters"} · Esc to exit</span>
+    {#if paused}<button onclick={pause}>Resume</button>{/if}
+    <button onclick={openMenu}>Exit airshow</button>
+  </div>
 {/if}
 {#if !ready}
   <Loading steps={loading} {error} />
@@ -1119,6 +1262,7 @@
       onphoto={openPhoto}
       oncontrols={toggleHelp}
       onsettings={openSettings}
+      onairshow={startAirshow}
     />
   {:else if paused && !hidden}
     <PauseMenu

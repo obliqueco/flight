@@ -12,6 +12,13 @@ export function loadMaterials() {
     "./materials/pavement.webp",
     "./materials/enamel.webp",
     "./materials/nonskid.webp",
+    "./materials/roller-normal.webp",
+    "./materials/strata.webp",
+    "./materials/outcrop.webp",
+    "./materials/meadow.webp",
+    "./materials/tidal.webp",
+    "./materials/woodland.webp",
+    "./materials/tufts.webp",
   );
   return mipChains(
     layers.map(async (path) => {
@@ -30,16 +37,36 @@ export function loadJetMaterials(maps: Uint8Array[]) {
   );
 }
 
-export function loadCarrierMaterials(maps: Uint8Array[]) {
+export async function loadCarrierMaterials(maps: Uint8Array[]) {
   const layers = maps.map(
     (data) => new Blob([data.slice()], { type: "image/jpeg" }),
   );
-  return Promise.all([
+  const [paint, deck, hull, fittings, edges] = await Promise.all([
     mipChains(layers.slice(0, 1), 4096, 1024),
-    mipChains(layers.slice(1, 3), 4096, 1024),
+    mipChains(
+      [
+        fetch("./materials/deck-normal.webp").then((r) =>
+          r.ok ? r.blob() : layers[1],
+        ),
+        layers[2],
+      ],
+      4096,
+      1024,
+    ),
     mipChains(layers.slice(3, 6), 2048, 512),
     mipChains(layers.slice(6), 1024),
+    mipChains(
+      [fetch("./materials/deck-edges.webp").then((r) => r.blob())],
+      4096,
+      1024,
+    ),
   ]);
+  for (let i = 0; i < paint.length; i += 4) {
+    paint[i + 3] = edges[i];
+    deck[i + 3] = edges[i + 1];
+    deck[paint.length + i + 3] = edges[i + 2];
+  }
+  return [paint, deck, hull, fittings] as const;
 }
 
 async function mipChains(

@@ -41,19 +41,23 @@ export class Pacing {
     if (gpu > 0) {
       this.work += gpu;
       this.timed++;
-      this.overBudget = gpu > this.refresh * 1.08 ? this.overBudget + 1 : 0;
+      const load = gpu / this.refresh;
+      this.overBudget = Math.max(
+        0,
+        this.overBudget + (load > 1.3 ? 2 : load > 1.02 ? 1 : -1),
+      );
     }
     // A slow frame with an idle GPU is script work, which fewer pixels won't fix.
     const heavy = !this.timed || this.work / this.timed > this.refresh * 0.6;
-    const late = this.missed >= (this.frames <= 10 ? 3 : 4);
-    if (this.frames >= 6 && ((late && heavy) || this.overBudget >= 6)) {
+    const late = this.missed >= 2;
+    if (this.frames >= 5 && heavy && (late || this.overBudget >= 5)) {
       if (this.raised) this.patience = Math.min(64, this.patience * 2);
       this.scale = Math.max(floor, this.scale * 0.87);
       this.clean = 0;
       this.raised = false;
     } else if (this.frames < window) {
       return this.scale;
-    } else if (this.missed > 1) {
+    } else if (this.missed || (heavy && this.overBudget > 1)) {
       this.clean = 0;
     } else if (++this.clean >= this.patience && this.scale < 1) {
       this.scale = Math.min(1, this.scale + 0.06);

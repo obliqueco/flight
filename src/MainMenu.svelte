@@ -2,6 +2,7 @@
   import {
     Aperture,
     ArrowLeft,
+    Eye,
     Keyboard,
     Plane,
     Settings as Gear,
@@ -11,6 +12,7 @@
   import { timeModes, type TimeMode } from "./daytime";
   import { weatherModes, type WeatherMode } from "./weather";
   import Scenarios from "./Scenarios.svelte";
+  import Airshow from "./Airshow.svelte";
 
   let {
     page = $bindable(),
@@ -22,8 +24,9 @@
     onphoto,
     oncontrols,
     onsettings,
+    onairshow,
   }: {
-    page: "home" | "roam" | "scenarios";
+    page: "home" | "roam" | "scenarios" | "airshow";
     enemies: boolean;
     weather: WeatherMode;
     time: TimeMode;
@@ -32,6 +35,7 @@
     onphoto: () => void;
     oncontrols: () => void;
     onsettings: () => void;
+    onairshow: (count: number, dogfight: boolean) => void;
   } = $props();
 </script>
 
@@ -46,6 +50,9 @@
         <button onclick={() => (page = "scenarios")}>
           <Target />Scenarios
         </button>
+        <button onclick={() => (page = "airshow")}>
+          <Eye />Airshow
+        </button>
         <button onclick={onphoto}><Aperture />Photo mode</button>
         <button onclick={oncontrols}><Keyboard />Controls</button>
         <button onclick={onsettings}><Gear />Settings</button>
@@ -55,7 +62,13 @@
         <button class="back" title="Back (Esc)" onclick={() => (page = "home")}>
           <ArrowLeft />
         </button>
-        <h2>{page === "roam" ? "Free roam" : "Scenarios"}</h2>
+        <h2>
+          {page === "roam"
+            ? "Free roam"
+            : page === "airshow"
+              ? "Airshow"
+              : "Scenarios"}
+        </h2>
       </header>
       {#if page === "roam"}
         <h3 id="enemies-label">Enemies</h3>
@@ -105,6 +118,8 @@
           {/each}
         </div>
         <button class="primary launch" onclick={onroam}><Plane />Start</button>
+      {:else if page === "airshow"}
+        <Airshow onstart={onairshow} />
       {:else}
         <Scenarios {onstart} />
       {/if}
@@ -131,6 +146,9 @@
   }
   .scenarios .panel {
     width: min(720px, 100%);
+  }
+  .airshow .panel {
+    width: min(420px, 100%);
   }
   .scenarios {
     background: #060d13b3;

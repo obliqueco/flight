@@ -79,7 +79,7 @@
     y: ballRadius * Math.sin((hud.alpha * Math.PI) / 180),
   });
   const trendEnd = $derived(
-    Math.max(20, Math.min(170, middle - hud.trend * 5 * knotPixels)),
+    Math.max(20, Math.min(152, middle - hud.trend * 5 * knotPixels)),
   );
   const climbY = $derived(
     middle -
@@ -214,11 +214,11 @@
     class="tape"
     viewBox="0 0 92 190"
     role="img"
-    aria-label="{hud.onGround ? 'Ground speed' : 'Airspeed'} {speed} knots"
+    aria-label="True airspeed {Math.round(hud.airspeed)} knots, ground speed {Math.round(hud.groundSpeed)} knots"
   >
     <defs>
       <clipPath id="speed-clip">
-        <rect y="18" width="92" height="154" />
+        <rect y="18" width="92" height="136" />
       </clipPath>
     </defs>
     <rect class="panel" width="92" height="190" rx="3" />
@@ -247,7 +247,11 @@
     </g>
     <path class="readout" d="M4 81h70v8l8 6l-8 6v8H4z" />
     <text class="value" x="69" y="102.5" text-anchor="end">{speed}</text>
-    <path class="rule" d="M0 18H92M0 172H92" />
+    <path class="rule" d="M0 18H92M0 154H92M0 172H92" />
+    <text class="caption" x="10" y="167">{hud.onGround ? "TAS" : "GS"}</text>
+    <text class="foot" x="82" y="167" text-anchor="end">
+      {Math.round(hud.onGround ? hud.airspeed : hud.groundSpeed)}
+    </text>
     <text class="caption" x="10" y="185">Δ KT/S</text>
     <text class="foot" x="82" y="185" text-anchor="end">
       {hud.trend.toFixed(1).replace("-0.0", "0.0")}

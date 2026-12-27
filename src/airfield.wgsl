@@ -19,6 +19,20 @@ fn runway_lamp(d:f32,size:f32,aa:f32)->f32{
     return stripe(d,size,aa)*(1.+3.*f.light.w)+f.light.w*glow;
 }
 
+fn on_apron(p:vec2f)->bool{
+    return p.x>110. && p.x<202. && abs(p.y-1790.)<250.;
+}
+
+fn taxi_pavement(p:vec2f,exit:f32)->bool{
+    let connector=p.x>28. && p.x<122. && exit<14.;
+    return (abs(p.x-122.)<14. && abs(p.y)<2054.) || on_apron(p) || connector;
+}
+
+fn paved_ground(p:vec2f)->bool{
+    let exit=abs(fract((p.y+340.)/680.)-.5)*680.;
+    return (abs(p.x)<43. && abs(p.y)<f.field.y+76.) || taxi_pavement(p,exit);
+}
+
 fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
     let footprint=max(length(px),length(py));
     let x=abs(p.x);
@@ -31,12 +45,10 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
     var rough=.95;
     let taxi=abs(p.x-122.);
     let exit=abs(fract((p.y+340.)/680.)-.5)*680.;
-    let connector=p.x>28. && p.x<122. && exit<14.;
-    let apron=p.x>110. && p.x<202. && abs(p.y-1790.)<250.;
-    let taxiway=(taxi<14. && abs(p.y)<2054.) || apron || connector;
+    let taxiway=taxi_pavement(p,exit);
     let runway=x<36. && end>=0.;
     var lights=vec3f(0);
-    let paved=runway || taxiway || (x<43. && end> -76.);
+    let paved=paved_ground(p);
     if(f.eye.y<0.){
         return vec4f(land_light(select(vec3f(.11,.12,.02),vec3f(.1),paved),vec3f(0,1,0),beam,10.),0.);
     }
@@ -77,7 +89,7 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
             if(abs(p.y)<2040.){gold=stripe(taxi,.2,wide.x);}
             if(p.x<122.){gold=max(gold,stripe(exit,.2,aa));}
             if(exit<12.){gold=max(gold,stripe(abs(p.x-79.)-1.,.23,aa));}
-            if(apron && p.x>121. && p.x<187.){
+            if(on_apron(p) && p.x>121. && p.x<187.){
                 gold=max(gold,stripe((fract(p.y/60.)-.5)*60.,.16,aa));
             }
         }else{
@@ -101,6 +113,12 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
             let fine=ground(p/7.3,3,px.xz/7.3,py.xz/7.3);
             base=mix(base,fine.base,.45*detail);
             tilt+=.45*fine.normal.xy*detail;
+        }
+        if(f.epic>0.){
+            let growth=detail_scan(p,18,px.xz,py.xz,3.8);
+            let mottling=detail_scan(p,17,px.xz,py.xz,173.);
+            base*=1.+.51*growth.z+.34*mottling.z;
+            tilt+=.55*growth.xy;
         }
         let cut=fract((p.x+.15*p.y)/17.);
         base*=mix(vec3f(.50,.86,.40),vec3f(.78,1.,.52),patches)*(.92+.12*step(.5,cut));

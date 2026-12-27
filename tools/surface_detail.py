@@ -40,3 +40,14 @@ flakes = np.tanh(noise(1.65) * 2)
 tracks = noise((24, 1.25))
 bake("nonskid", .22 * grit + .24 * flakes + .065 * tracks,
      .14 * grit + .19 * flakes + .115 * tracks + .13 * noise(9))
+
+roll = np.arange(size)[None, :] + 2.2 * noise((48, 15)) + .45 * noise(3)
+ridge = np.maximum(0, np.cos(2 * np.pi * roll / 32)) ** 3
+aggregate = np.tanh(noise(2.4) * 1.5)
+height = .72 * ridge + .26 * aggregate + .13 * noise(1.15)
+sx, sy = [(np.roll(height, 1, axis) - np.roll(height, -1, axis)) * .5
+          for axis in (1, 0)]
+normal = np.stack([sx, sy, np.ones_like(sx)], axis=-1)
+normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+pixels = np.rint(127.5 + 127.5 * normal).astype("uint8")
+Image.fromarray(pixels).save(out / "roller-normal.webp", lossless=True)

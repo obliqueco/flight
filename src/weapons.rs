@@ -7,6 +7,7 @@ use crate::{
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use std::collections::VecDeque;
 
+mod airshow;
 mod combat;
 mod damage;
 mod decoy;
@@ -24,6 +25,8 @@ mod gun;
 mod photo_tests;
 mod service;
 mod threat;
+#[cfg(target_arch = "wasm32")]
+pub use airshow::Airshow;
 use combat::Combat;
 pub use decoy::Kind;
 pub use effects::{MAX_EFFECTS, STAGED, STAGED_EFFECTS, UNIFORMS, stage};

@@ -194,7 +194,10 @@ impl Storm {
     }
 
     pub fn set(&mut self, cover: f32, rain: f32, wet: f32, cut: bool) {
-        self.fresh |= cut;
+        self.fresh |= cut
+            && self.lighting.is_none_or(|(_, old, convection, peak)| {
+                (old, convection, peak) != (cover, self.convection, self.peak_rain)
+            });
         (self.cover, self.rain, self.wet) = (cover, rain, wet);
         self.lens_rain = rain;
         if cut {

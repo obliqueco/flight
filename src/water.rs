@@ -11,6 +11,17 @@ fn relative(delta: Vec2) -> Vec2 {
     Vec2::new(wrap(delta.x), wrap(delta.y))
 }
 
+pub fn pressure(pos: Vec3, velocity: Vec3, thrust: f32, terrain: &Terrain) -> f32 {
+    let speed = velocity.xz().length();
+    let low = (1. - pos.y / 32.).clamp(0., 1.);
+    if low > 0. && speed > 20. && terrain.surface(pos.xz()) == 0. {
+        let power = (thrust / 130000.).clamp(0., 1.);
+        low.powi(3) * ((speed - 20.) / 190.).min(1.6) * (4.3 + 1.6 * power)
+    } else {
+        0.
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
@@ -104,14 +115,7 @@ impl Field {
             return 0.;
         }
         self.elapsed -= DT;
-        let speed = velocity.xz().length();
-        let low = (1. - pos.y / 32.).clamp(0., 1.);
-        let pressure = if low > 0. && speed > 20. && terrain.surface(pos.xz()) == 0. {
-            let power = (thrust / 130000.).clamp(0., 1.);
-            low.powi(3) * ((speed - 20.) / 190.).min(1.6) * (4.3 + 1.6 * power)
-        } else {
-            0.
-        };
+        let pressure = pressure(pos, velocity, thrust, terrain);
         if pressure == 0. && self.remaining == 0 {
             return 0.;
         }

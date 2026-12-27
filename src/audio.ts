@@ -928,6 +928,9 @@ export class EngineAudio {
   };
   private impactSound?: AudioBufferSourceNode;
   private weatherMix?: Awaited<ReturnType<typeof weatherSounds>>;
+  private flybySound?: AudioBuffer;
+  private flybySource?: AudioBufferSourceNode;
+  private heardPass = -1;
   private weaponsMix?: Awaited<ReturnType<typeof weaponSounds>>;
   private suspendTimer?: number;
   private enabled = false;
@@ -955,6 +958,7 @@ export class EngineAudio {
       this.output.gain.setTargetAtTime(master, ctx.currentTime, 0.01);
       if (volume) return this.resume();
       this.applyMix?.();
+      this.stopFlyby();
       this.proximity?.reset();
       this.weaponsMix?.reset();
       this.weatherMix?.silence();
@@ -975,17 +979,19 @@ export class EngineAudio {
         water: loadClip(ctx, "water-impact"),
         terrain: loadClip(ctx, "terrain-impact"),
       };
-      const [apply, weapons, weather, terrain, pullUp] = await Promise.all([
+      const [apply, weapons, weather, terrain, pullUp, flyby] = await Promise.all([
         loadMixer(ctx, this.scene),
         weaponSounds(ctx, this.output),
         weatherSounds(ctx, this.output),
         loadClip(ctx, "terrain-warning"),
         loadClip(ctx, "pull-up"),
+        loadClip(ctx, "fighter-flyby"),
         this.impacts.water,
         this.impacts.terrain,
         this.resume(),
       ]);
       if (this.context === ctx) {
+        this.flybySound = flyby;
         this.applyMix = apply;
         this.weaponsMix = weapons;
         this.weatherMix = weather;
@@ -1002,6 +1008,34 @@ export class EngineAudio {
     if (!this.active) return;
     this.applyMix?.(flightMix(flight, camera, this.onDeck));
     this.proximity?.update(alert, trafficPan);
+  }
+
+  flyby(pass: number, until: number, distance: number, speed: number) {
+    const ctx = this.context;
+    const buffer = this.flybySound;
+    if (!this.active || !ctx || !buffer || !this.output || pass === this.heardPass)
+      return;
+    if (until > 2 || until < -0.5 || distance > 360) return;
+    this.stopFlyby();
+    this.heardPass = pass;
+    const now = ctx.currentTime;
+    const rate = 0.88 + unit(speed / 260) * 0.3;
+    const peak = now + Math.max(0, until + distance / speedOfSound);
+    const start = peak - 2.25 / rate;
+    const source = new AudioBufferSourceNode(ctx, { buffer, playbackRate: rate });
+    const level = new GainNode(ctx, { gain: 0 });
+    level.gain.linearRampToValueAtTime(1.1 / (1 + distance / 240), peak + 0.04);
+    level.gain.setTargetAtTime(0, peak + 0.4, 0.68);
+    source.connect(level).connect(this.output);
+    source.start(Math.max(now, start), Math.max(0, now - start) * rate);
+    source.stop(peak + 3.4);
+    this.flybySource = source;
+  }
+
+  private stopFlyby() {
+    this.flybySource?.stop();
+    this.flybySource = undefined;
+    this.heardPass = -1;
   }
 
   weather(sky: Sky, flight: Flight, camera: number) {
@@ -1032,6 +1066,7 @@ export class EngineAudio {
   }
 
   reset() {
+    this.stopFlyby();
     this.proximity?.reset();
     this.scene?.reset();
     this.weaponsMix?.reset();
@@ -1069,6 +1104,7 @@ export class EngineAudio {
     this.proximity = undefined;
     this.weaponsMix = undefined;
     this.weatherMix = undefined;
+    this.flybySound = undefined;
     this.impacts = undefined;
     this.applyMix = undefined;
   }

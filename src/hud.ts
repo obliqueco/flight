@@ -39,7 +39,8 @@ export function readHud(
   groundMetres: number,
   fix?: Float32Array,
 ) {
-  const moving = flight.groundSpeed > 5;
+  const groundSpeed = flight.groundSpeed;
+  const moving = groundSpeed > 5;
   const heading = wrap(flight.heading * degrees);
   return {
     onGround: flight.onGround,
@@ -51,7 +52,9 @@ export function readHud(
     coreRpm: flight.coreRpm,
     wire: flight.wire,
     carrier: carrierGuide(flight, fix),
-    speed: flight.onGround ? flight.groundSpeed : flight.knots,
+    speed: flight.onGround ? groundSpeed : flight.knots,
+    groundSpeed,
+    airspeed: flight.knots,
     trend: flight.speedTrend,
     altitude: flight.altitude * feetPerMetre,
     clearance: Math.max(0, flight.altitude - groundMetres) * feetPerMetre,

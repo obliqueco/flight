@@ -58,6 +58,7 @@ pub(super) struct Fighter {
     cooldown: f32,
     side: f32,
     id: usize,
+    low_pass: bool,
 }
 
 pub(super) struct Engagement<'a> {
@@ -89,6 +90,10 @@ impl Fighter {
         let heading = course + turn;
         let mut position = player.position + orientation(course, 0., 0.) * offset;
         position.y = position.y.max(surface(position, terrain) + 360.);
+        Self::airborne(id, position, heading, speed, false)
+    }
+
+    pub fn airborne(id: usize, position: Vec3, heading: f32, speed: f32, low_pass: bool) -> Self {
         let body = orientation(heading, 0., 0.);
         let jet = Aircraft {
             position,
@@ -118,7 +123,12 @@ impl Fighter {
             cooldown: 0.,
             side: if id == 1 { -1. } else { 1. },
             id,
+            low_pass,
         }
+    }
+
+    pub fn position(&self, fraction: f32) -> Vec3 {
+        self.previous.position.lerp(self.jet.position, fraction)
     }
 
     pub fn on_catapult(id: usize, home: usize, ship: &Ship) -> Self {
@@ -151,6 +161,7 @@ impl Fighter {
             cooldown: 0.,
             side: if id == 1 { -1. } else { 1. },
             id,
+            low_pass: false,
         }
     }
 
@@ -195,12 +206,17 @@ impl Fighter {
     fn clearance(&self, turn: f32, terrain: &Terrain) -> f32 {
         let mut pitch: f32 = -0.68;
         let speed = self.jet.pose.airspeed;
-        for i in 1..=16 {
+        let samples = if self.low_pass { 4 } else { 16 };
+        for i in 1..=samples {
             let t = i as f32 * 0.42;
             let range = speed * t;
             let direction = orientation(self.heading + 0.5 * turn * t, 0., 0.);
             let p = self.jet.position + direction * Vec3::NEG_Z * range;
-            let margin = 135. + 13. * t + speed * (-self.pitch).max(0.) * 1.25;
+            let margin = if self.low_pass {
+                4. + 1.5 * t
+            } else {
+                135. + 13. * t + speed * (-self.pitch).max(0.) * 1.25
+            };
             let rise = surface(p, terrain) + margin - self.jet.position.y;
             pitch = pitch.max(rise.atan2(range));
         }
@@ -224,7 +240,7 @@ impl Fighter {
             (delta + target.pose.velocity * (range / 490.).min(4.5)).normalize_or_zero()
         };
         let on_tail = target.nose().dot(-direction) > 0.96 && chasing < -0.42;
-        let opening = fight.time < self.break_time;
+        let opening = self.low_pass || fight.time < self.break_time;
         if opening {
             desired = nose;
         }
@@ -285,7 +301,8 @@ impl Fighter {
             airspeed: speed,
         };
         self.jet.position += self.jet.pose.velocity * dt;
-        let minimum = surface(self.jet.position, fight.terrain) + 65.;
+        let minimum =
+            surface(self.jet.position, fight.terrain) + if self.low_pass { 5. } else { 65. };
         if self.jet.position.y < minimum {
             self.jet.position.y = minimum;
             self.pitch = self.pitch.max(0.35);

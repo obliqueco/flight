@@ -35,7 +35,8 @@
     Low: "Lower cloud detail and simpler reflections.",
     Medium: "Balances cloud detail and reflections with frame rate.",
     High: "Detailed clouds and smooth water reflections.",
-    Ultra: "Highest resolution, cloud detail and reflection quality.",
+    Ultra: "Supersampling, finer clouds and sharper reflections.",
+    Epic: "Maximum terrain, foliage, grass and water detail. High GPU load.",
   };
   let dialog: HTMLDialogElement;
   let volume = $derived(settings.sound ? settings.volume : 0);
@@ -163,7 +164,7 @@
 <style>
   dialog.glass {
     box-sizing: border-box;
-    width: 416px;
+    width: 454px;
     max-width: calc(100vw - 24px);
     max-height: calc(100dvh - 24px);
     margin-right: clamp(18px, 1.6vw, 32px);
@@ -215,7 +216,7 @@
   }
   .presets {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: 1.18fr repeat(5, 1fr);
     gap: 6px;
     margin: 12px 0;
   }
@@ -228,6 +229,7 @@
     display: grid;
     justify-items: center;
     align-content: center;
+    text-align: center;
     gap: 9px;
     height: 65px;
     border: var(--border);
@@ -400,9 +402,12 @@
       padding-inline: 16px;
     }
     .presets {
+      grid-template-columns: repeat(3, 1fr);
       gap: 4px;
     }
     .presets label {
+      height: 50px;
+      gap: 4px;
       font-size: clamp(10px, 2.8vw, 12px);
     }
     p {
