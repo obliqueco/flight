@@ -759,7 +759,7 @@
   aria-label="Coastal jet flight simulator"
 ></canvas>
 {#if camera === 1 && !following && !menu && !crashed}
-  <div class="cabin" class:dark></div>
+  <div class={["cabin", { dark }]}></div>
 {/if}
 {#if !ready}
   <Loading steps={loading} {error} />

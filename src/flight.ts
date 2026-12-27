@@ -30,6 +30,12 @@ export const flightConfig = {
   // Large pitch errors ask for a pull of base + slope * error, in stick units.
   // Asking for more overruns the tail actuator, and the nose then swings.
   pitchDemand: { gain: 8, base: 0.4, slope: 1.5 },
+  // Air pressure in Pa above which steering eases off. The faster the air, the
+  // harder the surfaces bite, and full demands would tumble the jet.
+  firmAir: { roll: 40000, yaw: 100000 },
+  // Thrust eases toward this lever setting over this range of air pressure. It
+  // holds the jet below about 800 kt near sea level, where control runs out.
+  overspeed: { from: 80000, to: 90000, throttle: 0.4 },
   precisionScale: 0.32,
   pitch: 1,
   roll: 0.65,
@@ -477,7 +483,10 @@ export class Flight {
     const yawRate = this.headingRate * up - this.pitchRate * right;
     const rudder = clamp(slip * 8 - yawRate * 0.65, -0.35, 0.35);
     const fast = clamp((this.pressure - 50000) / 20000, 0, 1);
-    const damper = 4.5 * yawRate - 18 * this.beta;
+    const { firmAir } = flightConfig;
+    const rollEase = Math.min(1, firmAir.roll / this.pressure);
+    const yawEase = Math.min(1, firmAir.yaw / this.pressure);
+    const damper = yawEase * (4.5 * yawRate - 18 * this.beta);
     target.yawTrim += (damper - target.yawTrim) * (dt / 0.4);
     const fastRudder = clamp(slip * 8, -0.09, 0.09) + damper - target.yawTrim;
     const hardTurn = clamp((Math.abs(turn) - 0.025) / 0.15, 0, 1);
@@ -504,10 +513,11 @@ export class Flight {
       clamp(effort - pitchRate * 0.35 + (1 - up) * 0.19, -0.93, 1),
       axes[1] ||
         clamp(
-          wrap(desiredBank - this.bank) * (1.9 + hardTurn * 0.6) -
-            this.rollRate * (0.23 + hardTurn * 0.1),
-          -1,
-          1,
+          rollEase *
+            (wrap(desiredBank - this.bank) * (1.9 + hardTurn * 0.6) -
+              this.rollRate * (0.23 + hardTurn * 0.1)),
+          -rollEase,
+          rollEase,
         ),
       clamp(rudder + (fastRudder - rudder) * fast, -0.35, 0.35),
     ];
@@ -541,6 +551,8 @@ export class Flight {
       );
       let pitch = response(p) * c.pitch;
       let deckG = 0;
+      const { from, to } = c.overspeed;
+      const overspeed = clamp((this.pressure - from) / (to - from), 0, 1);
       if (this.deck && !ground && this.deck !== "launch") this.deck = undefined;
       if (this.deck === "ready" && throttle >= 0.95 && !axes[4])
         this.deck = "launch";
@@ -586,7 +598,11 @@ export class Flight {
           this.deck === "ready" || this.deck === "launch"
             ? 0
             : response(y) * c.rudder,
-          Math.min(throttle, c.enginePower[this.engineDamage]),
+          Math.min(
+            throttle,
+            c.enginePower[this.engineDamage],
+            1 - (1 - c.overspeed.throttle) * overspeed,
+          ),
           this.flapCommand,
           Number(this.brake),
           Number(this.gearDown),

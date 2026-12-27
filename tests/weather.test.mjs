@@ -171,3 +171,50 @@ test("held climbs settle at every height instead of swinging the nose", async ()
       assert.ok(swing < 0.05, `${feet} ft, ${climb} rad: ${swing} rad/s`);
     }
 });
+
+test("supersonic turns settle instead of tumbling, even in a storm", async () => {
+  const module = await create();
+  const axes = Float32Array.of(0, 0, 0, 1, 0);
+  const world = { track: () => false };
+  for (const [feet, knots, turn, climb, mode] of [
+    [17600, 820, -0.26, 0.12, "Clear"],
+    [17600, 920, -0.26, 0.12, "Clear"],
+    [17600, 920, 0.5, -0.3, "Clear"],
+    [25000, 960, -0.26, 0.12, "Clear"],
+    [10000, 820, -0.26, 0, "Clear"],
+    [10000, 820, 0.7, 0.15, "Clear"],
+    [5000, 750, -0.26, 0.12, "Storm"],
+  ]) {
+    const flight = new Flight(module);
+    flight.sky = new Sky(dice());
+    flight.sky.choose(mode);
+    flight.gusts = new Gusts(dice());
+    flight.startAt(feet, 520);
+    flight.aim = Float32Array.of(flight.heading, 0);
+    for (let i = 0; i < 120 * 120 && flight.knots < knots; i++) {
+      const low = (feet * 0.3048 - flight.altitude) / 1500;
+      flight.aim[1] = Math.max(-0.2, Math.min(0.2, low));
+      flight.advance(1 / 120, axes, world);
+    }
+    assert.ok(flight.knots >= knots);
+    flight.aim[0] = flight.heading + turn;
+    flight.aim[1] = flight.pitch + climb;
+    let reversals = 0;
+    let side = 0;
+    for (let i = 0; i < 9 * 120; i++) {
+      flight.advance(1 / 120, axes, world);
+      assert.ok(Math.abs(flight.beta) < 0.05, `${feet} ft ${knots} kt slip`);
+      assert.ok(flight.load > -3 && flight.load < 10.5, `${flight.load} g`);
+      if (Math.abs(flight.rollRate) > 0.2) {
+        if (flight.rollRate * side < 0) reversals++;
+        side = flight.rollRate;
+      }
+    }
+    assert.ok(reversals < 6, `${feet} ft ${knots} kt: ${reversals} reversals`);
+    const left = Math.sin(flight.aim[0] - flight.heading);
+    assert.ok(
+      Math.abs(left) < 0.12,
+      `${feet} ft ${knots} kt: ${left} rad left`,
+    );
+  }
+});

@@ -171,6 +171,8 @@ The speed tape and telemetry show acceleration in knots per second. The calculat
 
 From coastal flight (**O**), try a half-second pull with **S** while holding **Ctrl** to idle, then release both. Watch the acceleration turn negative while the climb rate is still positive: the jet is trading speed for height. It will crest and descend without further input.
 
+Near sea level the throttle eases off by itself at about 750 kt, even in full afterburner. Any faster, the controls bite too hard to stay steady. Higher up the air is thinner and the jet can go much faster. `overspeed` and `firmAir` in `src/flight.ts` set the limits.
+
 ### Reading the physics overlay
 
 Press **V** to sample JSBSim at the HUD refresh rate (about 30 Hz). Press **Space** to freeze a manoeuvre. On narrow screens, scroll sideways between the panels.
