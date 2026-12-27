@@ -236,6 +236,7 @@ pub async fn start(
     canvas: web_sys::HtmlCanvasElement,
     materials: &[u8],
     jet_materials: &[u8],
+    deck_paint: &[u8],
     deck_materials: &[u8],
     hull_materials: &[u8],
     fittings: &[u8],
@@ -306,7 +307,7 @@ pub async fn start(
         &queue,
         materials,
         (1024, 1024),
-        12,
+        15,
         11,
         TextureFormat::Rgba8Unorm,
     );
@@ -322,7 +323,24 @@ pub async fn start(
         )
     };
     let skin = pbr(jet_materials, 2048, 2048);
-    let deck = pbr(deck_materials, 4096, 1024);
+    let markings = map_texture(
+        &device,
+        &queue,
+        deck_paint,
+        (4096, 1024),
+        1,
+        11,
+        TextureFormat::Rgba8UnormSrgb,
+    );
+    let deck = map_texture(
+        &device,
+        &queue,
+        deck_materials,
+        (4096, 1024),
+        2,
+        11,
+        TextureFormat::Rgba8Unorm,
+    );
     let hull = pbr(hull_materials, 2048, 512);
     let equipment = pbr(fittings, 1024, 1024);
     let mut offscreen = config.clone();
@@ -632,6 +650,7 @@ pub async fn start(
         (&deck, 34),
         (&hull, 35),
         (&equipment, 36),
+        (&markings, 42),
     ]
     .map(|(view, binding)| BindGroupEntry {
         binding,
@@ -841,6 +860,7 @@ pub async fn start(
                     ship_textures[1].clone(),
                     ship_textures[2].clone(),
                     ship_textures[3].clone(),
+                    ship_textures[4].clone(),
                     habitat.clone(),
                     precipitation.clone(),
                     tracks.clone(),
@@ -863,6 +883,7 @@ pub async fn start(
                     ship_textures[1].clone(),
                     ship_textures[2].clone(),
                     ship_textures[3].clone(),
+                    ship_textures[4].clone(),
                     clouds.clone(),
                     habitat.clone(),
                     precipitation.clone(),

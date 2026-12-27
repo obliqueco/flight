@@ -727,6 +727,13 @@ fn component(id:u32)->mat4x4f {
     let point=local+vec3f(offset.x,0.,offset.y);
     return Varyings(f.vp*vec4f(point,1),point,normal,c,local,uv,t,vec3f(0));
 }
+fn micro_surface(layer:i32,uv:vec2f,dx:vec2f,dy:vec2f)->vec3f{
+    let span=max(dot(dx,dx),dot(dy,dy));
+    if(span>=.0025){return vec3f(0.);}
+    let packed=textureSampleGrad(maps,linear_repeat,uv,layer,dx,dy).rgb;
+    return (packed*2.-1.)*(1.-smoothstep(.0001,.0025,span));
+}
+
 fn shade(v:Varyings,dist:f32)->vec3f{
     let view=normalize(f.eye.xyz-v.world);
     var n=normalize(v.normal);
@@ -778,7 +785,7 @@ fn shade(v:Varyings,dist:f32)->vec3f{
         }else if(finish==2. || is_ship){
             var surface_maps:Material;
             switch i32(finish){
-                case 10: {surface_maps=paint_maps(deck_maps,v.uv,dx,dy);}
+                case 10: {surface_maps=deck_surface(v.uv,dx,dy);}
                 case 11: {surface_maps=paint_maps(hull_maps,v.uv,dx,dy);}
                 case 12: {surface_maps=paint_maps(fitting_maps,v.uv,dx,dy);}
                 default: {surface_maps=paint_maps(airframe_maps,v.uv,dx,dy);}
@@ -788,6 +795,18 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             let t=normalize(v.tangent.xyz-n*dot(v.tangent.xyz,n));
             n=normalize(mat3x3f(t,cross(n,t)*v.tangent.w,n)*surface_maps.normal);
             arm*=surface_maps.arm;
+            if(finish==10. && n.y>.65){
+                let coat=micro_surface(14,p.xz*.5,px.xz*.5,py.xz*.5);
+                n=normalize(n+vec3f(coat.x,0.,coat.y)*.75);
+                paint*=1.+.32*coat.z;
+                arm.g=clamp(arm.g+.15*coat.z,.18,1.);
+            }else{
+                let repeats=select(8.,32.,finish==11.);
+                let coat=micro_surface(13,v.uv*repeats,dx*repeats,dy*repeats);
+                n=normalize(n+t*coat.x+cross(n,t)*v.tangent.w*coat.y);
+                paint*=1.-.095*coat.z;
+                arm.g=clamp(arm.g+.21*coat.z,.12,1.);
+            }
         }
         let water=select(f.rainfall.w,wetness(v.world.xz),is_ship || bandit);
         let player_skin=!is_ship && !bandit && (finish==1. || finish==2.) && f.impact.y==0.;

@@ -105,10 +105,15 @@ export function renderSize(
   quality: Quality,
 ) {
   const native = Math.min(pixelRatio, Math.sqrt(2_100_000 / (width * height)));
-  const scale = Math.min(
-    native * presets[quality].scale,
-    8192 / Math.max(width, height),
-  );
+  const presetScale = native * presets[quality].scale;
+  const target =
+    quality === "Ultra"
+      ? Math.max(
+          presetScale,
+          Math.min(pixelRatio, Math.sqrt(8_294_400 / (width * height))),
+        )
+      : presetScale;
+  const scale = Math.min(target, 8192 / Math.max(width, height));
   return {
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale)),

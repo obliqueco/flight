@@ -41,20 +41,22 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
         return vec4f(land_light(select(vec3f(.11,.12,.02),vec3f(.1),paved),vec3f(0,1,0),beam,10.),0.);
     }
     if(paved){
-        let grit=ground(p/2.7,6,px.xz/2.7,py.xz/2.7);
-        let grain=clamp(3.4*dot(grit.base,vec3f(.33)),0.,1.);
+        let grit=micro_surface(12,p*.5,px.xz*.5,py.xz*.5);
+        let grain=saturate(.56+.58*grit.z);
         let seam=abs(fract(p/6.+.5)-.5)*6.;
         let joints=stripe(min(seam.x,seam.y),.022,aa);
         let tile=hash(floor(p/6.));
         base=vec3f(.118,.117,.113)*(.55+.6*grain+.24*patches+.12*tile-.3*joints);
-        tilt=.22*grit.normal.xy;
-        rough=.74;
+        tilt=.74*grit.xy;
+        rough=.79+.16*grit.z+.08*joints;
         var white=0.;
         var gold=0.;
         if(runway){
             let rubber=exp(-.21*pow(abs(x-1.65),2.))+.37*exp(-.55*abs(x-5.));
             let scuffs=noise(p*vec2f(3.,.043));
-            base*=1.-.62*rubber*scuffs*smoothstep(55.,360.,end)*(1.-smoothstep(410.,1340.,end));
+            let deposit=rubber*scuffs*smoothstep(55.,360.,end)*(1.-smoothstep(410.,1340.,end));
+            base*=1.-.62*deposit;
+            rough-=.19*deposit;
             white=stripe(x-32.,.36,wide.x);
             if(end>119.){
                 let dash=abs(fract((p.y+15.)/60.)-.5)*60.;
@@ -85,6 +87,11 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
         let wear=.72+.28*grain;
         base=mix(base,vec3f(.76,.77,.70)*wear,white);
         base=mix(base,vec3f(.93,.53,.046)*wear,gold);
+        let marking=max(white,gold);
+        let wet=wetness(p+vec2f(f.field.x,0.)-f.region);
+        tilt*=1.-.32*marking-.31*wet;
+        base*=1.-.24*wet;
+        rough=clamp((rough-.12*marking)*(1.-.61*wet),.18,1.);
     }else{
         let coarse=ground(p/41.,3,px.xz/41.,py.xz/41.);
         base=coarse.base;

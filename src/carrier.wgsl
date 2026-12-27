@@ -7,6 +7,48 @@ struct Carrier {
 @group(0) @binding(34) var deck_maps:texture_2d_array<f32>;
 @group(0) @binding(35) var hull_maps:texture_2d_array<f32>;
 @group(0) @binding(36) var fitting_maps:texture_2d_array<f32>;
+@group(0) @binding(42) var deck_paint:texture_2d<f32>;
+
+fn landing_stripes(base:vec3f,uv:vec2f,dx:vec2f,dy:vec2f)->vec3f{
+    let size=vec2f(8192.,2048.);
+    let p=uv*size;
+    let slope=.15104;
+    let cross_deck=p.y+slope*p.x;
+    let port=cross_deck<1247.;
+    let side=select(-1.,1.,port);
+    let y=(cross_deck-select(1524.75,969.75,port))*side;
+    let x=p.x-side*y*slope/(1.+slope*slope);
+    let span=max(length(dx*size),length(dy*size));
+    if(span>2. || y< -15. || y>120. || x<120. || x>5643.){return base;}
+    let gap=select(min(abs(x-2490.),abs(x-4963.)),abs(x-2191.),port);
+    let fade=smoothstep(61.,66.,gap)*(1.-smoothstep(.45,2.,span));
+    if(fade<=0.){return base;}
+    let along=x-select(82.,0.,port);
+    let short_ticks=abs(along-clamp(round((along-340.)/119.),0.,2.)*119.-340.);
+    let aft_ticks=min(abs(along-1078.),abs(along-1697.));
+    let forward_ticks=abs(along-clamp(round((along-3174.)/928.7),0.,2.)*928.7-3174.);
+    let ticks=min(short_ticks,min(aft_ticks,forward_ticks));
+    let tick=min(ticks,select(abs(x-2328.),1000.,port));
+    let station=clamp(round((along-816.)/166.75),0.,7.);
+    let narrow=abs(along-816.-station*166.75);
+    let bars=min(max(tick-9.1,abs(y-54.)-54.),max(narrow-4.,abs(y-28.)-28.));
+    let edge=min(abs(y)-6.1,bars);
+    if(edge>8.){return base;}
+    let aa=max(.055,.55*span);
+    let coverage=1.-smoothstep(-aa,aa,edge);
+    let border=1.-smoothstep(4.-aa,4.+aa,edge);
+    let pigment=mix(vec3f(.62,.63,.56),base,smoothstep(1.,3.5,-edge));
+    let undercoat=mix(vec3f(.065,.077,.091),vec3f(.009,.012,.016),border);
+    return mix(base,mix(undercoat,pigment,coverage),fade*(1.-smoothstep(5.,8.,edge)));
+}
+
+fn deck_surface(uv:vec2f,dx:vec2f,dy:vec2f)->Material{
+    let color=textureSampleGrad(deck_paint,linear_repeat,uv,dx,dy).rgb;
+    let base=landing_stripes(color,uv,dx,dy);
+    let normal=textureSampleGrad(deck_maps,linear_repeat,uv,0,dx,dy).rgb*2.-1.;
+    let arm=textureSampleGrad(deck_maps,linear_repeat,uv,1,dx,dy).rgb;
+    return Material(base,normal,arm);
+}
 
 fn carrier_origin(index:u32)->vec3f{
     let p=ship.berths[index].xy-f.region;

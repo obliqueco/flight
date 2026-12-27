@@ -51,7 +51,7 @@ for row in range(length):
             heights.append(1 + round((hit.z - 20) * 4))
 
 for image in bpy.data.images:
-    if image.packed_file:
+    if image.packed_file and not image.name.startswith("01 Non-skid • Base Color"):
         image.scale(image.size[0] // 2, image.size[1] // 2)
 
 with TemporaryDirectory(dir=root / "src") as folder:

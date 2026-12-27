@@ -9,6 +9,9 @@ export function loadMaterials() {
     "./materials/fireball.webp",
     "./materials/eruption.webp",
     "./materials/burn.webp",
+    "./materials/pavement.webp",
+    "./materials/enamel.webp",
+    "./materials/nonskid.webp",
   );
   return mipChains(
     layers.map(async (path) => {
@@ -32,7 +35,8 @@ export function loadCarrierMaterials(maps: Uint8Array[]) {
     (data) => new Blob([data.slice()], { type: "image/jpeg" }),
   );
   return Promise.all([
-    mipChains(layers.slice(0, 3), 4096, 1024),
+    mipChains(layers.slice(0, 1), 4096, 1024),
+    mipChains(layers.slice(1, 3), 4096, 1024),
     mipChains(layers.slice(3, 6), 2048, 512),
     mipChains(layers.slice(6), 1024),
   ]);
