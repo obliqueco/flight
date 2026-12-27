@@ -12,7 +12,7 @@ fn gloom(y:f32)->f32{
 
 // Scales every ambient light. Overcast light is dimmer and less blue.
 fn skylight(y:f32)->vec3f{
-    return mix(vec3f(1.),vec3f(.43,.39,.35),gloom(y))
+    return f.ambient.rgb*mix(vec3f(1.),mix(vec3f(.36,.335,.31),vec3f(.8),f.light.w),gloom(y))
         +vec3f(1.5,1.75,2.2)*f.storm.x*(.2+.8*under_cloud(y));
 }
 
@@ -124,7 +124,7 @@ struct Drop{
     let edge=1.-smoothstep(.36*size,.5*size,distance_m);
     let alpha=edge*smoothstep(.6,2.5,distance_m)*clamp(width/half_px,.3,1.);
     // Drops focus the whole sky, so they look brighter than the cloud behind.
-    let light=sqrt(skylight(f.eye.y+p.y)*vec3f(1.2,1.3,1.4));
+    let light=sqrt(skylight(f.eye.y+p.y)*vec3f(1.2,1.3,1.4))+.5*headlight(f.eye.xyz+p,-normalize(p));
     out.color=vec4f(min(light,vec3f(1.)),.8*alpha*under_cloud(f.eye.y+p.y));
     return out;
 }

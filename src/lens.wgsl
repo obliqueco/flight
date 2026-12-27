@@ -38,7 +38,7 @@ fn solar_power(source:vec2f,sensor:vec2f,depth:f32)->f32 {
     @location(2) housing:vec4f,@location(3) stops:vec4f)->Glare {
     var out:Glare;
     out.pos=vec4f(-2.,-2.,0.,1.);
-    let clip=f.vp*vec4f(sun,0.);
+    let clip=f.vp*vec4f(f.solar.xyz,0.);
     if(clip.w<=0.){return out;}
     let sensor=2.*vec2f(length(f.right.xyz),length(f.up.xyz));
     let source=clip.xy/clip.w*vec2f(.5,-.5);
@@ -131,7 +131,7 @@ struct Deposit {
     }
     let p=corner(i)*1.65;
     let uv=center.xy+p*center.z*size.y/size;
-    let key=vec2f(dot(sun,normalize(f.right.xyz)),-dot(sun,normalize(f.up.xyz))-.56);
+    let key=vec2f(dot(f.key.xyz,normalize(f.right.xyz)),-dot(f.key.xyz,normalize(f.up.xyz))-.56);
     return Deposit(vec4f((uv-.5)*vec2f(2.,-2.),0.,1.),p,center.zw,flow,key/max(.001,length(key)));
 }
 

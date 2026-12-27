@@ -2,6 +2,7 @@ use crate::terrain::{SIZE, Terrain};
 use crate::{
     canopy, carrier,
     crash::{self, Crash},
+    daylight::{self, Daylight, Shades},
     ecology::{self, Grove},
     forest,
     heat::Heat,
@@ -38,7 +39,8 @@ const FIGHTERS: usize = FIRES + 8;
 const HOSTILE: usize = FIGHTERS + weapons::BANDITS * 16;
 const CATAPULT: usize = HOSTILE + weapons::BANDITS * 16;
 const WEATHER: usize = CATAPULT + 4;
-const UNIFORMS: usize = WEATHER + storm::UNIFORMS;
+const DAYLIGHT: usize = WEATHER + storm::UNIFORMS;
+const UNIFORMS: usize = DAYLIGHT + daylight::UNIFORMS;
 
 struct Scenery {
     pipeline: RenderPipeline,
@@ -171,6 +173,16 @@ pub struct Engine {
     spray: Spray,
     lens: Lens,
     storm: Storm,
+    daylight: Daylight,
+    shades: Shades,
+    relief: Texture,
+    ship_shadow: RenderPipeline,
+    ship_bindings: BindGroup,
+    ship_depth: TextureView,
+    /// Light direction in the current carrier shadow.
+    ship_light: Vec3,
+    /// Redo every shadow at once in the next frame.
+    relight: bool,
     view_mode: u32,
     particles: Vec<Billboard>,
     instances: Buffer,
@@ -248,24 +260,28 @@ pub async fn start(
     surface.configure(&device, &config);
     let seed = Vec2::new(js_sys::Math::random() as f32, js_sys::Math::random() as f32);
     let (terrain, coast) = Terrain::seeded(seed * crate::world::PERIOD);
-    let coastal_relief: Vec<_> = terrain
-        .relief()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(coast)
-        .map(|(&[depth, shadow], [distance, sand])| [depth, shadow, distance, sand])
-        .collect();
-    let relief = map_texture(
-        &device,
+    let daylight = Daylight::default();
+    let shades = Shades::new(&terrain, coast, daylight.key);
+    let relief_map = device.create_texture_with_data(
         &queue,
-        bytemuck::cast_slice(&coastal_relief),
-        (SIZE as u32, SIZE as u32),
-        1,
-        1,
-        TextureFormat::Rgba8Unorm,
+        &TextureDescriptor {
+            label: Some("Coast and hill shadows"),
+            size: Extent3d {
+                width: SIZE as u32,
+                height: SIZE as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(&shades.texels),
     );
-    drop(coastal_relief);
+    let relief = relief_map.create_view(&Default::default());
     let habitat = map_texture(
         &device,
         &queue,
@@ -367,6 +383,7 @@ pub async fn start(
                 include_str!("weather.wgsl"),
                 "\n",
                 include_str!("storm.wgsl"),
+                include_str!("lamps.wgsl"),
                 "\n",
                 include_str!("effects.wgsl"),
                 "\n",
@@ -899,25 +916,24 @@ pub async fn start(
     ];
     let outlines = Outlines::new(&device);
     let mesh = Mesh::create(&device, &terrain);
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                view: &ship_depth,
-                depth_ops: Some(Operations {
-                    load: LoadOp::Clear(1.),
-                    store: StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        pass.set_pipeline(&ship_shadow);
-        mesh.carrier_shadow(&mut pass);
-    }
-    queue.submit([encoder.finish()]);
+    let ship_bindings = device.create_bind_group(&BindGroupDescriptor {
+        label: Some("Carrier shadow"),
+        layout: &ship_shadow.get_bind_group_layout(0),
+        entries: &[BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
+        }],
+    });
     let rendered = (config.width, config.height);
     Ok(Engine {
+        daylight,
+        shades,
+        relief: relief_map,
+        ship_shadow,
+        ship_bindings,
+        ship_depth,
+        ship_light: Vec3::ZERO,
+        relight: false,
         timer: Timer::new(&device),
         scenery,
         outlines,
@@ -1070,6 +1086,20 @@ impl Engine {
     ) {
         self.storm.set(cover, rain, wet, cut);
         self.wind = Vec2::new(wind_east, -wind_north);
+        if cut {
+            self.history = History::default();
+            self.next_probe = 0.;
+        }
+    }
+
+    /// Set the time of day, from 0 at sunrise through 0.5 at sunset. A cut
+    /// redraws every shadow at once.
+    #[wasm_bindgen(js_name = setTime)]
+    pub fn set_time(&mut self, phase: f32, cut: bool) {
+        let before = self.daylight.key;
+        self.daylight = Daylight::at(phase);
+        // The moon replaces the sun while neither is bright enough to notice.
+        self.relight |= cut || before.dot(self.daylight.key) < 0.99;
         if cut {
             self.history = History::default();
             self.next_probe = 0.;
@@ -1559,6 +1589,32 @@ impl Engine {
         let hostile = self
             .weapons
             .hostile_models(&mut data[HOSTILE..CATAPULT], origin, fraction);
+        let relight = std::mem::take(&mut self.relight);
+        if relight {
+            self.storm.redraw();
+        }
+        self.daylight.uniforms(&mut data[DAYLIGHT..]);
+        let lines = self
+            .shades
+            .follow(&self.terrain, self.daylight.key, relight);
+        if !lines.is_empty() {
+            let mut target = self.relief.as_image_copy();
+            target.origin.y = lines.start as u32;
+            self.queue.write_texture(
+                target,
+                bytemuck::cast_slice(&self.shades.texels[lines.start * SIZE..lines.end * SIZE]),
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * SIZE as u32),
+                    rows_per_image: None,
+                },
+                Extent3d {
+                    width: SIZE as u32,
+                    height: lines.len() as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         let (row, rows) = self.storm.refresh();
         self.storm.uniforms(
             &mut data[WEATHER..],
@@ -1691,6 +1747,25 @@ impl Engine {
                 self.reflections.capture(&mut pass);
                 self.next_probe = self.time + self.probe_interval / scale;
             }
+        }
+        // The shadow map lines up with the light of this frame, so redraw it
+        // whenever the light moves.
+        if self.ship_light != self.daylight.key {
+            self.ship_light = self.daylight.key;
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.ship_depth,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.ship_shadow);
+            pass.set_bind_group(0, &self.ship_bindings, &[]);
+            self.mesh.carrier_shadow(&mut pass);
         }
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {

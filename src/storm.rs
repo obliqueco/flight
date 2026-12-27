@@ -1,6 +1,6 @@
 //! Live weather as the renderer sees it: cloud cover, rain, wet surfaces and
 //! lightning. `src/weather.ts` decides what the weather does.
-use crate::{lens::relative, terrain::Terrain, world::wrap};
+use crate::{terrain::Terrain, world::wrap};
 use glam::{Vec2, Vec3};
 
 pub const UNIFORMS: usize = 20;
@@ -11,11 +11,12 @@ const TOP: f32 = 2680.;
 /// boxes, so drops never jump at its seam.
 const BOX: f32 = 128.;
 const FALL: f32 = 9.;
-const FLASH: f32 = 0.55;
+const FLASH: f32 = 0.8;
 /// Rows of eight texels in the cached sunlight volume.
 pub const ROWS: u32 = 32;
 
 struct Bolt {
+    /// From the camera when it struck. Far strikes lie beyond the map tile.
     top: Vec3,
     ground: f32,
     seed: f32,
@@ -47,13 +48,18 @@ fn flash(age: f32) -> f32 {
             (-(age - start) * decay).exp()
         }
     };
-    (stroke(0., 14.) + 0.6 * stroke(0.16, 9.)) * (1. - age / FLASH).max(0.)
+    (stroke(0., 9.) + 0.7 * stroke(0.2, 6.)) * (1. - age / FLASH).max(0.)
 }
 
 impl Storm {
     pub fn set(&mut self, cover: f32, rain: f32, wet: f32, cut: bool) {
         self.fresh |= cut || self.raindrops == 0;
         (self.cover, self.rain, self.wet) = (cover, rain, wet);
+    }
+
+    /// Rebuild every row of the sunlight volume in the next frame.
+    pub fn redraw(&mut self) {
+        self.fresh = true;
     }
 
     /// Begin a new flight under the same sky.
@@ -63,12 +69,12 @@ impl Storm {
     }
 
     pub fn strike(&mut self, from: Vec3, offset: Vec2, terrain: &Terrain, sector: Vec2) {
-        let p = from + Vec3::new(offset.x, 0., offset.y);
-        let p = Vec3::new(wrap(p.x), BASE + 0.2 * (TOP - BASE), wrap(p.z));
+        let p = Vec2::new(wrap(from.x + offset.x), wrap(from.z + offset.y));
+        let height = BASE + 0.2 * (TOP - BASE);
         self.seed = (self.seed + 0.618_034).fract();
         self.bolt = Some(Bolt {
-            top: p,
-            ground: terrain.surface_in(Vec2::new(p.x, p.z), sector),
+            top: Vec3::new(offset.x, height - from.y, offset.y),
+            ground: terrain.surface_in(p, sector),
             seed: self.seed,
             age: 0.,
         });
@@ -136,8 +142,8 @@ impl Storm {
         data[..4].copy_from_slice(&[self.cover, self.rain, self.wet, row as f32]);
         data[5] = wind.length();
         if let Some(bolt) = &self.bolt {
-            let near = relative(bolt.top, eye);
-            data[4] = flash(bolt.age) / (1. + near.length_squared() / 3.6e7);
+            let near = bolt.top - velocity * bolt.age;
+            data[4] = flash(bolt.age) / (1. + near.length_squared() / 2.5e8);
             data[6] = bolt.seed;
             data[7] = bolt.ground;
             data[8..11].copy_from_slice(&(eye + near).to_array());
@@ -183,7 +189,7 @@ mod tests {
         storm.strike(Vec3::X * 8000., Vec2::X * 3000., &terrain, Vec2::ZERO);
         let mut data = [0.; UNIFORMS];
         let (mut peaks, mut last, mut rising) = (0, 0., false);
-        for _ in 0..90 {
+        for _ in 0..108 {
             data.fill(0.);
             storm.uniforms(
                 &mut data,
@@ -221,6 +227,8 @@ mod tests {
         storm.set(0.5, 0., 0., true);
         assert_eq!(storm.refresh(), (0, ROWS));
         let mut rows: Vec<_> = (0..ROWS).map(|_| storm.refresh()).collect();
+        storm.redraw();
+        assert_eq!(storm.refresh(), (0, ROWS));
         rows.sort_unstable();
         assert_eq!(rows, (0..ROWS).map(|i| (i, 1)).collect::<Vec<_>>());
     }

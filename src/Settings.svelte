@@ -8,10 +8,12 @@
     Monitor,
     Pause,
     RotateCcw,
+    SunMoon,
     Volume2,
     VolumeX,
     X,
   } from "lucide-svelte";
+  import { timeModes } from "./daytime";
   import { weatherModes } from "./weather";
   import { defaults, presets, type Quality } from "./settings";
 
@@ -129,6 +131,12 @@
       <CloudRain />Weather
       <select bind:value={settings.weather}>
         {#each weatherModes as mode (mode)}<option>{mode}</option>{/each}
+      </select>
+    </label>
+    <label class="option">
+      <SunMoon />Time of day
+      <select bind:value={settings.time}>
+        {#each timeModes as mode (mode)}<option>{mode}</option>{/each}
       </select>
     </label>
     <label class="option">

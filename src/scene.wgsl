@@ -16,14 +16,16 @@ struct Flight {
     catapult:vec4f,
     // Cover, rain, wetness, volume row. Flash, wind, bolt seed, bolt ground.
     // The w of bolt and fallen hold the region, to keep puddles in place.
-    sky:vec4f, storm:vec4f, bolt:vec4f, fallen:vec4f, rainfall:vec4f
+    sky:vec4f, storm:vec4f, bolt:vec4f, fallen:vec4f, rainfall:vec4f,
+    // The key light is the sun by day and the moon by night. Its color and the
+    // ambient color are relative to a low morning sun. `light.w` is night.
+    key:vec4f, light:vec4f, ambient:vec4f, solar:vec4f
 }
 @group(0) @binding(0) var<uniform> f: Flight;
 @group(0) @binding(1) var wave_out: texture_storage_2d<rgba8unorm,write>;
 @group(0) @binding(2) var ocean: texture_2d<f32>;
 @group(0) @binding(3) var linear_repeat: sampler;
 
-const sun = normalize(vec3f(.5,.32,-1.));
 const warm = vec3f(1.0,0.735,0.43);
 const mist = vec3f(0.62,0.76,0.9);
 fn tile_fade(p:vec2f)->f32 {
@@ -110,10 +112,10 @@ fn biomes(p:vec3f,n:vec3f)->Biomes{
 @group(0) @binding(24) var airframe_maps: texture_2d_array<f32>;
 
 fn light_space(p:vec3f)->vec3f {
-    let x=normalize(cross(sun,vec3f(0,1,0)));
-    let y=cross(x,sun);
+    let x=normalize(cross(f.key.xyz,vec3f(0,1,0)));
+    let y=cross(x,f.key.xyz);
     let q=(p-f.wreck.xyz)*select(1.,.22,f.impact.y>0.);
-    return vec3f(dot(q,x)/11.,dot(q,y)/11.,.5-dot(q,sun)/24.);
+    return vec3f(dot(q,x)/11.,dot(q,y)/11.,.5-dot(q,f.key.xyz)/24.);
 }
 
 fn aircraft_shadow(p:vec3f)->f32 {
@@ -176,28 +178,56 @@ fn horizon_sine()->f32{
 }
 
 fn horizon_light(d:vec3f)->vec3f{
-    let forward=pow(saturate(dot(d.xz,sun.xz)/length(sun.xz)),6.);
+    // The glow spreads and reddens as the sun goes down, then fades.
+    let low=1.-smoothstep(.02,.26,f.solar.y);
+    let toward=saturate(dot(d.xz,f.solar.xz)/length(f.solar.xz));
+    let forward=pow(toward,mix(6.,2.6,low))*smoothstep(-.2,.02,f.solar.y);
+    let glow=mix(vec3f(1.26,.84,.48),vec3f(1.12,.40,.15),low);
     let clear=mix(mist,vec3f(.32,.57,.92),stratosphere());
-    let bright=mix(clear,vec3f(1.26,.84,.48),forward*(1.-.28*stratosphere())*(1.-gloom(f.eye.y)));
-    return bright*skylight(f.eye.y);
+    return mix(clear*skylight(f.eye.y),glow,forward*(1.-.28*stratosphere())*(1.-gloom(f.eye.y)));
 }
 
 fn sky(d:vec3f)->vec3f{
-    let mu=saturate(dot(d,sun));
+    let mu=saturate(dot(d,f.solar.xyz));
     let height=stratosphere();
     let elevation=max(0.,d.y+horizon_sine());
     let column=exp(-max(0.,f.eye.y)/7600.);
-    let cosine=dot(d,sun);
-    let rayleigh=vec3f(.022,.159,.431)*column*mix(1.,.11,height)*(.83+.35*cosine*cosine);
+    let cosine=dot(d,f.solar.xyz);
+    let rayleigh=vec3f(.022,.159,.431)*column*mix(1.,.11,height)*(.83+.35*cosine*cosine)*f.ambient.rgb;
     let horizon=horizon_light(d);
     let depth=exp(-elevation*(7.3+height*48.));
-    let limb=vec3f(.035,.24,.68)*height*exp(-elevation*15.);
+    let limb=vec3f(.035,.24,.68)*height*exp(-elevation*15.)*f.ambient.rgb;
     let dull=gloom(f.eye.y);
-    let zenith=mix(rayleigh+limb,vec3f(.40,.47,.53)*skylight(f.eye.y),dull);
+    let zenith=mix(rayleigh+limb,vec3f(.36,.425,.48)*skylight(f.eye.y),dull);
     let col=mix(zenith,horizon,depth);
     let aureole=.008*phase(mu,.77)+.00068*phase(mu,.965)+.24*pow(mu,2300.);
     let disk=36.*smoothstep(.999982,.999994,mu);
-    return col+mix(warm,vec3f(1.),.85*height)*(aureole*column+disk)*(1.-dull);
+    let day=smoothstep(-.12,.06,f.solar.y);
+    let tint=mix(mix(warm,vec3f(1.1,.42,.12),1.-smoothstep(.02,.26,f.solar.y)),vec3f(1.),.85*height);
+    let moon=saturate(dot(d,-f.solar.xyz));
+    let moonlight=vec3f(.8,.9,1.)*f.light.w*(.05*pow(moon,900.)+.006*pow(moon,60.));
+    return col+(tint*(aureole*column*day+disk)+moonlight)*(1.-dull);
+}
+
+// The moon and stars, seen directly. The sea is too rough to mirror them.
+// Stars sit in the cells of a grid around the camera, drawn no smaller than a
+// pixel so that they do not flicker.
+fn stars(d:vec3f)->vec3f{
+    if(f.light.w<=.02 || d.y<-.02){return vec3f(0.);}
+    let clear=f.light.w*(1.-gloom(f.eye.y));
+    let moon=smoothstep(.99990,.99992,dot(d,-f.solar.xyz));
+    if(moon>0.){return vec3f(.8,.9,1.)*moon*clear;}
+    // Turn the grid away from the compass, so its rows never line up.
+    let q=mat3x3f(.36,.48,-.8,-.8,.6,0.,.48,.64,.6)*d*95.;
+    let cell=floor(q);
+    let seed=lattice(vec3i(cell),1024);
+    let bright=pow(hash(seed.xy*917.+seed.z),7.);
+    let offset=q-cell-(.17+.66*seed);
+    let pixel=95.*2.*length(f.up.xyz)/f.up.w;
+    let size=max(.045,.8*pixel);
+    let shine=exp(-dot(offset,offset)/(size*size))*(.05+1.5*bright)*step(.45,seed.x);
+    let color=mix(vec3f(.72,.84,1.),vec3f(1.,.86,.7),seed.y);
+    return color*shine*f.light.w*clear*smoothstep(-.02,.16,d.y);
 }
 
 fn high_country(d:vec3f,dist:f32,water:vec3f)->vec3f{
@@ -208,12 +238,12 @@ fn high_country(d:vec3f,dist:f32,water:vec3f)->vec3f{
     let shelf=fbm(q+vec2f(.76,.43)*noise(q*3.1));
     let height=mix(local,1900.*(shelf-.54),smoothstep(22000.,48000.,dist));
     let coastline=smoothstep(-12.,14.,height);
-    let shoal=vec3f(.014,.23,.26)*exp(-abs(height)*.029);
+    let shoal=vec3f(.014,.23,.26)*exp(-abs(height)*.029)*f.ambient.rgb;
     let normal=normalize(vec3f(d.x*dist,6371000.+f.eye.y+d.y*dist,d.z*dist));
-    let glint=pow(saturate(dot(reflect(d,normal),sun)),115.);
-    let ocean_light=water+shoal+vec3f(2.6,1.94,1.15)*glint*(.48+noise(q*65.));
+    let glint=pow(saturate(dot(reflect(d,normal),f.key.xyz)),115.);
+    let ocean_light=water+shoal+vec3f(2.6,1.94,1.15)*f.light.rgb*glint*(.48+noise(q*65.));
     let land=mix(vec3f(.046,.103,.048),vec3f(.27,.23,.135),smoothstep(20.,610.,height));
-    return mix(ocean_light,land*(.58+.86*noise(q*21.)),coastline);
+    return mix(ocean_light,land*(.58+.86*noise(q*21.))*(.4*f.ambient.rgb+.6*f.light.rgb),coastline);
 }
 
 fn cloud_banks(d:vec3f,earth:vec3f,incidence:f32)->vec3f{
@@ -227,8 +257,8 @@ fn cloud_banks(d:vec3f,earth:vec3f,incidence:f32)->vec3f{
     let q=p+vec2f(curl,-curl)*1.6;
     let mass=fbm(q)+.18*fbm(q*6.4);
     let coverage=smoothstep(.45,.7,mass+.28*(curl-.5)+.5*f.sky.x);
-    let rim=saturate(.56+3.*(mass-fbm(q+sun.xz*.12)-.09));
-    let lit=mix(vec3f(.34,.48,.68),vec3f(1.32,1.22,1.04),rim);
+    let rim=saturate(.56+3.*(mass-fbm(q+f.key.xz*.12)-.09));
+    let lit=mix(vec3f(.34,.48,.68)*f.ambient.rgb,vec3f(1.32,1.22,1.04)*f.light.rgb,rim);
     let bank=mix(horizon_light(d),lit,exp(-t*.000008));
     return mix(earth,bank,coverage*fade);
 }
@@ -244,7 +274,7 @@ fn distant_sky(d:vec3f)->vec3f {
         let water=vec3f(.026,.098,.192)*skylight(f.eye.y)+.037*reflected;
         let air_mass=.105/max(.015,incidence);
         let transmission=exp(-air_mass*vec3f(.52,.91,1.65));
-        let scatter=mix(horizon_light(d),vec3f(.14,.36,.68),smoothstep(0.,.14,incidence));
+        let scatter=mix(horizon_light(d),vec3f(.14,.36,.68)*f.ambient.rgb,smoothstep(0.,.14,incidence));
         let local=mix(col,water,haze*smoothstep(1550.,3550.,f.eye.y));
         col=local;
         if(f.eye.y>3500.){
@@ -266,7 +296,7 @@ fn background(v:Ray)->ScenePixel{
     let d=normalize(v.direction);
     let uv=v.pos.xy/vec2f(f.right.w,f.up.w);
     let dist=max(1.,f.eye.y)/max(.000001,-d.y);
-    if(d.y>=0. || dist>far_air){return ScenePixel(vec4f(composite(distant_sky(d),uv,far_air),0.),0.);}
+    if(d.y>=0. || dist>far_air){return ScenePixel(vec4f(composite(distant_sky(d)+stars(d),uv,far_air),0.),0.);}
     let p=f.eye.xz+dist*d.xz;
     let col=sea_color(d,dist,vec3f(p.x,0.,p.y),vec3f(0));
     return ScenePixel(vec4f(composite(col,uv,dist),0.),dist/length(v.direction));
@@ -332,8 +362,8 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
     let shallows=exp(-max(0.,depth)*.033);
     var water=deep+vec3f(.035,.432,.364)*shallows;
     water+=vec3f(.028,.28,.25)*crest_light;
-    let horizon=pow(saturate(dot(d,sun)),4.);
-    let crest=saturate(8.*dot(-slope,sun.xz))*saturate(1.+d.y);
+    let horizon=pow(saturate(dot(d,f.key.xyz)),4.);
+    let crest=saturate(8.*dot(-slope,f.key.xz))*saturate(1.+d.y);
     water+=vec3f(.018,.154,.129)*crest*(.31+.69*horizon)*sunlight_here;
     if(depth<35. && dist<5100.){
         let floor_mat=material((p+slope*depth)/53.,6,log2(max(1.,pixel*19.3)));
@@ -345,11 +375,12 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
         water=mix(water,bottom,transmission);
     }
     let shadow=(1.-shade_mask)*sunlight_here;
-    let scatter=water*water*(.23*skylight(0.)+.77*light)*(1.-.46*jet);
+    let scatter=water*water*(.23*skylight(0.)+.77*light*f.light.rgb)*(1.-.46*jet);
     var col=mix(scatter,reflected.rgb,fresnel)*(1.-.42*shadow);
-    let shine=max(0.,dot(r,sun));
+    let shine=max(0.,dot(r,f.key.xyz));
     let spread=1./(1.+1.55*min(8.,footprint*footprint));
-    col+=warm*(.15*pow(shine,68.)+1.3*pow(shine,780.)+8.*spread*pow(shine,5500.*spread))*(1.-abs(reflected.a))*light;
+    col+=headlight(water_point,n)*(.012+.05*water+.5*fresnel);
+    col+=warm*f.light.rgb*(.15*pow(shine,68.)+1.3*pow(shine,780.)+8.*spread*pow(shine,5500.*spread))*(1.-abs(reflected.a))*light;
     col=mix(col,surf_light(light),foam_cover);
     if(sea>0. && broad>0. && offshore>40.){
         // Whitecaps ride the steepest crests and drift downwind.
@@ -366,7 +397,7 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
         let froth=fbm(foam_uv*1.25+f.eye.w*.55);
         let bubbles=noise(foam_uv*6.7-f.eye.w*1.4);
         let cover=saturate(state.z*(.32+1.1*smoothstep(.32,.73,froth*.72+bubbles*.28)));
-        let white=vec3f(.84,1.02,1.12)*(.32*skylight(0.)+.75*light)*(.6+.7*froth);
+        let white=vec3f(.84,1.02,1.12)*(.32*skylight(0.)+.75*light*f.light.rgb)*(.6+.7*froth);
         col=mix(col,white,cover);
     }
     if(dist>12000.){col=mix(col,distant_sky(d),smoothstep(12000.,far_air,dist));}
@@ -392,7 +423,7 @@ fn bump_at(uv:vec2f,layer:i32,dx:vec2f,dy:vec2f)->vec2f{
 }
 fn land_light(color:vec3f,n:vec3f,beam:f32,y:f32)->vec3f{
     let fill=vec3f(.29,.40,.56)*(.42+.58*n.y)*skylight(y);
-    return color*(fill+vec3f(2.35,1.8,1.22)*saturate(dot(n,sun))*beam);
+    return color*(fill+vec3f(2.35,1.8,1.22)*f.light.rgb*saturate(dot(n,f.key.xyz))*beam);
 }
 
 fn landscape(p:vec3f,n:vec3f,view:vec3f,dist:f32,beam:f32,px:vec3f,py:vec3f)->vec3f{
@@ -465,10 +496,10 @@ fn landscape(p:vec3f,n:vec3f,view:vec3f,dist:f32,beam:f32,px:vec3f,py:vec3f)->ve
     }
     let normal=normalize(n+.8*(bump-dot(n,bump)*n));
     let rough=clamp(arm.g*(1.-.58*region.wet),.19,1.);
-    let nl=saturate(dot(normal,sun))*smoothstep(-.17,.21,dot(n,sun));
-    let fill=vec3f(.29,.40,.56)*(.42+.58*normal.y)*skylight(p.y)+vec3f(.10,.075,.045)*beam*(1.-n.y);
+    let nl=saturate(dot(normal,f.key.xyz))*smoothstep(-.17,.21,dot(n,f.key.xyz));
+    let fill=vec3f(.29,.40,.56)*(.42+.58*normal.y)*skylight(p.y)+vec3f(.10,.075,.045)*f.light.rgb*beam*(1.-n.y);
     let color=region.base*grain;
-    var lit=color*fill*arm.r+beam*sunlight_brdf(color,normal,view,rough,arm.b,nl);
+    var lit=color*(fill*arm.r+headlight(p,normal))+beam*sunlight_brdf(color,normal,view,rough,arm.b,nl);
     if(region.shore> -20. && p.y<2.6){
         let wave=shore_wave(p.xz,0.);
         let wash=whitewater(p.xz,region.shore,wave,footprint);
@@ -480,7 +511,7 @@ fn landscape(p:vec3f,n:vec3f,view:vec3f,dist:f32,beam:f32,px:vec3f,py:vec3f)->ve
     return mix(distant,lit,visibility);
 }
 fn sunlight_brdf(base:vec3f,normal:vec3f,view:vec3f,rough:f32,metal:f32,nl:f32)->vec3f{
-    let half_dir=normalize(view+sun);
+    let half_dir=normalize(view+f.key.xyz);
     let nv=max(.01,dot(normal,view));
     let nh=saturate(dot(normal,half_dir));
     // GGX distribution, Schlick Fresnel and Smith masking.
@@ -493,7 +524,7 @@ fn sunlight_brdf(base:vec3f,normal:vec3f,view:vec3f,rough:f32,metal:f32,nl:f32)-
     let fresnel=f0+(1.-f0)*pow(1.-saturate(dot(view,half_dir)),5.);
     let diffuse=(1.-fresnel)*(1.-metal)*base;
     let solar=mix(vec3f(2.45,1.87,1.26),vec3f(2.88,2.75,2.56),stratosphere());
-    return solar*nl*(diffuse+distribution*masking*fresnel*smoothstep(0.,.3,nv));
+    return solar*f.light.rgb*nl*(diffuse+distribution*masking*fresnel*smoothstep(0.,.3,nv));
 }
 struct Varyings{
     @builtin(position) clip:vec4f,
@@ -769,8 +800,8 @@ fn shade(v:Varyings,dist:f32)->vec3f{
         var environment=environment_light(r,roughness);
         if(finish==10. && soaked>0.){environment=mix(environment,jet_mirror(v.world,r,environment),soaked);}
         let edge=pow(1.-saturate(dot(n,view)),5.);
-        let nl=saturate(dot(n,sun));
-        let spec=saturate(dot(n,normalize(sun+view)));
+        let nl=saturate(dot(n,f.key.xyz));
+        let spec=saturate(dot(n,normalize(f.key.xyz+view)));
         let fill=mix(vec3f(.072,.125,.16),vec3f(.31,.443,.62)*(1.-.89*stratosphere()),.5+.5*n.y)*skylight(h);
         let f0=mix(vec3f(.04),paint,arm.b);
         let fresnel=mix(f0,max(f0,vec3f(1.-roughness)),edge);
@@ -778,14 +809,22 @@ fn shade(v:Varyings,dist:f32)->vec3f{
         col+=beam*sunlight_brdf(paint,n,view,roughness,arm.b,nl);
         if(finish==10.){
             col*=deck_occlusion(v.world);
+            col+=deck_lights(v.world,n,paint,footprint);
             // Standing water adds a clear coat over the rough deck.
             col=mix(col,environment,soaked*(.25+.6*pool)*(.02+.98*edge));
+        }
+        if(is_ship || bandit){col+=paint*headlight(v.world,n);}
+        else{col+=paint*cabin_light(p);}
+        if(is_ship){
+            // Floodlights on the island keep the ship visible at night.
+            col+=paint*vec3f(1.,.78,.52)*(.035+.13*saturate(n.y))*f.light.w;
         }
         if(finish==1.){
             let polish=1./(1.+min(8.,55.*variation));
             let glass=.142+.78*pow(1.-saturate(dot(n,view)),3.);
             col=mix(vec3f(.008,.022,.035),environment*vec3f(.74,.94,1.),glass);
-            col+=warm*beam*(6.*polish*pow(spec,900.*polish)+.21*pow(spec,26.));
+            if(!bandit){col+=cabin_light(p)*(.35+.65*saturate(1.-dot(n,view)));}
+            col+=warm*f.light.rgb*beam*(6.*polish*pow(spec,900.*polish)+.21*pow(spec,26.));
         }
         if(finish==5.){
             let nav=select(vec3f(1.,.008,.002),vec3f(.003,1.,.036),p.x>0.);

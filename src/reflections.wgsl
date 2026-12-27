@@ -20,7 +20,7 @@ fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32)->vec
     let start=max(0.,min(ends.x,ends.y));
     let stop=min(limit,max(ends.x,ends.y));
     if(start>=stop || steps==0.){return background;}
-    let mu=dot(d,sun);
+    let mu=dot(d,f.key.xyz);
     let forward=.8*phase(mu,.62)+.2*phase(mu,-.22);
     let step=(stop-start)/steps;
     var light=vec3f(0.);
@@ -86,7 +86,7 @@ fn capture_environment(@builtin(global_invocation_id) id:vec3u){
     if(d.y<0.){
         limit=min(limit,origin.y/(-d.y));
         let surface_light=direct_light(origin+limit*d);
-        let ocean_color=vec3f(.009,.104,.148)*(.34*skylight(0.)+.66*surface_light);
+        let ocean_color=vec3f(.009,.104,.148)*(.34*skylight(0.)+.66*surface_light*f.light.rgb);
         background=mix(ocean_color,background,max(stratosphere(),pow(1.+d.y,5.)));
     }
     var distance_m=4.;

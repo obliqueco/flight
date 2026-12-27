@@ -5,6 +5,8 @@ pub mod carrier;
 #[cfg(any(target_arch = "wasm32", test))]
 mod crash;
 #[cfg(any(target_arch = "wasm32", test))]
+mod daylight;
+#[cfg(any(target_arch = "wasm32", test))]
 mod ecology;
 #[cfg(target_arch = "wasm32")]
 mod engine;

@@ -156,7 +156,7 @@ fn filtered_history(uv:vec2f)->vec3f{
     let fresh=textureLoad(hdr,px,0);
     let depth=foreground_depth(px);
     let white=min(min(fresh.r,fresh.g),fresh.b);
-    let solar=smoothstep(.995,.9995,dot(normalize(v.direction),sun));
+    let solar=smoothstep(.995,.9995,dot(normalize(v.direction),f.solar.xyz));
     let lens=mix(vignette(v.pos.xy/size),1.,solar*smoothstep(.87,.985,white));
     let wx=reconstruction_weights(shift.x);
     let wy=reconstruction_weights(shift.y);

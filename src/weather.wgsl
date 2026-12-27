@@ -112,8 +112,8 @@ fn sunlight_volume(@builtin(global_invocation_id) invocation:vec3u) {
         for(var j=0;j<4;j++){
             let h=(f32(i)+(f32(j)+.5)*.25)/f32(size.z);
             let y=base+thickness*h;
-            let p=vec3f(ground.x,0.,ground.y)+sun*(y/sun.y);
-            delta+=cloud_density(p,h,0.)*cloud_extinction*dz*.25/sun.y;
+            let p=vec3f(ground.x,0.,ground.y)+f.key.xyz*(y/f.key.y);
+            delta+=cloud_density(p,h,0.)*cloud_extinction*dz*.25/f.key.y;
         }
         let t=depth+.5*delta;
         let h=(f32(i)+.5)/f32(size.z);
@@ -126,7 +126,7 @@ fn sunlight_volume(@builtin(global_invocation_id) invocation:vec3u) {
 }
 
 fn illumination(p:vec3f)->vec2f {
-    let uv=(p.xz-sun.xz*(p.y/sun.y))/weather_span;
+    let uv=(p.xz-f.key.xz*(p.y/f.key.y))/weather_span;
     let inset=.5/f32(textureDimensions(sunlight).z);
     let h=clamp((p.y-base)/thickness,inset,1.-inset);
     return textureSampleLevel(sunlight,linear_repeat,vec3f(uv,h),0.).rg;
@@ -167,10 +167,12 @@ fn fog_lod(p:vec3f,dist:f32)->f32 {
 
 fn cloud_light(h:f32,light:vec2f,sunlit:f32,forward:f32,mu:f32)->vec3f {
     let dull=f.sky.x*f.sky.x*(1.-smoothstep(.2,.85,h));
-    let ambient=mix(mix(vec3f(.058,.105,.193),vec3f(.34,.49,.73),saturate(h*1.3)),vec3f(.10,.118,.135),dull);
+    let ambient=mix(mix(vec3f(.058,.105,.193),vec3f(.34,.49,.73),saturate(h*1.3)),vec3f(.074,.088,.102),dull);
     let silver=.098*light.y*forward+.015*phase(mu,.83)*light.x;
     let bounce=.25*light.y*(1.-light.x);
-    return ambient+vec3f(1.,.827,.607)*(1.42*sunlit+silver+bounce);
+    // Thick storm cloud is a little darker, even where the sun reaches it.
+    let deep=1.-.3*f.sky.x*f.sky.x;
+    return ambient*f.ambient.rgb*mix(1.,deep,.7)+deep*vec3f(1.,.827,.607)*f.light.rgb*(1.42*sunlit+silver+bounce);
 }
 
 fn distant_clouds(eye:vec3f,d:vec3f,mu:f32,forward:f32,jitter:f32)->vec4f {
@@ -183,7 +185,7 @@ fn distant_clouds(eye:vec3f,d:vec3f,mu:f32,forward:f32,jitter:f32)->vec4f {
     if(stop<=start){return result;}
     let count=clamp(ceil((stop-start)/135.),10.,80.);
     let step=(stop-start)/count;
-    let haze=mix(vec3f(.23,.4,.63),vec3f(.85,.705,.56),pow(saturate(mu),4.));
+    let haze=mix(vec3f(.23,.4,.63)*f.ambient.rgb,vec3f(.85,.705,.56)*f.light.rgb,pow(saturate(mu),4.));
     for(var i=0.;i<count;i+=1.){
         if(result.a<.009){break;}
         let t=start+(i+.29+.42*fract(jitter+.618034*i))*step;
@@ -246,10 +248,10 @@ fn march_sky(id:vec2u) {
     let clip=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
     let d=normalize(f.look.xyz+clip.x*f.right.xyz+clip.y*f.up.xyz);
     let eye=moving(f.eye.xyz);
-    let mu=dot(d,sun);
+    let mu=dot(d,f.key.xyz);
     let forward=.80*phase(mu,.62)+.2*phase(mu,-.22);
-    let haze_light=vec3f(.148,.285,.54);
-    let beam=warm*(.095+.085*phase(mu,.63));
+    let haze_light=vec3f(.148,.285,.54)*f.ambient.rgb;
+    let beam=warm*f.light.rgb*(.095+.085*phase(mu,.63));
     let above=smoothstep(base+thickness,base+thickness+2000.,eye.y);
     let jitter=fract(52.982*fract(dot(vec2f(id),vec2f(.06711056,.00583715))));
     var result=vec4f(0,0,0,1);
@@ -276,7 +278,7 @@ fn march_sky(id:vec2u) {
             // Rain hangs as a grey veil below the clouds.
             let veil=f.sky.y*.00021*(1.-smoothstep(0.,.45,h));
             let haze=.000048*exp(-max(0.,p.y)*.00055)+veil;
-            var source=(haze*haze_light+veil*vec3f(.24,.17,-.05))*mix(vec3f(1.),vec3f(.37,.335,.30),gloom(p.y));
+            var source=(haze*haze_light+veil*vec3f(.24,.17,-.05)*f.ambient.rgb)*mix(vec3f(1.),vec3f(.37,.335,.30),gloom(p.y));
             let extinction=haze+fog+cloud_extinction*mass;
             var visibility=1.;
             if(fog+mass>0. || p.y<base+thickness){
@@ -284,7 +286,7 @@ fn march_sky(id:vec2u) {
                 let ground=terrain_light(f.eye.xyz+t*d);
                 let sunlit=ground*(.78*light.x+.22*light.y);
                 visibility=sunlit;
-                let fog_light=vec3f(.125,.214,.318)*mix(1.,.36,gloom(p.y))+warm*sunlit*(.52+.116*forward);
+                let fog_light=vec3f(.125,.214,.318)*f.ambient.rgb*mix(1.,.36,gloom(p.y))+warm*f.light.rgb*sunlit*(.52+.116*forward);
                 let lit=cloud_light(h,light,sunlit,forward,mu);
                 source+=fog*fog_light+cloud_extinction*mass*lit;
             }
@@ -312,7 +314,7 @@ fn medium(uv:vec2f,distance_m:f32)->vec4f {
 
 fn composite(color:vec3f,uv:vec2f,dist:f32)->vec3f {
     let volume=medium(uv,dist);
-    return volume.rgb+volume.a*color+(1.-volume.a)*sheet_lightning(uv);
+    return volume.rgb+volume.a*color+(1.-volume.a)*sheet_lightning(uv)+headlight_beam(uv,dist);
 }
 
 // Lightning lights the cloud and rain around it. Adding it here, instead of in
@@ -323,5 +325,5 @@ fn sheet_lightning(uv:vec2f)->vec3f{
     let d=normalize(f.look.xyz+clip.x*f.right.xyz+clip.y*f.up.xyz);
     let source=f.bolt.xyz+vec3f(0.,250.,0.)-f.eye.xyz;
     let near=1.-dot(d,normalize(source));
-    return vec3f(.75,.86,1.2)*f.storm.x*(.16+.9*exp(-9.*near)+1.6*exp(-90.*near));
+    return vec3f(.75,.86,1.2)*f.storm.x*(1.-.3*f.light.w)*(.26+1.5*exp(-9.*near)+2.2*exp(-90.*near));
 }

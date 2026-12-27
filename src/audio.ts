@@ -1,6 +1,12 @@
 import type { Flight } from "./flight";
 import type { WeaponState } from "./weapons";
-import { rainAt, windAt, type Sky, type Strike } from "./weather.ts";
+import {
+  aboveStorm,
+  rainAt,
+  windAt,
+  type Sky,
+  type Strike,
+} from "./weather.ts";
 
 const unit = (value: number) => Math.min(1, Math.max(0, value));
 
@@ -731,12 +737,18 @@ async function weaponSounds(ctx: AudioContext, output: GainNode) {
 
 const speedOfSound = 340;
 
+// Thunder rolls in under the engines, and hardly carries above the clouds.
+const thunderLevel = { base: 0.32, falloff: 2600, crack: 0.16, above: 0.12 };
+
 /** Thunder lags the flash and loses its sharp crack with distance. */
-export function thunderMix(distance: number) {
+export function thunderMix(across: number, altitude = 0) {
+  const { base, falloff, crack, above } = thunderLevel;
+  const distance = Math.hypot(across, Math.max(0, altitude - 1000));
+  const cover = 1 - (1 - above) * aboveStorm(altitude);
   return {
     delay: distance / speedOfSound,
-    gain: 0.95 / (1 + distance / 2600),
-    crack: 0.6 * Math.exp(-distance / 1300),
+    gain: (cover * base) / (1 + distance / falloff),
+    crack: cover * crack * Math.exp(-distance / 1300),
     cutoff: 180 + 5200 * Math.exp(-distance / 1700),
   };
 }
@@ -820,8 +832,13 @@ async function weatherSounds(ctx: AudioContext, output: GainNode) {
       );
       gale.source.playbackRate.setTargetAtTime(0.6 + wind / 60, now, 0.6);
     },
-    thunder({ distance, offset }: Strike) {
-      const { delay, gain, crack: sharp, cutoff } = thunderMix(distance);
+    thunder({ distance, offset }: Strike, altitude: number) {
+      const {
+        delay,
+        gain,
+        crack: sharp,
+        cutoff,
+      } = thunderMix(distance, altitude);
       const pan = new StereoPannerNode(ctx, { pan: 0.7 * Math.sin(offset) });
       pan.connect(output);
       const play = (clip: AudioBuffer, level: number, frequency: number) => {
@@ -1022,8 +1039,8 @@ export class EngineAudio {
       this.weatherMix?.update(sky, flight.altitude, flight.knots, camera === 1);
   }
 
-  thunder(strike: Strike) {
-    if (this.active) this.weatherMix?.thunder(strike);
+  thunder(strike: Strike, altitude: number) {
+    if (this.active) this.weatherMix?.thunder(strike, altitude);
   }
 
   get active() {

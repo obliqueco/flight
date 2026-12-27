@@ -42,7 +42,7 @@ fn whitewater(p:vec2f,d:f32,wave:Breaker,pixel:f32)->vec2f {
 }
 
 fn surf_light(light:f32)->vec3f{
-    return vec3f(.78,.95,1.06)*.37*skylight(0.)+vec3f(.85,.82,.72)*light;
+    return vec3f(.78,.95,1.06)*.37*skylight(0.)+vec3f(.85,.82,.72)*light*f.light.rgb;
 }
 
 fn shore_normal(uv:vec2f,shore:f32)->vec2f{

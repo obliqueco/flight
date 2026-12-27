@@ -346,3 +346,19 @@ nav button {
     top: 176px;
   }
 }
+
+/* Instrument glow along the coaming in the Nose view, after dark. */
+.cabin {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 3s;
+  background:
+    radial-gradient(60% 26% at 50% 104%, #ffb45c59, #ffb45c00),
+    radial-gradient(24% 40% at -2% 100%, #ffb45c2e, #ffb45c00),
+    radial-gradient(24% 40% at 102% 100%, #ffb45c2e, #ffb45c00);
+}
+.cabin.dark {
+  opacity: 1;
+}

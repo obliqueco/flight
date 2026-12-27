@@ -136,7 +136,38 @@ test("thunder arrives later, quieter and duller with distance, and rain stops ab
   assert.ok(near.delay > 4 && near.delay < 4.3);
   assert.ok(far.delay > 20 && far.gain < near.gain);
   assert.ok(far.cutoff < near.cutoff && far.crack < 0.01);
+  const high = thunderMix(1400, 9000);
+  assert.ok(near.gain < 0.25 && high.gain < near.gain / 10);
+  assert.ok(high.crack < 0.01);
   assert.equal(rainAt(1, 100), 1);
   assert.ok(rainAt(1, 1200) > 0 && rainAt(1, 1200) < 1);
   assert.equal(rainAt(1, 3000), 0);
+});
+
+test("held climbs settle at every height instead of swinging the nose", async () => {
+  const module = await create();
+  for (const [feet, knots] of [
+    [3000, 408],
+    [10000, 520],
+    [20000, 520],
+    [30000, 520],
+  ])
+    for (const climb of [0.1, 0.2, 0.25, 0.3, 0.45]) {
+      const flight = new Flight(module);
+      flight.sky = { north: -5, east: 0, gust: 0 };
+      flight.startAt(feet, knots);
+      const target = flight.pitch + climb;
+      flight.aim = Float32Array.of(flight.heading, target);
+      const axes = Float32Array.of(0, 0, 0, 1, 0);
+      let last = flight.pitch;
+      let swing = 0;
+      for (let i = 0; i < 14 * 120; i++) {
+        flight.advance(1 / 120, axes, { track: () => false });
+        const rate = Math.abs(flight.pitch - last) * 120;
+        if (i > 9 * 120) swing = Math.max(swing, rate);
+        last = flight.pitch;
+        assert.ok(flight.pitch < target + 0.05);
+      }
+      assert.ok(swing < 0.05, `${feet} ft, ${climb} rad: ${swing} rad/s`);
+    }
 });

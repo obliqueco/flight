@@ -7,6 +7,7 @@
     Target,
   } from "lucide-svelte";
   import type { Start } from "./controls";
+  import { timeModes, type TimeMode } from "./daytime";
   import { weatherModes, type WeatherMode } from "./weather";
   import Scenarios from "./Scenarios.svelte";
 
@@ -14,6 +15,7 @@
     page = $bindable(),
     enemies = $bindable(),
     weather = $bindable(),
+    time = $bindable(),
     onroam,
     onstart,
     oncontrols,
@@ -22,6 +24,7 @@
     page: "home" | "roam" | "scenarios";
     enemies: boolean;
     weather: WeatherMode;
+    time: TimeMode;
     onroam: () => void;
     onstart: (start: Start) => void;
     oncontrols: () => void;
@@ -80,6 +83,14 @@
               aria-pressed={weather === mode}
               onclick={() => (weather = mode)}
             >
+              {mode}
+            </button>
+          {/each}
+        </div>
+        <h3 id="time-label">Time of day</h3>
+        <div class="choice sky" role="group" aria-labelledby="time-label">
+          {#each timeModes as mode (mode)}
+            <button aria-pressed={time === mode} onclick={() => (time = mode)}>
               {mode}
             </button>
           {/each}

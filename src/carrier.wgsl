@@ -86,10 +86,12 @@ fn rope_vertex(p:vec3f,n:vec3f,uv:vec2f,part:u32,origin:vec3f)->Varyings{
 }
 
 fn carrier_light_space(p:vec3f)->vec3f{
-    let x=normalize(cross(sun,vec3f(0,1,0)));
-    let y=cross(x,sun);
+    let x=normalize(cross(f.key.xyz,vec3f(0,1,0)));
+    let y=cross(x,f.key.xyz);
     let q=p-vec3f(18.,17.,-132.);
-    return vec3f(dot(q,x)/140.,dot(q,y)/78.,.5-dot(q,sun)/400.);
+    // Fit the map to the ship as seen from the light.
+    let reach=vec3f(62.,25.,190.);
+    return vec3f(dot(q,x)/dot(abs(x),reach),dot(q,y)/dot(abs(y),reach),.5-dot(q,f.key.xyz)/420.);
 }
 
 @vertex fn cast_carrier(@location(0) p:vec3f)->@builtin(position) vec4f{
@@ -116,6 +118,17 @@ fn paint_maps(m:texture_2d_array<f32>,uv:vec2f,dx:vec2f,dy:vec2f)->Material{
     let normal=textureSampleGrad(m,linear_repeat,uv,1,dx,dy).rgb*2.-1.;
     let arm=textureSampleGrad(m,linear_repeat,uv,2,dx,dy).rgb;
     return Material(base,normal,arm);
+}
+
+// Lamps along the deck, bright only at night. They widen with distance, so a
+// line of them still shows from far out on an approach.
+fn deck_lights(p:vec3f,n:vec3f,paint:vec3f,footprint:f32)->vec3f{
+    if(f.light.w<=0. || n.y<.7){return vec3f(0.);}
+    let q=p.xz-floor(p.xz/vec2f(24.,15.)+.5)*vec2f(24.,15.);
+    let d2=dot(q,q);
+    let size=max(.14,.6*footprint);
+    let lamp=exp(-d2/(size*size))*min(1.,.03/(size*size)+.05);
+    return vec3f(1.,.72,.36)*f.light.w*(2.6*lamp+paint*.5/(1.+1.2*d2));
 }
 
 fn deck_occlusion(p:vec3f)->f32{

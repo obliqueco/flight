@@ -2,7 +2,7 @@
 
 A browser flight simulator built with WebGPU and JSBSim. Launch from a carrier, dogfight three AI jets, and try to land back on deck.
 
-**It’s incredibly hard to play.** Choose **Free roam** with enemies off to explore, or turn them on and take on two hostile carriers. Pick the weather too, from clear skies to a full thunderstorm. Press **O** to practise over open water, or **4** to jump straight into a dogfight.
+**It’s incredibly hard to play.** Choose **Free roam** with enemies off to explore, or turn them on and take on two hostile carriers. Pick the weather too, from clear skies to a full thunderstorm, and the time of day. Press **O** to practise over open water, or **4** to jump straight into a dogfight.
 
 ## Controls
 

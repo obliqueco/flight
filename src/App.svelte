@@ -51,6 +51,7 @@
   import Settings from "./Settings.svelte";
   import { loadSettings, presets, renderSize, saveSettings } from "./settings";
   import { EngineAudio } from "./audio";
+  import { Clock } from "./daytime";
   import { Sky, windAt } from "./weather";
   import { ClickPlayer, clickFor, type Click } from "./clicks";
   import { Pacing } from "./pacing";
@@ -80,6 +81,8 @@
   const audio = new EngineAudio();
   const pacing = new Pacing();
   const sky = new Sky();
+  const clock = new Clock();
+  let dark = $state(false);
   let canvas: HTMLCanvasElement;
   let sim: Engine | undefined;
   let flight: Flight | undefined;
@@ -239,6 +242,13 @@
     if (!ready) return;
     sky.choose(settings.weather);
     applyWeather(true);
+    dirty = true;
+  });
+  $effect(() => {
+    if (!ready) return;
+    clock.choose(settings.time);
+    sim?.setTime(clock.phase, true);
+    dark = clock.dark;
     dirty = true;
   });
   const soundActive = $derived(ready && settings.sound && !stopped && !settled);
@@ -543,11 +553,14 @@
         }
       } else frames = 0;
       if (previous && !stopped) {
-        const strike = sky.step(dt);
+        const strike = sky.step(dt, flight.altitude);
         applyWeather(false);
+        clock.step(dt);
+        sim.setTime(clock.phase, false);
+        dark = clock.dark;
         if (strike) {
           sim.strike(strike.offset, strike.distance);
-          audio.thunder(strike);
+          audio.thunder(strike, flight.altitude);
         }
         audio.weather(sky, flight, camera);
       }
@@ -745,6 +758,9 @@
   class={{ hidden, flyable: canSteer }}
   aria-label="Coastal jet flight simulator"
 ></canvas>
+{#if camera === 1 && !following && !menu && !crashed}
+  <div class="cabin" class:dark></div>
+{/if}
 {#if !ready}
   <Loading steps={loading} {error} />
 {:else}
@@ -1046,6 +1062,7 @@
       bind:page={menu}
       bind:enemies={settings.enemies}
       bind:weather={settings.weather}
+      bind:time={settings.time}
       onroam={startRoam}
       onstart={startScenario}
       oncontrols={toggleHelp}

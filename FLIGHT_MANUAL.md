@@ -79,6 +79,14 @@ Set **Weather** on the Free roam page or in Settings. The choice is saved and ap
 
 `weatherConfig` in `src/weather.ts` holds the strength of each sky, the order and length of the cycle, and the lightning. `raindrops` in `src/settings.ts` sets the number of drops for each graphics quality.
 
+## Day and night
+
+Set **Time of day** on the Free roam page or in Settings. **Changing** starts in the morning: eight minutes from sunrise to sunset, then five minutes of night. **Dawn**, **Day**, **Sunset** and **Night** hold one time.
+
+Nights are very dark, above the clouds too. The headlights and cabin light come on by themselves. Headlights also come on under a dark storm. On an approach, look for the runway lamps, or the lit deck of a carrier.
+
+`daytimeConfig` in `src/daytime.ts` sets the pace and the fixed times.
+
 ## Dogfighting
 
 Press **4** or choose **Dogfight** under **Scenarios** to engage three Talon fighters. Other scenarios keep the sky clear for practice. The upper-left strip shows your airframe integrity, remaining rounds and fighters down.
@@ -303,7 +311,7 @@ The renderer deposits paired particles in unwrapped, wind-relative coordinates, 
 
 Press **O** and hold **Shift** for two seconds. About a second into that, pull **S** for 1.4 seconds, then release and climb straight ahead. Look for fog against the lower slopes, cloud bases around 3,000 ft and a brief loss of visibility as the jet passes through the cloud ahead.
 
-`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. The clouds and fog drift with the wind and pause with the flight. The sun is fixed. Cloud cover follows the weather: the cached volume is rebuilt one strip per frame, so a change reaches the whole sky in about half a second.
+`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. The clouds and fog drift with the wind and pause with the flight. Cloud cover follows the weather: the cached volume is rebuilt one strip per frame, so a change reaches the whole sky in about half a second.
 
 Each frame, a WebGPU compute pass ray-marches the first 18 km for one cell in every 2 × 2 block and reprojects the rest from the previous frame. It stores accumulated light and transmittance at 16 distances along each ray in the selected cloud grid, with longer steps below the cloud base. Surfaces sample at their own distance, so a cloud behind a ridge cannot wash out that ridge. Above the cloud tops, a second, coarser integration extends the visible deck toward the curved horizon, up to 78 km. The reduced resolution and approximate multiple scattering keep the cost down, at the expense of softer detail at cloud edges.
 
@@ -314,6 +322,10 @@ References: Guerrilla's [Nubis](https://advances.realtimerendering.com/s2017/Nub
 `src/storm.rs` passes the weather to `src/storm.wgsl`. Raindrops have no buffers: the vertex shader computes each one from its index inside two boxes that wrap around the camera, and stretches it along its motion relative to the camera. They are drawn after temporal reconstruction, which would erase thin streaks, and test the scene depth themselves. Nothing is drawn in dry air or above the clouds. Rain on the lens uses the marks described under [Lens effects](#lens-effects).
 
 Wet decks, runways and skin get a smoother, darker surface that samples the environment probe. Puddles add ripples and an approximate reflection of your own jet, built from a few simple solids. Other aircraft and ships are not reflected in puddles. Lightning flashes at most twice per strike to avoid strobing.
+
+### Sun, moon and lamps
+
+`src/daylight.rs` turns the time of day into one key light, the sun by day and the moon by night. They swap at twilight, when neither casts any light. Hill shadows are swept over the terrain a few lines per frame, and the carrier shadow is redrawn as the light moves. The moon is always opposite the sun, so it is always full. `src/lamps.wgsl` holds the headlights and cabin light. The headlights do not cast shadows.
 
 ## Flight audio
 

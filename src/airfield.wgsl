@@ -12,6 +12,13 @@ fn runway_number(p:vec2f,north:bool,aa:f32)->f32{
     return max(horizontal,select(vertical,0.,missing));
 }
 
+// After dark the lamps bloom, so they lead a pilot in from far out.
+fn runway_lamp(d:f32,size:f32,aa:f32)->f32{
+    let wide=.3+2.*aa*aa;
+    let glow=.35*exp(-.7*d)+2.2*exp(-d*d/wide)*max(.25,.3/wide);
+    return stripe(d,size,aa)*(1.+3.*f.light.w)+f.light.w*glow;
+}
+
 fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
     let footprint=max(length(px),length(py));
     let x=abs(p.x);
@@ -91,15 +98,15 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
         let cut=fract((p.x+.15*p.y)/17.);
         base*=mix(vec3f(.50,.86,.40),vec3f(.78,1.,.52),patches)*(.92+.12*step(.5,cut));
     }
-    if(end>0. && abs(x-33.5)<2.){
+    if(end>0. && abs(x-33.5)<7.){
         let lamp=length(vec2f(x-33.5,(fract(p.y/48.+.5)-.5)*48.));
-        lights=vec3f(1.15,1.07,.89)*stripe(lamp,.20,aa);
+        lights=vec3f(1.15,1.07,.89)*runway_lamp(lamp,.20,aa);
     }
-    if(abs(end-5.)<2. && x<34.){
+    if(abs(end-5.)<4. && x<34.){
         let lamp=length(vec2f((fract(x/3.5+.5)-.5)*3.5,end-5.));
-        lights=select(vec3f(.08,1.6,.42),vec3f(2.,.06,.03),view.z*p.y<0.)*stripe(lamp,.25,aa);
+        lights=select(vec3f(.08,1.6,.42),vec3f(2.,.06,.03),view.z*p.y<0.)*runway_lamp(lamp,.25,aa);
     }
     let normal=normalize(vec3f(tilt.x,1.,-tilt.y));
-    let color=lights+base*vec3f(.29,.40,.56)*skylight(10.)+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,sun)));
+    let color=lights+base*(headlight(vec3f(p.x+f.field.x-f.region.x,10.,p.y-f.region.y),normal)+vec3f(.29,.40,.56)*skylight(10.)+vec3f(.20,.18,.14)*f.light.w*select(0.,1.,paved))+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,f.key.xyz)));
     return vec4f(color,select(0.,1.,paved));
 }

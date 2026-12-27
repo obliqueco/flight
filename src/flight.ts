@@ -27,6 +27,9 @@ export const flightConfig = {
     release: 1.15,
     engage: 0.14,
   },
+  // Large pitch errors ask for a pull of base + slope * error, in stick units.
+  // Asking for more overruns the tail actuator, and the nose then swings.
+  pitchDemand: { gain: 8, base: 0.4, slope: 1.5 },
   precisionScale: 0.32,
   pitch: 1,
   roll: 0.65,
@@ -491,8 +494,14 @@ export class Flight {
             flightConfig.wingLoss[this.rightWing],
           ));
     target.turnLift += (lift - target.turnLift) * (dt / 0.095);
+    const { gain, base, slope } = flightConfig.pitchDemand;
+    const error = Math.abs(pull);
+    // Banked turns settle on their own and need the full pull.
+    const eased = Math.min(gain * error, base + slope * error);
+    const effort =
+      Math.sign(pull) * (eased + (gain * error - eased) * Math.abs(right));
     return [
-      clamp(pull * 8 - pitchRate * 0.35 + (1 - up) * 0.19, -0.93, 1),
+      clamp(effort - pitchRate * 0.35 + (1 - up) * 0.19, -0.93, 1),
       axes[1] ||
         clamp(
           wrap(desiredBank - this.bank) * (1.9 + hardTurn * 0.6) -

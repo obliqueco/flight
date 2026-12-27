@@ -61,7 +61,7 @@ fn growth(rank:f32,coverage:f32)->f32{
     let deciduous=mix(vec3f(.101,.113,.036),vec3f(.046,.104,.031),humid);
     let tint=select(deciduous,vec3f(.029,.061,.029),pine)*(.72+.56*hash(root.xz*.71+3.));
     let light=direct_light(origin+up*height*.72);
-    return Leaf(f.vp*vec4f(p,1.),uv,p,tint,layer,vec3f(light,weight,dot(along,sun)));
+    return Leaf(f.vp*vec4f(p,1.),uv,p,tint,layer,vec3f(light,weight,dot(along,f.key.xyz)));
 }
 
 struct LeafPixel {
@@ -80,11 +80,12 @@ struct LeafPixel {
     let albedo=mix(bark,v.tint,texel.b)*texel.r*1.56;
     let view=v.world-f.eye.xyz;
     let dist=length(view);
-    let toward_sun=dot(view/dist,sun);
+    let toward_sun=dot(view/dist,f.key.xyz);
     let through=.32*pow(saturate(toward_sun),4.)*texel.b;
     let side=(v.uv.x-.5)*1.35+(texel.g-.5)*1.55;
     let sunny=saturate(.24+.38*v.uv.y+side*v.lighting.z-.27*toward_sun);
-    let light=vec3f(.31,.43,.56)*(.58+.42*v.uv.y)*skylight(v.world.y)+vec3f(2.45,1.87,1.26)*v.lighting.x*(sunny+through);
+    let light=vec3f(.31,.43,.56)*(.58+.42*v.uv.y)*skylight(v.world.y)+vec3f(2.45,1.87,1.26)*f.light.rgb*v.lighting.x*(sunny+through)
+        +headlight(v.world,normalize(f.eye.xyz-v.world));
     let rgb=composite(albedo*light,v.clip.xy/vec2f(f.right.w,f.up.w),dist);
     return LeafPixel(vec4f(rgb,0.),1./v.clip.w,(1u<<count)-1u);
 }

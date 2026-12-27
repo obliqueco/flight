@@ -1,3 +1,4 @@
+import { timeModes, type TimeMode } from "./daytime.ts";
 import { weatherModes, type WeatherMode } from "./weather.ts";
 
 export const presets = {
@@ -49,6 +50,7 @@ export const defaults = {
   armed: true,
   enemies: true,
   weather: "Changing" as WeatherMode,
+  time: "Changing" as TimeMode,
 };
 
 const storageKey = "vector.settings";
@@ -69,6 +71,7 @@ export function loadSettings() {
       saved.volume <= 100
     )
       settings.volume = saved.volume;
+    if (timeModes.includes(saved.time)) settings.time = saved.time;
     if (weatherModes.includes(saved.weather)) settings.weather = saved.weather;
     for (const key of [
       "sound",

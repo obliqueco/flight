@@ -1,3 +1,8 @@
+// Rough daylight on smoke and spray, which are not lit in detail.
+fn murk()->vec3f{
+    return min(vec3f(1.),.55*f.ambient.rgb+.45*f.light.rgb);
+}
+
 fn impact_light(color:vec3f,p:vec3f,n:vec3f)->vec3f {
     let t=f.impact.x;
     if(f.impact.w<.12){return color;}
@@ -42,8 +47,8 @@ struct FragmentVertex {
         let normal=cross(spine,edge);
         let n=faceForward(normal,ray,normal);
         let sky_fill=.1+.055*n.y;
-        let glint=pow(saturate(dot(reflect(ray,n),sun)),32.);
-        let sunlight=.22*saturate(dot(n,sun))+.28*glint;
+        let glint=pow(saturate(dot(reflect(ray,n),f.key.xyz)),32.);
+        let sunlight=.22*saturate(dot(n,f.key.xyz))+.28*glint;
         return FragmentVertex(f.vp*vec4f(world,1.),vec2f(sky_fill,sunlight),vec4f(info.xyz,axis.w),world.y);
     }
     let projected=axis.xyz-ray*dot(ray,axis.xyz);
@@ -88,7 +93,7 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
 @fragment fn burst(v:FragmentVertex)->@location(0) vec4f {
     if(v.height<0.){discard;}
     if(v.info.z==2.){
-        let metal=vec3f(.58,.76,.94)*v.local.x+warm*v.local.y;
+        let metal=vec3f(.58,.76,.94)*v.local.x*f.ambient.rgb+warm*f.light.rgb*v.local.y;
         return vec4f(metal,v.info.w);
     }
     let uv=v.local;
@@ -111,7 +116,7 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
     }
     if(kind==5. || kind==6.){
         let glint=pow(abs(sin(21.*age+seed*78.)),10.);
-        let water=vec3f(.59,.83,1.)*(.48+glint*1.15);
+        let water=vec3f(.59,.83,1.)*murk()*(.48+glint*1.15);
         let grit=vec3f(.065+.14*seed);
         let color=select(grit,water,kind==6.);
         return vec4f(color,opacity*(.32+.58*seed)*(1.-r2)*(.72+.28*uv.y));
@@ -134,7 +139,7 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
         let soot=mix(vec3f(.006,.007,.009),vec3f(.073,.079,.086),light*light);
         let mist=mix(vec3f(.21,.24,.27),vec3f(.63,.68,.71),light);
         let body=(1.-smoothstep(.06,1.,r2+.52*grain))*(1.-smoothstep(.68,1.,r2));
-        return vec4f(select(soot,mist,kind==17.),opacity*(1.-exp(-body*select(2.1,1.48,kind==17.))));
+        return vec4f(select(soot,mist,kind==17.)*murk(),opacity*(1.-exp(-body*select(2.1,1.48,kind==17.))));
     }
     if(kind==14.){
         let soot=mix(vec3f(.009,.012,.018),vec3f(.18,.169,.16),light*light);

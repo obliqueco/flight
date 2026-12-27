@@ -28,7 +28,18 @@ export const weatherConfig = {
   windTop: 2900,
   soak: 10,
   dry: 80,
-  strikes: { gap: 2.5, near: 1400, far: 7500, ahead: 0.75, spread: 0.9 },
+  // Most lightning lands ahead, where it can be seen. From above the clouds it
+  // has to be farther away to stay in view, so its distance grows with height.
+  strikes: {
+    gap: 2.5,
+    near: 1800,
+    far: 7500,
+    ahead: 0.85,
+    spread: 0.55,
+    above: 2000,
+    reach: 1.1,
+    limit: 17000,
+  },
 };
 
 export const weatherModes = [
@@ -84,7 +95,7 @@ export class Sky implements Wind {
   }
 
   /** Advance the weather and report any lightning. */
-  step(seconds: number): Strike | undefined {
+  step(seconds: number, altitude = 0): Strike | undefined {
     const c = weatherConfig;
     this.clock += seconds;
     this.elapsed += seconds;
@@ -102,11 +113,12 @@ export class Sky implements Wind {
     )
       return;
     this.quiet = 0;
-    const { near, far, ahead, spread } = c.strikes;
+    const { near, far, ahead, spread, above, reach: rise, limit } = c.strikes;
+    const lift = rise * Math.max(0, altitude - above);
     const reach = this.random() < ahead ? spread : Math.PI;
     return {
       offset: (2 * this.random() - 1) * reach,
-      distance: near + (far - near) * this.random(),
+      distance: Math.min(limit, near + (far - near) * this.random() + lift),
     };
   }
 
@@ -145,11 +157,17 @@ export function rainAt(rain: number, altitude: number) {
   return rain * (1 - Math.max(0, Math.min(1, dry)));
 }
 
+/** How far above the storm this altitude is, from 0 in it to 1 clear of it. */
+export function aboveStorm(altitude: number) {
+  const { windBase, windTop } = weatherConfig;
+  const x = (altitude - windBase) / (windTop - windBase);
+  return Math.max(0, Math.min(1, x));
+}
+
 /** Wind at this altitude. Above the clouds it is as calm as on a clear day. */
 export function windAt({ north, east, gust }: Wind, altitude: number): Wind {
-  const { windBase, windTop, skies } = weatherConfig;
-  const x = (altitude - windBase) / (windTop - windBase);
-  const above = Math.max(0, Math.min(1, x));
+  const { skies } = weatherConfig;
+  const above = aboveStorm(altitude);
   const speed = Math.hypot(north, east);
   const calm = Math.min(1, skies.clear.wind / Math.max(speed, 0.001));
   const scale = 1 + (calm - 1) * above;

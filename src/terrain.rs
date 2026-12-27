@@ -290,26 +290,6 @@ impl Terrain {
         }
         vertical
     }
-    pub fn relief(&self) -> Vec<u8> {
-        let mut map = vec![0; SIZE * SIZE * 2];
-        let mut horizon = [0_f32; SIZE];
-        for row in 0..2 * SIZE {
-            let z = row % SIZE;
-            let mut next = [0_f32; SIZE];
-            for x in 0..SIZE {
-                let height = self.at(x, z);
-                let shadow = 0.5 * (horizon[x] + horizon[(x + 1) % SIZE]) - CELL * 0.32;
-                next[x] = shadow.max(height);
-                if row >= SIZE {
-                    let i = 2 * index(x, z);
-                    map[i] = ((24. - height) * 2.).clamp(0., 255.) as u8;
-                    map[i + 1] = (shadow / 8.).clamp(0., 255.) as u8;
-                }
-            }
-            horizon = next;
-        }
-        map
-    }
 }
 
 #[cfg(test)]
@@ -366,25 +346,6 @@ mod tests {
             }
         }
         assert!(beaches > 150 && shallows > 150, "{beaches} {shallows}");
-    }
-
-    #[test]
-    fn relief_keeps_depth_and_casts_shadows_across_both_seams() {
-        let mut terrain = Terrain {
-            grid: vec![0.; SIZE * SIZE],
-            hostiles: false,
-        };
-        terrain.grid[index(SIZE - 1, SIZE - 1)] = 128.;
-        terrain.grid[index(0, SIZE - 1)] = 128.;
-        terrain.grid[index(3, 3)] = -20.;
-        let map = terrain.relief();
-        let shadow = |x, z| map[2 * index(x, z) + 1];
-        assert_eq!(map[2 * index(3, 3)], 88);
-        assert_eq!(map[2 * index(0, SIZE - 1)], 0);
-        assert_eq!(shadow(SIZE - 1, 0), 15);
-        assert!(shadow(0, 0) > 0);
-        assert_eq!(shadow(1, 0), 0);
-        assert_eq!(shadow(SIZE - 1, 32), 0);
     }
 
     #[test]

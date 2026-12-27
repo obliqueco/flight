@@ -126,7 +126,7 @@ fn fuel(p:vec3f,curl:vec3f,members:u32)->vec2f {
                 let energy=min(1.08,field.y/(.59+.59*field.y));
                 let heat=max(0.,energy*(.73+.96*detail.x+.92*turbulence+.97*(lace.g-.5))-.14);
                 let lit=saturate(.6+.72*(eddy.r-.5)+1.1*(billow.g-.5)-.47*density);
-                let soot=mix(vec3f(.009,.012,.017),vec3f(.169,.165,.158),lit*lit)+detail.z*.42;
+                let soot=mix(vec3f(.009,.012,.017),vec3f(.169,.165,.158),lit*lit)*murk()+detail.z*.42;
                 let red=vec3f(1.49,.076,.003)*smoothstep(.13,.68,heat);
                 let gold=vec3f(2.65,.92,.049)*smoothstep(.61,1.19,heat);
                 let white=vec3f(1.84,1.24,.53)*smoothstep(1.18,1.88,heat);
