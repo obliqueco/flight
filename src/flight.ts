@@ -587,14 +587,10 @@ export class Flight {
       const oldBank = this.bank;
       const oldPitch = this.pitch;
       const oldHeading = this.heading;
-      // A severed control run disables that aileron even if the spar holds.
-      const available = Number(this.leftWing < 3) + Number(this.rightWing < 3);
-      const area = 2 - c.wingLoss[this.leftWing] - c.wingLoss[this.rightWing];
-      const linkage = area > 0 ? Math.min(1, available / area) : 0;
       this.read(
         this.module._step(
           pitch,
-          response(r) * roll * linkage,
+          response(r) * roll,
           this.deck === "ready" || this.deck === "launch"
             ? 0
             : response(y) * c.rudder,

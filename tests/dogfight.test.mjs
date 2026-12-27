@@ -91,6 +91,49 @@ test("losing both wings descends to actual contact, with more time from higher u
   assert.equal(flight.crashed, false);
 });
 
+test("a jet with no wings has too little roll control to stay level", () => {
+  function rock(damage) {
+    const world = damagedFlight(damage, 6000);
+    // A small knock, as a gust would give.
+    const knock = Float32Array.of(0, 1, 0, 1, 0);
+    for (let i = 0; i < 240; i++) flight.advance(1 / 120, knock, world);
+    const power = Float32Array.of(0, 0, 0, 1, 0);
+    let bank = 0;
+    for (let i = 0; i < 2400 && !flight.crashed; i++) {
+      flight.advance(1 / 120, power, world);
+      if (i > 600) bank = Math.max(bank, Math.abs(flight.bank));
+    }
+    return { bank, altitude: flight.altitude };
+  }
+  const whole = rock(0);
+  const torn = rock(4 | (4 << 8));
+  assert.ok(whole.bank < 0.05, `${whole.bank}`);
+  assert.ok(torn.bank > 0.25, `${torn.bank}`);
+  assert.ok(torn.altitude < whole.altitude - 800);
+});
+
+test("one wing flies fast but rolls away near normal landing speeds", () => {
+  function slowest(damage) {
+    const world = damagedFlight(damage, 6000);
+    const start = flight.altitude;
+    for (let i = 0; i < 600; i++) flight.advance(1 / 120, axes, world);
+    assert.ok(Math.abs(flight.bank) < 0.6, "holds at speed");
+    const idle = Float32Array.of(0, 0, 0, -1, 0);
+    for (let i = 0; i < 9600 && flight.knots > 190; i++) {
+      const climb = (start - flight.altitude) / 800 + flight.alpha;
+      flight.aim[1] = Math.max(-0.1, Math.min(0.25, climb));
+      flight.advance(1 / 120, idle, world);
+      if (Math.abs(flight.bank) > 1.3) break;
+    }
+    return flight.knots;
+  }
+  assert.ok(slowest(0) <= 190);
+  for (const damage of [4, 4 << 8]) {
+    const knots = slowest(damage);
+    assert.ok(knots > 240 && knots < 310, `${knots} kt`);
+  }
+});
+
 test("combat cues retain callsigns and missile feedback with or without audio data", () => {
   assert.equal(actionFor({ code: "Digit4" }), "dogfight");
   assert.equal(actionFor({ code: "Digit5", ctrlKey: true }), "cannon");

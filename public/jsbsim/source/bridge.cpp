@@ -190,6 +190,10 @@ step(double pitch, double roll, double yaw, double throttle, double flap,
   sim->SetPropertyValue("damage/lift-scale", 1. - 0.94 * loss);
   sim->SetPropertyValue("damage/asymmetry", right_loss - left_loss);
   sim->SetPropertyValue("damage/drag", 0.085 * loss);
+  // A badly torn wing loses its aileron. The tail still rolls the jet a little.
+  const double ailerons = ((left_loss < 0.4) + (right_loss < 0.4)) * 0.5;
+  sim->SetPropertyValue("damage/roll-control", 0.15 + 0.85 * ailerons);
+  sim->SetPropertyValue("damage/roll-damping", 1. - 0.85 * loss);
   sim->SetPropertyValue("fcs/turn-lift", turn_lift);
   sim->GetWinds()->SetWindNED(north / 0.3048, east / 0.3048, -up / 0.3048);
   sim->GetPropagate()->SetTerrainElevation(ground / 0.3048);
@@ -209,7 +213,7 @@ step(double pitch, double roll, double yaw, double throttle, double flap,
   sim->SetPropertyValue("external_reactions/deck/magnitude", force);
   auto controls = sim->GetFCS();
   controls->SetDeCmd(-pitch);
-  controls->SetDaCmd(roll * (1. - loss));
+  controls->SetDaCmd(roll);
   controls->SetDrCmd(-yaw);
   controls->SetThrottleCmd(0, throttle);
   updateIgnition(failed);

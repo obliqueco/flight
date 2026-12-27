@@ -327,6 +327,8 @@
   <property value="1">damage/lift-scale</property>
   <property>damage/drag</property>
   <property>damage/asymmetry</property>
+  <property value="1">damage/roll-control</property>
+  <property value="1">damage/roll-damping</property>
   <property>fcs/turn-lift</property>
 
   <channel name="Flaps">
@@ -1370,7 +1372,7 @@
     <product>
      <property>aero/coefficient/CLDh</property>
      <property>damage/asymmetry</property>
-     <value>3.2</value>
+     <value>6</value>
     </product>
    </function>
    <function name="aero/coefficient/Clb">
@@ -1423,6 +1425,7 @@
    <function name="aero/coefficient/Clp">
     <description>Roll_moment_due_to_roll_rate_(roll_damping)</description>
     <product>
+     <property>damage/roll-damping</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>metrics/bw-ft</property>
@@ -1477,6 +1480,7 @@
    <function name="aero/coefficient/Clda">
     <description>Roll_moment_due_to_aileron</description>
     <product>
+     <property>damage/roll-control</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>metrics/bw-ft</property>
@@ -1505,6 +1509,7 @@
    <function name="aero/coefficient/Clda_M">
     <description>Change_in_Roll_moment_due_to_aileron_due_to_mach</description>
     <product>
+     <property>damage/roll-control</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>metrics/bw-ft</property>
@@ -1777,6 +1782,7 @@
    <function name="aero/coefficient/Cnda_M">
     <description>Change_in_Yaw_moment_due_to_aileron_due_to_mach</description>
     <product>
+     <property>damage/roll-control</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>metrics/bw-ft</property>
@@ -1797,6 +1803,7 @@
    <function name="aero/coefficient/Cnda">
     <description>Yaw_moment_due_to_aileron</description>
     <product>
+     <property>damage/roll-control</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>metrics/bw-ft</property>
