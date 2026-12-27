@@ -45,10 +45,10 @@ struct RockLeaf {
         normal=normalize(normal+detail*.53*vec3f(stone.normal.x,0.,-stone.normal.y));
         rough=mix(rough,stone.arm.g,detail);
     }
-    let wet=1.-smoothstep(1.,6.,v.world.y);
+    let wet=max(1.-smoothstep(1.,6.,v.world.y),.7*f.sky.z);
     color*=1.-.47*wet;
     let beam=direct_light(v.world)*aircraft_shadow(v.world+.03*normal);
-    let fill=vec3f(.29,.4,.56)*(.57+.43*normal.y);
+    let fill=vec3f(.29,.4,.56)*(.57+.43*normal.y)*skylight(v.world.y);
     let rgb=color*fill+beam*sunlight_brdf(color,normal,view,max(.24,rough-.35*wet),0.,saturate(dot(normal,sun)));
     return ScenePixel(vec4f(composite(rgb,v.clip.xy/vec2f(f.right.w,f.up.w),dist),0.),1./v.clip.w);
 }

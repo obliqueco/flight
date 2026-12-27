@@ -2,9 +2,11 @@ use crate::{view::View, world::wrap};
 use glam::{Vec2, Vec3};
 use std::collections::VecDeque;
 
-pub const MAX_MARKS: usize = 144;
+pub const MAX_MARKS: usize = 240;
 pub type Instance = [f32; 8];
 const GLASS: f32 = 1.;
+const TRACK_DRYING: f32 = 1.5;
+const SHORTEST_TRACK: f32 = 0.006;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Material {
@@ -16,6 +18,8 @@ struct Mark {
     material: Material,
     uv: Vec2,
     velocity: Vec2,
+    /// Where the wet track behind a running drop ends.
+    tail: Vec2,
     radius: f32,
     age: f32,
     lifetime: f32,
@@ -67,6 +71,7 @@ impl Lens {
                 }
                 mark.velocity = mark.velocity.lerp(flow, drag);
                 mark.uv += mark.velocity * dt / scale;
+                mark.tail = mark.tail.lerp(mark.uv, 1. - (-dt * TRACK_DRYING).exp());
                 mark.age < mark.lifetime && (mark.uv - 0.5).abs().max_element() < 0.6
             });
         }
@@ -121,6 +126,7 @@ impl Lens {
             self.marks.push_back(Mark {
                 material,
                 uv: uv + offset / Vec2::new(self.aspect, 1.),
+                tail: uv + offset / Vec2::new(self.aspect, 1.),
                 velocity: (slide + offset * 1.5) * if wet { 1. } else { 0.24 },
                 radius: radius * size,
                 age: 0.,
@@ -128,6 +134,42 @@ impl Lens {
                 seed: k,
             });
         }
+    }
+
+    /// Land a raindrop somewhere on the glass.
+    pub fn bead(&mut self, x: f32, y: f32, seed: f32) {
+        // Mostly fine beads, with a few drops heavy enough to run.
+        self.deposit(
+            Material::Water,
+            Vec2::new(x, y),
+            Vec3::NEG_Z * 20.,
+            seed * seed,
+        );
+    }
+
+    /// Tracks left on the glass by drops that are running.
+    pub fn tracks(&self, output: &mut [Instance; MAX_MARKS]) -> usize {
+        let scale = Vec2::new(self.aspect, 1.);
+        let mut count = 0;
+        for mark in &self.marks {
+            let track = (mark.uv - mark.tail) * scale;
+            if mark.material != Material::Water || track.length() < SHORTEST_TRACK {
+                continue;
+            }
+            let fade = ((1. - mark.age / mark.lifetime) * 2.4).min(1.);
+            output[count] = [
+                mark.uv.x,
+                mark.uv.y,
+                mark.radius * 0.6,
+                fade,
+                track.x,
+                track.y,
+                mark.seed,
+                2.,
+            ];
+            count += 1;
+        }
+        count
     }
 
     pub fn instances(&self, output: &mut [Instance; MAX_MARKS]) -> usize {
@@ -210,6 +252,9 @@ mod tests {
         let mut before = [[0.; 8]; MAX_MARKS];
         let mut after = before;
         assert_eq!(lens.instances(&mut before), 2);
+        assert_eq!(lens.tracks(&mut after), 1);
+        assert!(after[0][5] > 0.);
+        after = [[0.; 8]; MAX_MARKS];
         advance(&mut lens, 0.);
         lens.instances(&mut after);
         assert_eq!(before, after);
@@ -223,5 +268,8 @@ mod tests {
         assert!(after.iter().flatten().all(|v| v.is_finite()));
         advance(&mut lens, 12.);
         assert!(lens.marks.is_empty());
+        lens.bead(0.2, 0.8, 0.9);
+        assert_eq!(lens.marks[0].uv, Vec2::new(0.2, 0.8));
+        assert_eq!(lens.marks[0].material, Material::Water);
     }
 }

@@ -60,3 +60,50 @@ test("the nose view muffles the exhaust and sideslip moves the wind", () => {
   assert.ok(right.pan > 0 && right.pan === -left.pan);
   assert.deepEqual(left.layers, right.layers);
 });
+
+test("ground alerts escalate immediately, respect cooldown and stop on reset", async (t) => {
+  const { proximitySounds } = await import("../src/audio.ts");
+  const calls = [];
+  class Node {
+    constructor(_, options) {
+      Object.assign(this, options);
+    }
+    connect(target) {
+      return target;
+    }
+    start() {
+      calls.push(this.buffer.name);
+    }
+    stop() {
+      calls.push("stop");
+    }
+  }
+  globalThis.AudioBufferSourceNode = Node;
+  globalThis.GainNode = Node;
+  t.after(() => {
+    delete globalThis.AudioBufferSourceNode;
+    delete globalThis.GainNode;
+  });
+  const ctx = { currentTime: 0 };
+  const warnings = proximitySounds(
+    ctx,
+    {},
+    { name: "terrain", duration: 1.26 },
+    { name: "pull", duration: 1.52 },
+  );
+  warnings.update(1);
+  ctx.currentTime = 0.25;
+  warnings.update(1);
+  warnings.update(2);
+  assert.deepEqual(calls, ["terrain", "stop", "pull"]);
+  ctx.currentTime = 1;
+  warnings.update(0);
+  ctx.currentTime = 1.1;
+  warnings.update(2);
+  assert.equal(calls.length, 3);
+  ctx.currentTime = 2;
+  warnings.update(2);
+  warnings.reset();
+  warnings.update(1);
+  assert.deepEqual(calls.slice(3), ["stop", "pull", "stop", "terrain"]);
+});

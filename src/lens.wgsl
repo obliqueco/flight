@@ -120,6 +120,15 @@ struct Deposit {
 @vertex fn mark_bounds(@builtin(vertex_index) i:u32,@location(0) center:vec4f,
                        @location(1) flow:vec4f)->Deposit {
     let size=vec2f(textureDimensions(hdr));
+    if(flow.w==2.){
+        // The wet track behind a running drop. Flow holds its whole length.
+        let q=corner(i);
+        let long=max(.0001,length(flow.xy));
+        let ahead=flow.xy/long;
+        let offset=-.5*(1.-q.x)*flow.xy+q.y*center.z*vec2f(-ahead.y,ahead.x);
+        let uv=center.xy+offset*size.y/size;
+        return Deposit(vec4f((uv-.5)*vec2f(2.,-2.),0.,1.),q,center.zw,flow,vec2f(-ahead.y,ahead.x));
+    }
     let p=corner(i)*1.65;
     let uv=center.xy+p*center.z*size.y/size;
     let key=vec2f(dot(sun,normalize(f.right.xyz)),-dot(sun,normalize(f.up.xyz))-.56);
@@ -138,6 +147,16 @@ struct Deposit {
     let ripple=noise(p*2.6+seed*151.)-.5;
     let r=length(p);
     let fade=v.size.y;
+    if(v.flow.w==2.){
+        let taper=.5+.5*v.local.x;
+        let broken=smoothstep(.2,.5,noise(vec2f(taper*length(flow)*60.,seed*77.))+.35*taper);
+        let across=v.local.y/max(.15,.35+.65*taper);
+        if(abs(across)>=1.){discard;}
+        let bent=filtered(rendered(uv-v.key*across*v.size.x*2.2*size.y/size));
+        let shine=.10*(1.-across*across)-.15*across*across;
+        let cover=(1.-pow(across,4.))*(.25+.75*taper)*broken*fade*.95;
+        return vec4f((bent+shine)*cover*vignette(uv),cover);
+    }
     if(v.flow.w==0.){
         let grain=noise(p*4.+seed*91.);
         let edge=r+.16*ripple;

@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import {
     ArrowUpDown,
+    CloudRain,
     Crosshair,
     Gauge,
     Monitor,
@@ -11,6 +12,7 @@
     VolumeX,
     X,
   } from "lucide-svelte";
+  import { weatherModes } from "./weather";
   import { defaults, presets, type Quality } from "./settings";
 
   let {
@@ -122,6 +124,12 @@
         role="switch"
         bind:checked={settings.invertPitch}
       />
+    </label>
+    <label class="option">
+      <CloudRain />Weather
+      <select bind:value={settings.weather}>
+        {#each weatherModes as mode (mode)}<option>{mode}</option>{/each}
+      </select>
     </label>
     <label class="option">
       <Gauge />Show FPS
@@ -249,7 +257,8 @@
     margin: 0;
   }
   .presets label:has(:focus-visible),
-  input:focus-visible {
+  input:focus-visible,
+  select:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -302,6 +311,18 @@
     width: 9px;
     height: 20px;
     border-radius: 2px;
+  }
+  select {
+    margin-left: auto;
+    height: 32px;
+    padding: 0 8px;
+    border: var(--border);
+    border-radius: 3px;
+    background: #1c2a36;
+    color: white;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
   }
   output {
     color: var(--muted);

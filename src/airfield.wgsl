@@ -12,7 +12,7 @@ fn runway_number(p:vec2f,north:bool,aa:f32)->f32{
     return max(horizontal,select(vertical,0.,missing));
 }
 
-fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec3f{
+fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
     let footprint=max(length(px),length(py));
     let x=abs(p.x);
     let end=f.field.y-abs(p.y);
@@ -31,7 +31,7 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec3f{
     var lights=vec3f(0);
     let paved=runway || taxiway || (x<43. && end> -76.);
     if(f.eye.y<0.){
-        return land_light(select(vec3f(.11,.12,.02),vec3f(.1),paved),vec3f(0,1,0),beam);
+        return vec4f(land_light(select(vec3f(.11,.12,.02),vec3f(.1),paved),vec3f(0,1,0),beam,10.),0.);
     }
     if(paved){
         let grit=ground(p/2.7,6,px.xz/2.7,py.xz/2.7);
@@ -100,5 +100,6 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec3f{
         lights=select(vec3f(.08,1.6,.42),vec3f(2.,.06,.03),view.z*p.y<0.)*stripe(lamp,.25,aa);
     }
     let normal=normalize(vec3f(tilt.x,1.,-tilt.y));
-    return lights+base*vec3f(.29,.40,.56)+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,sun)));
+    let color=lights+base*vec3f(.29,.40,.56)*skylight(10.)+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,sun)));
+    return vec4f(color,select(0.,1.,paved));
 }

@@ -1,5 +1,6 @@
 import type { Flight } from "./flight";
 import type { WeaponState } from "./weapons";
+import { rainAt, windAt, type Sky, type Strike } from "./weather.ts";
 
 const unit = (value: number) => Math.min(1, Math.max(0, value));
 
@@ -597,12 +598,34 @@ function cannonLoop(ctx: AudioContext, output: AudioNode) {
 }
 
 async function weaponSounds(ctx: AudioContext, output: GainNode) {
-  const [lock, launch, impact, burn, flames] = await Promise.all(
-    ["seeker", "rail-launch", "deck-blast", "rocket-burn", "deck-fire"].map(
-      (name) => loadClip(ctx, name),
-    ),
+  const [lock, launch, impact, burn, flames, latch] = await Promise.all(
+    [
+      "seeker",
+      "rail-launch",
+      "deck-blast",
+      "rocket-burn",
+      "deck-fire",
+      "latch",
+    ].map((name) => loadClip(ctx, name)),
   );
   const active = new Set<AudioBufferSourceNode>();
+  let nextWarning = 0;
+  function warn(phase: number, metres: number, now: number) {
+    const urgent = phase === 3;
+    const tone = new OscillatorNode(ctx, {
+      frequency: urgent ? 1160 : phase === 2 ? 920 : 720,
+    });
+    const envelope = new GainNode(ctx, { gain: 0 });
+    const end = now + (phase === 2 ? 0.22 : 0.09);
+    envelope.gain.linearRampToValueAtTime(urgent ? 0.09 : 0.055, now + 0.008);
+    envelope.gain.linearRampToValueAtTime(0, end);
+    tone.connect(envelope).connect(output);
+    tone.start(now);
+    tone.stop(end);
+    nextWarning =
+      now +
+      (urgent ? 0.15 + 0.19 * unit(metres / 1500) : phase === 2 ? 0.36 : 0.65);
+  }
   const direction = new StereoPannerNode(ctx);
   const fireDirection = new StereoPannerNode(ctx);
   const motor = sampleLoop(ctx, burn, 4, direction);
@@ -643,6 +666,11 @@ async function weaponSounds(ctx: AudioContext, output: GainNode) {
   return {
     update(state: WeaponState, before: WeaponState) {
       const now = ctx.currentTime;
+      if (
+        state.threat &&
+        (state.threat.phase !== before.threat?.phase || now >= nextWarning)
+      )
+        warn(state.threat.phase, state.threat.metres, now);
       gun.level.gain.setTargetAtTime(state.spool * 0.38, now, 0.022);
       gun.source.playbackRate.setTargetAtTime(
         0.42 + state.spool * 0.58,
@@ -672,16 +700,20 @@ async function weaponSounds(ctx: AudioContext, output: GainNode) {
           launch,
           0.71,
           state.fired % 2 ? -0.44 : 0.44,
-          1.04 - 0.019 * state.fired,
+          1.04 - 0.019 * (state.fired % 4),
         );
       }
+      if (state.flares < before.flares) play(launch, 0.34, 0, 2.3);
+      if (state.chaff < before.chaff) play(launch, 0.2, 0, 3.2);
+      if (state.decoyed > before.decoyed) play(lock, 0.2, 0, 1.4);
+      if (state.serviced > before.serviced) play(latch, 0.4, 0);
       if (state.impacts > before.impacts) {
         const gain = 0.56 / Math.sqrt(1 + state.distance / 770);
         play(
           impact,
           gain,
           state.pan,
-          1.035 - 0.023 * state.impacts,
+          1.035 - 0.023 * (state.impacts % 4),
           state.distance,
         );
       }
@@ -697,7 +729,208 @@ async function weaponSounds(ctx: AudioContext, output: GainNode) {
   };
 }
 
+const speedOfSound = 340;
+
+/** Thunder lags the flash and loses its sharp crack with distance. */
+export function thunderMix(distance: number) {
+  return {
+    delay: distance / speedOfSound,
+    gain: 0.95 / (1 + distance / 2600),
+    crack: 0.6 * Math.exp(-distance / 1300),
+    cutoff: 180 + 5200 * Math.exp(-distance / 1700),
+  };
+}
+
+function rainNoise(samples: Float32Array, rate: number) {
+  let low = 0;
+  let drop = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const noise = 2 * Math.random() - 1;
+    low += (noise - low) * 0.12;
+    if (Math.random() < 420 / rate) drop = 0.25 + 0.6 * Math.random();
+    drop *= 1 - 520 / rate;
+    samples[i] = 0.28 * (noise - low) + drop * noise;
+  }
+}
+
+function rumbleNoise(samples: Float32Array, rate: number) {
+  const claps = [0, 0.35, 0.9, 1.7, 2.6].map((at) => ({
+    at: at * (0.8 + 0.4 * Math.random()),
+    size: 0.5 + 0.5 * Math.random(),
+  }));
+  let low = 0;
+  let deep = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / rate;
+    low += (2 * Math.random() - 1 - low) * 0.09;
+    deep += (low - deep) * 0.05;
+    let level = 0.35 * Math.exp(-0.5 * t);
+    for (const { at, size } of claps)
+      if (t > at)
+        level += size * Math.min(1, (t - at) * 14) * Math.exp(-(t - at) * 1.9);
+    const fade = Math.min(1, (samples.length - i) / rate);
+    samples[i] = Math.tanh((low * 1.7 + deep * 7) * level) * fade;
+  }
+}
+
+async function weatherSounds(ctx: AudioContext, output: GainNode) {
+  const buffer = (
+    seconds: number,
+    fill: (samples: Float32Array, rate: number) => void,
+  ) => {
+    const result = ctx.createBuffer(
+      1,
+      Math.ceil(seconds * ctx.sampleRate),
+      ctx.sampleRate,
+    );
+    fill(result.getChannelData(0), ctx.sampleRate);
+    return result;
+  };
+  const muffle = new BiquadFilterNode(ctx, { type: "lowpass" });
+  muffle.connect(output);
+  const rain = sampleLoop(ctx, buffer(5.5, rainNoise), 5, muffle);
+  const gale = sampleLoop(ctx, await loadClip(ctx, "wind"), 17, output);
+  const rumbles = [0, 1, 2].map(() => buffer(7, rumbleNoise));
+  const crack = buffer(0.5, (samples, rate) => {
+    for (let i = 0; i < samples.length; i++)
+      samples[i] = (2 * Math.random() - 1) * Math.exp((-11 * i) / rate);
+  });
+  const active = new Set<AudioBufferSourceNode>();
+  let next = 0;
+
+  return {
+    update(sky: Sky, altitude: number, speed: number, inside: boolean) {
+      const now = ctx.currentTime;
+      const falling = rainAt(sky.rain, altitude);
+      // Drops hit harder, and more often, the faster the jet meets them.
+      const rush = unit(speed / 300);
+      muffle.frequency.setTargetAtTime(inside ? 1900 : 9000, now, 0.1);
+      rain.level.gain.setTargetAtTime(
+        Math.sqrt(falling) * (0.2 + 0.18 * rush),
+        now,
+        0.4,
+      );
+      rain.source.playbackRate.setTargetAtTime(0.85 + 0.4 * rush, now, 0.4);
+      const air = windAt(sky, altitude);
+      const wind = Math.hypot(air.north, air.east);
+      gale.level.gain.setTargetAtTime(
+        (inside ? 0.12 : 0.3) * unit((wind - 6) / 16) * (1 - 0.7 * rush),
+        now,
+        0.6,
+      );
+      gale.source.playbackRate.setTargetAtTime(0.6 + wind / 60, now, 0.6);
+    },
+    thunder({ distance, offset }: Strike) {
+      const { delay, gain, crack: sharp, cutoff } = thunderMix(distance);
+      const pan = new StereoPannerNode(ctx, { pan: 0.7 * Math.sin(offset) });
+      pan.connect(output);
+      const play = (clip: AudioBuffer, level: number, frequency: number) => {
+        const source = new AudioBufferSourceNode(ctx, {
+          buffer: clip,
+          playbackRate: 0.85 + 0.3 * Math.random(),
+        });
+        source
+          .connect(new BiquadFilterNode(ctx, { type: "lowpass", frequency }))
+          .connect(new GainNode(ctx, { gain: level }))
+          .connect(pan);
+        active.add(source);
+        source.onended = () => active.delete(source);
+        source.start(ctx.currentTime + delay);
+      };
+      play(rumbles[next++ % rumbles.length], gain, cutoff);
+      if (sharp > 0.03) play(crack, sharp, 9000);
+    },
+    silence() {
+      const now = ctx.currentTime;
+      rain.level.gain.setTargetAtTime(0, now, 0.012);
+      gale.level.gain.setTargetAtTime(0, now, 0.012);
+    },
+    reset() {
+      this.silence();
+      for (const source of active) source.stop();
+      active.clear();
+    },
+  };
+}
+
+export function proximitySounds(
+  ctx: AudioContext,
+  output: GainNode,
+  terrain: AudioBuffer,
+  pullUp: AudioBuffer,
+) {
+  let current: AudioBufferSourceNode | undefined;
+  let level = 0;
+  let nextCall = 0;
+  let nextTraffic = 0;
+  let clearSince: number | undefined;
+
+  function stop() {
+    current?.stop();
+    current = undefined;
+  }
+
+  return {
+    update(alert: number, trafficPan?: number) {
+      const now = ctx.currentTime;
+      if (!alert) {
+        clearSince ??= now;
+        if (now - clearSince > 0.6) {
+          level = 0;
+          nextCall = 0;
+        }
+      } else {
+        clearSince = undefined;
+        const urgent = alert === 2;
+        if (
+          now >= nextCall ||
+          (urgent && level !== 2 && current?.buffer !== pullUp)
+        ) {
+          stop();
+          const buffer = urgent ? pullUp : terrain;
+          const source = new AudioBufferSourceNode(ctx, { buffer });
+          source
+            .connect(new GainNode(ctx, { gain: urgent ? 1.25 : 0.68 }))
+            .connect(output);
+          source.start();
+          current = source;
+          source.onended = () => {
+            if (current === source) current = undefined;
+          };
+          nextCall = now + (urgent ? buffer.duration + 0.16 : 6);
+        }
+        level = alert;
+      }
+      if (trafficPan !== undefined && now >= nextTraffic && !alert) {
+        const pan = new StereoPannerNode(ctx, { pan: trafficPan });
+        pan.connect(output);
+        for (const delay of [0, 0.14]) {
+          const start = now + delay;
+          const tone = new OscillatorNode(ctx, {
+            frequency: 520,
+            type: "triangle",
+          });
+          const envelope = new GainNode(ctx, { gain: 0 });
+          envelope.gain.setValueAtTime(0, start);
+          envelope.gain.linearRampToValueAtTime(0.13, start + 0.008);
+          envelope.gain.linearRampToValueAtTime(0, start + 0.105);
+          tone.connect(envelope).connect(pan);
+          tone.start(start);
+          tone.stop(start + 0.11);
+        }
+        nextTraffic = now + 1.2;
+      }
+    },
+    reset() {
+      stop();
+      level = nextCall = nextTraffic = 0;
+      clearSince = undefined;
+    },
+  };
+}
+
 export class EngineAudio {
+  private proximity?: ReturnType<typeof proximitySounds>;
   private context?: AudioContext;
   private output?: GainNode;
   private scene?: ReturnType<typeof spatialScene>;
@@ -707,6 +940,7 @@ export class EngineAudio {
     terrain: Promise<AudioBuffer>;
   };
   private impactSound?: AudioBufferSourceNode;
+  private weatherMix?: Awaited<ReturnType<typeof weatherSounds>>;
   private weaponsMix?: Awaited<ReturnType<typeof weaponSounds>>;
   private suspendTimer?: number;
   private enabled = false;
@@ -734,7 +968,9 @@ export class EngineAudio {
       this.output.gain.setTargetAtTime(master, ctx.currentTime, 0.01);
       if (volume) return this.resume();
       this.applyMix?.();
+      this.proximity?.reset();
       this.weaponsMix?.reset();
+      this.weatherMix?.silence();
       this.scene?.reset();
       this.suspendTimer = window.setTimeout(() => void ctx.suspend(), 70);
       return;
@@ -752,9 +988,12 @@ export class EngineAudio {
         water: loadClip(ctx, "water-impact"),
         terrain: loadClip(ctx, "terrain-impact"),
       };
-      const [apply, weapons] = await Promise.all([
+      const [apply, weapons, weather, terrain, pullUp] = await Promise.all([
         loadMixer(ctx, this.scene),
         weaponSounds(ctx, this.output),
+        weatherSounds(ctx, this.output),
+        loadClip(ctx, "terrain-warning"),
+        loadClip(ctx, "pull-up"),
         this.impacts.water,
         this.impacts.terrain,
         this.resume(),
@@ -762,6 +1001,8 @@ export class EngineAudio {
       if (this.context === ctx) {
         this.applyMix = apply;
         this.weaponsMix = weapons;
+        this.weatherMix = weather;
+        this.proximity = proximitySounds(ctx, this.output, terrain, pullUp);
       }
     } catch (error) {
       if (this.context !== ctx) return;
@@ -770,8 +1011,19 @@ export class EngineAudio {
     }
   }
 
-  update(flight: Flight, camera: number) {
-    if (this.active) this.applyMix?.(flightMix(flight, camera, this.onDeck));
+  update(flight: Flight, camera: number, alert = 0, trafficPan?: number) {
+    if (!this.active) return;
+    this.applyMix?.(flightMix(flight, camera, this.onDeck));
+    this.proximity?.update(alert, trafficPan);
+  }
+
+  weather(sky: Sky, flight: Flight, camera: number) {
+    if (this.active)
+      this.weatherMix?.update(sky, flight.altitude, flight.knots, camera === 1);
+  }
+
+  thunder(strike: Strike) {
+    if (this.active) this.weatherMix?.thunder(strike);
   }
 
   get active() {
@@ -789,13 +1041,16 @@ export class EngineAudio {
   }
 
   reset() {
+    this.proximity?.reset();
     this.scene?.reset();
     this.weaponsMix?.reset();
+    this.weatherMix?.reset();
     this.applyMix?.();
     this.stopImpact();
   }
 
   async impact(water: boolean, enabled: boolean) {
+    this.proximity?.reset();
     this.applyMix?.();
     if (!enabled || !this.context || !this.scene || !this.impacts) return;
     const source = this.context.createBufferSource();
@@ -820,7 +1075,9 @@ export class EngineAudio {
     this.context = undefined;
     this.output = undefined;
     this.scene = undefined;
+    this.proximity = undefined;
     this.weaponsMix = undefined;
+    this.weatherMix = undefined;
     this.impacts = undefined;
     this.applyMix = undefined;
   }

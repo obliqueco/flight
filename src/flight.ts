@@ -1,14 +1,32 @@
+import { Gusts, windAt, type Wind } from "./weather.ts";
+
 // JSBSim owns the equations of motion. These settings describe the keyboard
 // and simulation clock. The F-16 XML maps 50% lever to full dry thrust.
 export const flightConfig = {
   // Velocity toward north/east in m/s. Wind at 20 ft sets low-level
   // Dryden intensity. JSBSim severity 3 selects light turbulence aloft.
   weather: { north: -4, east: 9, wind20: 8, severity: 3 },
+  // Live weather reaches the jet gradually after a start. Wind is weaker near
+  // the surface, and gusts last longer the slower the jet crosses them.
+  // These gusts replace JSBSim's own turbulence, which is fixed at the start.
+  air: { easeSeconds: 4, surface: 0.5, depth: 300, gustMetres: 120, lift: 1.2 },
+  wingLoss: [0, 0.08, 0.22, 0.47, 1],
+  enginePower: [1, 0.78, 0.42, 0],
   hz: 120,
   maxFrameSeconds: 0.1,
   stickTravelSeconds: 0.1,
   stickReleaseSeconds: 0.075,
   centerSensitivity: 0.55,
+  mouseSensitivity: 0.4,
+  keyLead: { turn: 0.245, pitch: 0.2 },
+  bankGain: {
+    gentle: 3,
+    full: 19,
+    start: 0.085,
+    end: 0.26,
+    release: 1.15,
+    engage: 0.14,
+  },
   precisionScale: 0.32,
   pitch: 1,
   roll: 0.65,
@@ -49,6 +67,9 @@ interface Module {
     deckG: number,
     holdback: number,
     turnLift: number,
+    leftLoss: number,
+    rightLoss: number,
+    failed: number,
   ): number;
 }
 
@@ -56,6 +77,7 @@ interface World {
   ridgeWind?(east: number, north: number): number;
   groundHeight?(): number;
   caughtWire?(): number;
+  damage?(): number;
   integrity?(): number;
   setAim?(heading: number, pitch: number): void;
   track(
@@ -105,11 +127,15 @@ export class Flight {
     heading: number;
     pitch: number;
     course: number;
+    authority: number;
     yawTrim: number;
     turnLift: number;
   };
   aim?: Float32Array;
   health = 100;
+  leftWing = 0;
+  rightWing = 0;
+  engineDamage = 0;
   east = 0;
   north = 0;
   altitude = 0;
@@ -149,6 +175,10 @@ export class Flight {
   coreRpm = 0;
   ignition: "normal" | "flameout" | "relighting" = "normal";
   private weather: typeof flightConfig.weather;
+  /** Live weather. Without it, the wind stays as it was at the start. */
+  sky?: Wind;
+  private wind = { north: 0, east: 0, gust: 0 };
+  private gusts = new Gusts();
 
   constructor(module: Module, weather = flightConfig.weather) {
     this.weather = weather;
@@ -291,13 +321,22 @@ export class Flight {
     this.field = field;
     this.deck = undefined;
     this.launchTime = this.wire = 0;
-    const weather = field === undefined ? this.weather : calm;
+    const sky = this.sky && windAt(this.sky, altitudeFt * 0.3048);
+    const weather =
+      field !== undefined
+        ? calm
+        : sky
+          ? { ...calm, north: sky.north, east: sky.east }
+          : this.weather;
+    this.wind = { north: weather.north, east: weather.east, gust: 0 };
+    this.gusts.reset();
     this.ticks = 0;
     this.stick.fill(0);
     this.rollRate = this.pitchRate = this.headingRate = 0;
     this.steering = undefined;
     this.aim = undefined;
     this.health = 100;
+    this.leftWing = this.rightWing = this.engineDamage = 0;
     this.crashed = false;
     this.speedTrend = 0;
     this.flapCommand = -1;
@@ -323,6 +362,26 @@ export class Flight {
     );
   }
 
+  private breathe(ground: number) {
+    const { easeSeconds, surface, depth, gustMetres, lift } = flightConfig.air;
+    const { wind } = this;
+    if (!this.sky) return [wind.north, wind.east, 0];
+    const sky = windAt(this.sky, this.altitude);
+    const height = clamp((this.altitude - ground) / depth, 0, 1);
+    const strength = surface + (1 - surface) * height;
+    const ease = dt / easeSeconds;
+    wind.north += (sky.north * strength - wind.north) * ease;
+    wind.east += (sky.east * strength - wind.east) * ease;
+    wind.gust += (sky.gust * strength - wind.gust) * ease;
+    const speed = Math.max(40, this.knots / knotsPerMps);
+    const [u, v, w] = this.gusts.step(dt, gustMetres / speed);
+    return [
+      wind.north + u * wind.gust,
+      wind.east + v * wind.gust,
+      w * wind.gust * lift * height,
+    ];
+  }
+
   private steer(axes: Float32Array, world: World) {
     if (!this.aim || this.onGround || this.deck) {
       this.steering = undefined;
@@ -330,11 +389,30 @@ export class Flight {
     }
     const aim = this.aim;
     if (axes[0] || axes[2]) {
-      const offset = wrap(aim[0] - this.heading);
+      // Give the pilot immediate authority over each requested axis, even
+      // when the mouse sight is far away on the opposite side of the jet.
+      const lead = flightConfig.keyLead;
+      let offset = wrap(aim[0] - this.heading);
+      if (axes[2] && (offset * axes[2] < 0 || Math.abs(offset) > lead.turn)) {
+        offset = offset * axes[2] < 0 ? 0 : Math.sign(axes[2]) * lead.turn;
+        aim[0] = wrap(this.heading + offset);
+        if (this.steering)
+          this.steering.heading = this.steering.course = this.heading;
+      }
+      const elevation = aim[1] - this.pitch;
+      if (
+        axes[0] &&
+        (elevation * axes[0] < 0 || Math.abs(elevation) > lead.pitch)
+      ) {
+        aim[1] =
+          this.pitch +
+          (elevation * axes[0] < 0 ? 0 : Math.sign(axes[0]) * lead.pitch);
+        if (this.steering) this.steering.pitch = this.pitch;
+      }
       const rate = Math.min(1.15, 0.4 + Math.abs(offset) * 15);
-      aim[0] = wrap(aim[0] + nudge(axes[2], offset, 0.245, rate));
+      aim[0] = wrap(aim[0] + nudge(axes[2], offset, lead.turn, rate));
       aim[1] = clamp(
-        aim[1] + nudge(axes[0], aim[1] - this.pitch, 0.2, 0.4),
+        aim[1] + nudge(axes[0], aim[1] - this.pitch, lead.pitch, 0.4),
         -1.5,
         1.5,
       );
@@ -344,6 +422,7 @@ export class Flight {
       heading: this.heading,
       pitch: this.pitch,
       course: this.heading,
+      authority: 0,
       yawTrim: 0,
       turnLift: 0,
     });
@@ -360,7 +439,7 @@ export class Flight {
       0.32,
     );
     const vertical = target.pitch - this.pitch;
-    const wind = this.field === undefined ? this.weather : calm;
+    const wind = this.wind;
     const course = Math.atan2(this.east - wind.east, this.north - wind.north);
     const turn = clamp(
       wrap(target.course - this.heading - 0.8 * wrap(course - this.heading)) *
@@ -368,9 +447,22 @@ export class Flight {
       -0.4,
       0.4,
     );
-    const bankGain = 6 + Math.min(13, Math.abs(turn) * 180);
+    const { gentle, full, start, end } = flightConfig.bankGain;
+    const demand = Math.max(
+      Math.abs(axes[2]) * Math.min(1, Math.abs(turn) / start),
+      clamp((Math.abs(turn) - start) / (end - start), 0, 1),
+    );
+    const { engage, release } = flightConfig.bankGain;
+    target.authority +=
+      ((demand - target.authority) * dt) /
+      (demand > target.authority ? engage : release);
+    const authority = target.authority;
+    const bankGain = gentle + (full - gentle) * authority;
     const desiredBank = clamp(
-      Math.atan2(bankGain * turn, Math.max(0.3, 1 + 13 * vertical)),
+      Math.atan2(
+        bankGain * turn,
+        Math.max(1 - 0.7 * authority, 1 + 13 * vertical),
+      ),
       -1.47,
       1.47,
     );
@@ -393,7 +485,11 @@ export class Flight {
         Math.abs(right) ** 3 *
         clamp((this.knots - 180) / 120, 0, 1) *
         Math.min(1, 24200 / this.pressure) ** 1.5 *
-        (this.health / 100);
+        (1 -
+          Math.max(
+            flightConfig.wingLoss[this.leftWing],
+            flightConfig.wingLoss[this.rightWing],
+          ));
     target.turnLift += (lift - target.turnLift) * (dt / 0.095);
     return [
       clamp(pull * 8 - pitchRate * 0.35 + (1 - up) * 0.19, -0.93, 1),
@@ -408,47 +504,19 @@ export class Flight {
     ];
   }
 
-  private spin(world: World) {
-    this.aim = undefined;
-    this.throttle = this.thrust = this.coreRpm = 0;
-    this.east *= 1 - 0.11 * dt;
-    this.north *= 1 - 0.11 * dt;
-    this.climb -= (9.81 + 0.035 * this.climb) * dt;
-    this.altitude += this.climb * dt;
-    this.bank = wrap(this.bank + 3.8 * dt);
-    this.heading = wrap(this.heading + 0.62 * dt);
-    this.pitch += (-1.24 + 0.25 * Math.sin(this.bank) - this.pitch) * dt;
-    const speed = Math.hypot(this.east, this.north, this.climb);
-    this.knots = speed * knotsPerMps;
-    this.pose.set([this.heading, this.pitch, this.bank, this.climb, speed]);
-    this.pose.fill(0, 7, 12);
-    this.crashed = world.track(
-      dt,
-      this.east,
-      this.north,
-      this.altitude,
-      this.pose,
-    );
-  }
-
   advance(seconds: number, axes: Float32Array, world: World) {
     const c = flightConfig;
     this.ticks += clamp(seconds, 0, c.maxFrameSeconds) * c.hz;
     while (this.ticks >= 1 && !this.crashed) {
       this.ticks--;
       this.health = world.integrity?.() ?? 100;
-      if (this.health <= 0) {
-        this.spin(world);
-        continue;
-      }
-      const damage = 1 - this.health / 100;
+      const damage = world.damage?.() ?? 0;
+      this.leftWing = damage & 255;
+      this.rightWing = (damage >> 8) & 255;
+      this.engineDamage = (damage >> 16) & 255;
       const commands = this.steer(axes, world);
-      const { north, east } = this.field === undefined ? this.weather : calm;
       for (let i = 0; i < 3; i++)
-        this.stick[i] = pilotInput(
-          this.stick[i],
-          commands[i] * (1 - 0.46 * damage),
-        );
+        this.stick[i] = pilotInput(this.stick[i], commands[i]);
       const [p, r, y] = this.stick;
       const roll =
         this.steering && !axes[1] && !this.gearDown
@@ -456,6 +524,7 @@ export class Flight {
           : c.roll;
       const { knots, windEast, windNorth, windUp } = this;
       const ground = world.groundHeight?.() ?? this.field ?? 0;
+      const [north, east, up] = this.breathe(ground);
       let throttle = clamp(
         this.throttle + dt * axes[3] * c.throttlePerSecond,
         0,
@@ -497,25 +566,32 @@ export class Flight {
       const oldBank = this.bank;
       const oldPitch = this.pitch;
       const oldHeading = this.heading;
+      // A severed control run disables that aileron even if the spar holds.
+      const available = Number(this.leftWing < 3) + Number(this.rightWing < 3);
+      const area = 2 - c.wingLoss[this.leftWing] - c.wingLoss[this.rightWing];
+      const linkage = area > 0 ? Math.min(1, available / area) : 0;
       this.read(
         this.module._step(
           pitch,
-          (response(r) + damage * damage * 0.055) * roll,
+          response(r) * roll * linkage,
           this.deck === "ready" || this.deck === "launch"
             ? 0
             : response(y) * c.rudder,
-          Math.min(throttle, 1 - damage * 0.53),
+          Math.min(throttle, c.enginePower[this.engineDamage]),
           this.flapCommand,
           Number(this.brake),
           Number(this.gearDown),
           north,
           east,
-          world.ridgeWind?.(east, north) ?? 0,
+          up + (world.ridgeWind?.(east, north) ?? 0),
           ground,
           this.brakePressure,
           deckG,
           Number(this.deck === "ready"),
           this.steering?.turnLift ?? 0,
+          c.wingLoss[this.leftWing],
+          c.wingLoss[this.rightWing],
+          Number(this.engineDamage === 3),
         ),
       );
       this.rollRate = wrap(this.bank - oldBank) / dt;

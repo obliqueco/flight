@@ -324,6 +324,9 @@
   <property>fcs/hook-engage</property>
   <property>fcs/canopy-engage</property>
   <property>fcs/fbw-override</property>
+  <property value="1">damage/lift-scale</property>
+  <property>damage/drag</property>
+  <property>damage/asymmetry</property>
   <property>fcs/turn-lift</property>
 
   <channel name="Flaps">
@@ -933,6 +936,13 @@
   </function>
 
   <axis name="DRAG">
+   <function name="aero/coefficient/torn-drag">
+    <product>
+     <property>aero/qbar-psf</property>
+     <property>metrics/Sw-sqft</property>
+     <property>damage/drag</property>
+    </product>
+   </function>
    <function name="aero/coefficient/CDDh">
     <description>Drag_due_to_horizontal_tail_deflection</description>
     <product>
@@ -1222,6 +1232,7 @@
    <function name="aero/coefficient/CLturn">
     <description>Vector banked turn assist, 2026-12-26</description>
     <product>
+     <property>damage/lift-scale</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>fcs/turn-lift</property>
@@ -1230,6 +1241,7 @@
    <function name="aero/coefficient/CLDh">
     <description>Lift_due_to_horizontal_tail_deflection</description>
     <product>
+     <property>damage/lift-scale</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>aero/function/kCLge</property>
@@ -1257,6 +1269,7 @@
    <function name="aero/coefficient/CLDlef">
     <description>Lift_due_to_leading_edge_flap_deflection</description>
     <product>
+     <property>damage/lift-scale</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>fcs/lef-pos-rad</property>
@@ -1283,6 +1296,7 @@
    <function name="aero/coefficient/CLDflaps">
     <description>Delta_Lift_due_to_trailing_edge_flaps</description>
     <product>
+     <property>damage/lift-scale</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>fcs/flaperon-mix-rad</property>
@@ -1294,6 +1308,7 @@
    <function name="aero/coefficient/CLq">
     <description>Lift_due_to_pitch_rate</description>
     <product>
+     <property>damage/lift-scale</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>velocities/q-aero-rad_sec</property>
@@ -1321,6 +1336,7 @@
    <function name="aero/coefficient/CLq_Dsb">
     <description>Lift_due_to_pitch_rate_and_speedbrake_deflection</description>
     <product>
+     <property>damage/lift-scale</property>
      <property>aero/qbar-psf</property>
      <property>metrics/Sw-sqft</property>
      <property>velocities/q-aero-rad_sec</property>
@@ -1348,6 +1364,15 @@
   </axis>
 
   <axis name="ROLL">
+   <!-- Lost lift on the right produces a positive body roll moment.
+        CLDh is the dimensional main lift term, including alpha and qbar. -->
+   <function name="aero/coefficient/torn-roll">
+    <product>
+     <property>aero/coefficient/CLDh</property>
+     <property>damage/asymmetry</property>
+     <value>3.2</value>
+    </product>
+   </function>
    <function name="aero/coefficient/Clb">
     <description>Roll_moment_due_to_beta</description>
     <product>

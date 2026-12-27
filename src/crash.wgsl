@@ -129,6 +129,13 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
     let edge=r2+.94*grain;
     let density=(1.-smoothstep(.08,1.,edge))*(1.-smoothstep(.72,1.,r2));
     let light=clamp(.6+.26*uv.y+grain+.38*(a.r-.5),.05,1.);
+    // Airborne soot and atomized fluid scatter daylight without emitting light.
+    if(kind==16. || kind==17.){
+        let soot=mix(vec3f(.006,.007,.009),vec3f(.073,.079,.086),light*light);
+        let mist=mix(vec3f(.21,.24,.27),vec3f(.63,.68,.71),light);
+        let body=(1.-smoothstep(.06,1.,r2+.52*grain))*(1.-smoothstep(.68,1.,r2));
+        return vec4f(select(soot,mist,kind==17.),opacity*(1.-exp(-body*select(2.1,1.48,kind==17.))));
+    }
     if(kind==14.){
         let soot=mix(vec3f(.009,.012,.018),vec3f(.18,.169,.16),light*light);
         let ember=vec3f(.36,.051,.006)*exp(-3.8*age)*(1.-uv.y);

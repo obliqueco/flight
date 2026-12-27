@@ -8,6 +8,7 @@
     topAltitude: number;
     topLoad: number;
     shotDown: boolean;
+    roam: boolean;
     bandits: number;
     kills: number;
     hits: number;
@@ -15,11 +16,18 @@
 </script>
 
 <script lang="ts">
-  import { Plane, RotateCcw } from "lucide-svelte";
+  import { House, Plane, RotateCcw } from "lucide-svelte";
   import type { Start } from "./controls";
 
-  let { report, onstart }: { report: Report; onstart: (start: Start) => void } =
-    $props();
+  let {
+    report,
+    onstart,
+    onmenu,
+  }: {
+    report: Report;
+    onstart: (start: Start) => void;
+    onmenu: () => void;
+  } = $props();
 
   const whole = (value: number) => Math.round(value).toLocaleString("en-US");
   const time = $derived(
@@ -36,7 +44,13 @@
     ["Peak load", report.topLoad.toFixed(1), "g"],
     ...(report.bandits
       ? [
-          ["Fighters down", `${report.kills} / ${report.bandits}`, ""],
+          [
+            "Fighters down",
+            report.roam
+              ? String(report.kills)
+              : `${report.kills} / ${report.bandits}`,
+            "",
+          ],
           ["Cannon hits", whole(report.hits), ""],
         ]
       : []),
@@ -59,21 +73,24 @@
   </dl>
   <div class="actions">
     <button
-      class={{ primary: !report.bandits }}
+      class={{ primary: report.roam || !report.bandits }}
       onclick={() => onstart("carrier")}
     >
       <RotateCcw />Carrier launch <kbd>1</kbd>
     </button>
-    <button onclick={() => onstart("runway")}>Runway <kbd>R</kbd></button>
-    {#if !report.bandits}
-      <button onclick={() => onstart("coast")}>Coast <kbd>O</kbd></button>
+    {#if !report.roam}
+      <button onclick={() => onstart("runway")}>Runway <kbd>R</kbd></button>
+      {#if !report.bandits}
+        <button onclick={() => onstart("coast")}>Coast <kbd>O</kbd></button>
+      {/if}
+      <button
+        class={{ primary: !!report.bandits }}
+        onclick={() => onstart("dogfight")}
+      >
+        <Plane />Dogfight <kbd>4</kbd>
+      </button>
     {/if}
-    <button
-      class={{ primary: !!report.bandits }}
-      onclick={() => onstart("dogfight")}
-    >
-      <Plane />Dogfight <kbd>4</kbd>
-    </button>
+    <button onclick={onmenu}><House />Main menu</button>
   </div>
 </section>
 

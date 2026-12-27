@@ -84,7 +84,7 @@ struct LeafPixel {
     let through=.32*pow(saturate(toward_sun),4.)*texel.b;
     let side=(v.uv.x-.5)*1.35+(texel.g-.5)*1.55;
     let sunny=saturate(.24+.38*v.uv.y+side*v.lighting.z-.27*toward_sun);
-    let light=vec3f(.31,.43,.56)*(.58+.42*v.uv.y)+vec3f(2.45,1.87,1.26)*v.lighting.x*(sunny+through);
+    let light=vec3f(.31,.43,.56)*(.58+.42*v.uv.y)*skylight(v.world.y)+vec3f(2.45,1.87,1.26)*v.lighting.x*(sunny+through);
     let rgb=composite(albedo*light,v.clip.xy/vec2f(f.right.w,f.up.w),dist);
     return LeafPixel(vec4f(rgb,0.),1./v.clip.w,(1u<<count)-1u);
 }

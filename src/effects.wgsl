@@ -148,7 +148,7 @@ struct WakeVertex {
     let depth=axis.w*min(3.8,length(axis.xyz)/half_length)*smoothstep(.6,3.,info.w/point.w);
     let sunlit=direct_light(center);
     let silver=.056*phase(dot(ray,sun),.64);
-    let light=vec3f(.26,.39,.6)+vec3f(1.,.88,.74)*sunlit*(1.24+silver);
+    let light=vec3f(.26,.39,.6)*skylight(center.y)+vec3f(1.,.88,.74)*sunlit*(1.24+silver);
     return WakeVertex(clip,uv,vec4f(info.xyz,depth),light);
 }
 

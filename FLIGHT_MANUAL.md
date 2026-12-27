@@ -1,8 +1,8 @@
 # Vector flight manual
 
-A mouse and keyboard browser flight prototype. The Kestrel starts on the port catapult of CV-82 Resolute, with the engine idling and the gear down. Hold **Shift** to launch or press **4** to start a dogfight in the air. Press **H** to try the controls while the simulation is paused.
+A mouse and keyboard browser flight prototype. The main menu opens over CV-82 Resolute. Choose **Free roam** to fly from its port catapult with or without enemies, or **Scenarios** for a set start. On deck the engine idles with the gear down; hold **Shift** to launch. Press **H** to try the controls while the simulation is paused.
 
-[Quick start](README.md) · [Dogfighting](#dogfighting) · [Verify and build](#verify-and-build) · [Deployment](#deployment)
+[Quick start](README.md) · [Free roam](#free-roam) · [Dogfighting](#dogfighting) · [Verify and build](#verify-and-build) · [Deployment](#deployment)
 
 ## Run locally
 
@@ -31,16 +31,17 @@ Open the localhost URL printed by Vite. WebGPU requires localhost or HTTPS. Vite
 | V | Toggle physics telemetry, including while paused |
 | U | Hide or restore the entire interface, including while paused. Click the scene to restore it. |
 | C | Cycle Chase, Nose, Flyby, Wake, Gear and Wide views |
-| Move mouse | Steer in flight without clicking. Esc frees the pointer for the toolbar. |
-| Hold left click / 5 | Fire the 20 mm cannon |
+| Move mouse | Click the scene once to steer. Esc frees the pointer for the toolbar. |
+| Hold left click while captured / 5 | Fire the 20 mm cannon |
+| 6 / 7 | Drop flares against fighter missiles / chaff against ship missiles |
 | Right click / N | Search for a fighter or carrier near the sight, or release lock |
 | Y | Cycle the selected section of the carrier |
 | Enter | Launch one locked Kite missile |
-| I | Follow the latest missile or return to the jet |
+| I | Follow the latest missile, watch a hostile catapult launch, or return to the jet |
 | M | Toggle all sound |
 | G | Open or close settings |
 | Space / Esc | Pause or resume; return to the nearest carrier after impact. Esc closes open panels first. |
-| 1 | Line up on the nearest carrier's catapult |
+| 1 | Line up on the nearest carrier's catapult. After landing on deck, this continues the same flight; anywhere else it starts a new one. |
 | 2 / 3 | Start on final for the south / north carrier at 175 kt, gear down |
 | 4 | Start or restart an armed dogfight at 1,600 ft and 408 kt |
 | R | Restart on the runway, stopped with gear down |
@@ -52,14 +53,43 @@ Open the localhost URL printed by Vite. WebGPU requires localhost or HTTPS. Vite
 
 Both left and right Shift and Ctrl work. Holding both keeps the throttle fixed. The arrow keys remain available for pitch (↑ / ↓) and roll (← / →). Invert pitch in Settings swaps W and S as well as the vertical arrows.
 
+## Free roam
+
+Choose **Free roam**, set **Enemies** to **On** or **Off**, then **Start**. The choice is saved. You launch from CV-82 Resolute, with CV-83 Dauntless 5.6 km to the north. Pressing **1** in the air restarts free roam on the nearest friendly deck. After landing on a deck, it lines you up again and the fight carries on; any other start key leaves free roam for that scenario.
+
+- **Tell ships apart:** Friendly carriers have a blue square marker and gray livery. Hostile carriers, TC-1 Corvus to the north and TC-2 Vulture to the east, have a red diamond marker, darker hulls and red bands on the deck ends and island. Arrows point to the nearest ship of each side when it is off screen.
+- **Read the map:** The map at upper right covers 20 km and turns with your heading. Red circles mark hostile airspace, 6.5 km around each hostile carrier. Ships beyond the map sit on its rim.
+- **Cross the border:** Inside a circle, the ship can fire a guided missile every 16 seconds or so, with the usual lock and launch warnings. Within 1.5 km its deck guns open up too.
+- **Watch them launch:** A fighter waits on the hostile catapult as you approach and launches when you cross the border. Press **I** to watch from the deck edge. Each ship holds six aircraft and keeps up to three in the air.
+- **Use decoys:** You carry eight releases each of flares (**6**) and chaff (**7**). Flares draw the heat seekers fired by fighters and work best out of afterburner. Chaff draws the radar missiles fired by ships and works best when you fly across the missile's path instead of along it. The wrong type does nothing, and neither works once the missile is within 70 m. The warning shows which one to use.
+- **Rearm:** Stop on a friendly carrier or the home runway. The crew repairs the jet, then loads missiles, cannon rounds and decoys, in about 14 seconds at most. Moving off early keeps whatever is finished. Press **1** on deck to line up and launch again.
+- **Break away:** Fighters chase up to 2.5 km past the border, then return to patrol their ship. Leave them far enough behind and they land.
+- **Win:** Two Kite hits disable a carrier. It stops firing and launching, and its marker turns gray. Fighters already in the air fight on.
+
+`src/carrier.rs` lists the ships, their berths and sides in `FLEET`. `src/weapons/fleet.rs` holds the airspace radius, reload times, aircraft per ship and other rules. Ship names are in `src/weapons.ts`. `src/weapons/decoy.rs` sets the decoy stock and odds, and `src/weapons/service.rs` the time each deck job takes.
+
+## Weather
+
+Set **Weather** on the Free roam page or in Settings. The choice is saved and applies to every flight. **Changing** starts clear and runs through overcast, rain and storm and back in about seven and a half minutes. **Clear**, **Overcast**, **Rain** and **Storm** hold one sky.
+
+- **Climb out of it.** Rain stops inside the cloud layer. Above about 9,000 ft the sun is out and the air is calm, whatever the weather below.
+- **Expect a rough ride.** Storm gusts swing the load by about 1 g. The wind comes from near the bow, so landings have a strong headwind and some crosswind.
+- **Count the thunder.** It lags the flash by about three seconds per kilometre. Lightning never hits the jet.
+- **Wet surfaces** reflect the sky and take over a minute to dry.
+
+`weatherConfig` in `src/weather.ts` holds the strength of each sky, the order and length of the cycle, and the lightning. `raindrops` in `src/settings.ts` sets the number of drops for each graphics quality.
+
 ## Dogfighting
 
-Press **4** or choose **Dogfight** on the deck or pause menu to engage three Talon fighters. Other starts keep the sky clear for practice. The upper-left strip shows your airframe integrity, remaining rounds and fighters down.
+Press **4** or choose **Dogfight** under **Scenarios** to engage three Talon fighters. Other scenarios keep the sky clear for practice. The upper-left strip shows your airframe integrity, remaining rounds and fighters down.
 
-- **Steer:** Move the white ring toward your target. The jet banks and pitches to follow it. Sweep sideways in Chase to turn past the edge of the screen, or hold **A / D** to keep turning. **W / S** moves the same ring down / up. Hold **Z** for fine corrections. Dogfight captures the mouse when the browser allows it. **Esc** frees the pointer; moving over the scene still steers.
+- **Steer:** Move the white ring toward your target. The jet banks and pitches to follow it. Sweep sideways in Chase to turn past the edge of the screen, or hold **A / D** to keep turning. **W / S** moves the same ring down / up. WASD takes priority on the axis you hold, so you can turn with A/D and still pitch with the mouse. Tap the opposite key to cancel a distant target on that axis. Hold **Z** for fine corrections. Dogfight captures the mouse when the browser allows it. **Esc** frees the pointer and stops mouse steering. Click the scene to resume. If capture is unavailable, drag from the scene to steer and use **5** to fire.
 - **Shoot:** Red brackets show each fighter, its distance and health. Arrows point to contacts outside the view. Inside 1.55 km, bring the amber gun cross to the blue lead circle. When both the gun and ring are close, aim assist corrects the shot by less than 1° at the muzzle. Rounds never steer in flight. Green **Shoot** means a burst is likely to connect if the target holds its velocity. **Hit** confirms damage. Hold left click or **5** for short bursts. The cannon spins up to 100 rounds/s, with 510 rounds per sortie. Tracers show every fourth round.
 - **Lock:** Point the white ring at a fighter and press **N** or right click. Stay on it until the diamond turns green, then press **Enter** to launch. A fighter must be in the forward cone, clear of terrain and 210 m to 6.5 km away. The missile continues tracking that fighter independently after release.
-- **Survive:** The fighters pursue, break away, avoid terrain and other aircraft, and fire aimed bursts. Damage reduces control authority and available power. A destroyed jet trails smoke, spins and falls until impact. Press **4** to try again.
+- **Proximity sounds:** “Terrain, terrain” warns of low clearance or an obstacle on your projected path within seven seconds. A double whoop and “Pull up” repeat when contact is projected within 3.5 seconds. Normal gear-down approaches to the runway and carrier suppress the callouts. A separate directional double beep warns of a nearby aircraft closing on a crossing path. **M** toggles all sound.
+- **Missile warnings:** Each Talon carries one guided missile. Amber **Enemy locking on** means a fighter is acquiring you. **Enemy lock** means it can launch shortly. Red **Missile inbound** tracks the missile itself. The arrow and clock position are relative to your jet, with 12 ahead and 6 behind. The warning tone speeds up as the missile closes. Drop the decoy named in the warning, turn hard to move across its path, or use terrain to break line of sight. Once tracking breaks, the missile coasts and the warning clears.
+- **Survive:** Watch the left wing, right wing and engine warnings. The shield tracks hits. Reaching zero leaves the flight controls active. Rear engine hits reduce available thrust and can cut fuel permanently. Lower the nose to hold airspeed and glide toward a landing site. Altitude flameouts can still relight.
+- **Wing damage:** Torn skin exposes spars and cables. A critical wing loses aileron control. Pulling hard on a damaged wing, repeated hits, or clipping a wingtip on the surface can tear it away with its stores. Use **Q / E** to counter the roll, keep the speed up and make gentle corrections. Losing both wings leaves very little lift. The flight ends on impact.
 
 ## Flying from the carriers
 
@@ -72,10 +102,10 @@ Press **4** or choose **Dogfight** on the deck or pause menu to engage three Tal
 
 Press **O**, then **N**. Hold the jet steady until the amber brackets turn into a green diamond and you hear the confirmation chirp. Press **Enter** to fire and **I** to follow. The camera pulls back for impact and returns to the jet after 3.6 seconds. **2** and **3** start closer to the south and north carriers respectively.
 
-- **Loadout:** Press **Space** and choose **Armed** for two rails and two missiles per wing, or **Clean** for neither. The selection is saved. Changing loadout does not refill spent stations or remove missiles in flight. Starting a new flight rearms the jet.
+- **Loadout:** Press **Space** and choose **Armed** for two rails and two missiles per wing, or **Clean** for neither. The selection is saved. Changing loadout does not refill spent stations or remove missiles in flight; stop on a friendly deck or the runway to rearm. Starting a new flight rearms the jet.
 - **Lock:** The seeker needs 0.85 seconds with a carrier ahead, in sight and 330 m to 6.5 km away. You must be airborne and clear of the surface. Turning away breaks the lock but does not change a missile already in flight.
 - **Aim:** The diamond and range refer to the next shot. By default each launch advances the aim point: waist (port flight deck), bow, island (the raised tower), then stern. Press **Y** or click the section name to choose another point, including a section you already hit. The first surface the missile meets counts, so the island can intercept a shot aimed beyond it.
-- **Salvo:** Fire again after 0.65 seconds. The rack alternates left and right, outer stations first. The follow camera widens for a spread of hits. Both ships remain available for landings and further practice; hits do not sink them.
+- **Salvo:** Fire again after 0.65 seconds. The rack alternates left and right, outer stations first. The follow camera widens for a spread of hits. In scenarios, both ships remain available for landings and further practice; hits do not sink them. In free roam, only hostile carriers can be locked and two hits disable one.
 
 ## Flying from the airfield
 
@@ -92,7 +122,7 @@ Press **O**, then **N**. Hold the jet steady until the amber brackets turn into 
 - **Aircraft systems (bottom left):** click **Gear**, **Flaps** or **Air brake**, or use the keys shown. Orange means moving or braking.
 - **Flight data (bottom right):** height above ground, angle of attack, net thrust and wind. The arrow shows where the wind is blowing relative to the nose. Hidden on narrow screens.
 
-The pause menu lists every flight start. After an impact, the flight report shows impact speed, descent rate, flight time and the flight's peak values.
+**Scenarios** on the main menu lists every flight start. The pause menu restarts the current flight or returns to the main menu. After an impact, the flight report shows impact speed, descent rate, flight time and the flight's peak values.
 
 ## Settings
 
@@ -114,7 +144,7 @@ Render scale applies to each dimension relative to High, which uses the display 
 
 [JSBSim 1.2.4](https://github.com/JSBSim-Team/jsbsim/tree/v1.2.4) runs in its own WebAssembly module at 120 Hz. The F-16A model by Erik Hofman drives the existing visual jet. JSBSim solves rigid-body translation and rotation using aerodynamic force and moment tables, mass and inertia, gravity, atmosphere, fuel consumption and an F100-PW-229 turbine. Runway starts use ground trim at idle. Takeoff trim reduces as calibrated airspeed rises. The coastal, low-pass and cruise starts use longitudinal trim with the gear stowed. The model reaches full dry power at 50% lever travel and uses the upper half for augmentation.
 
-- `src/flight.ts` sets weather, timing and keyboard sensitivity. Carrier and airfield sessions use calm air. The other starts use a mean wind of 9 m/s east and 4 m/s south. JSBSim applies Dryden turbulence with the Tustin method, an 8 m/s reference wind at 20 ft and light turbulence aloft. Terrain slopes add updrafts and downdrafts. The simulator uses relative airflow for aerodynamic forces and ground velocity for map motion. The HUD reports wind from the indicated direction, vertical speed in feet per minute and normal load in g.
+- `src/flight.ts` sets weather, timing and keyboard sensitivity. `src/weather.ts` supplies a wind that follows the weather, from about 10 kt in clear skies to 41 kt in a storm, always within about 40° of the bow for deck and runway starts. It is half as strong at the surface, builds up over a few seconds after a start and carries smoothed random gusts. Without live weather, as in most flight tests, JSBSim’s own Dryden turbulence is used instead. Terrain slopes add updrafts and downdrafts. The simulator uses relative airflow for aerodynamic forces and ground velocity for map motion. The HUD reports wind from the indicated direction, vertical speed in feet per minute and normal load in g.
 - Mouse steering holds a direction, not a bank angle. The controller filters gusts and small inputs separately from large changes of course. With the gear down, a trimmed approach stays hands-off until the mouse moves. Each animation frame can catch up by at most 100 ms.
 - Tight, banked turns with the gear up get extra lift through JSBSim's `fcs/turn-lift` coefficient. This is a gameplay aid, not a measured F-16 performance figure. It fades with low speed, high dynamic pressure or airframe damage.
 - `public/jsbsim/source/bridge.cpp` reads true airspeed, altitude above sea level, attitude, local velocity, thrust, angle of attack, sideslip and normal load. The HUD shows the lever setting. The renderer also receives the turbine's actual augmentation state, fuel flow, core RPM, atmospheric temperature and static pressure.
@@ -182,6 +212,8 @@ npm run wasm
 This rebuilds `src/carrier.glb` and `src/carrier.bin` without saving over `carrier.blend`. If you move the wires or shuttle, update their coordinates in `src/carrier.rs` and run `cargo test carrier::`.
 
 ### Kite stores and effects
+
+`fighter-damage.blend` includes the internal wing assembly. To regenerate `src/structure.glb`, run `blender -b fighter.blend -P tools/wing_structure.py`. Root structures stay attached. Outboard panels move with the corresponding wing. Damage uses approximate swept collision volumes and staged load limits. The JSBSim model scales lift, drag and roll authority and adds a rolling moment from asymmetric lift. These coefficients are gameplay estimates.
 
 `fighter.blend` is the clean design. `fighter-armed.blend` adds a removable **Underwing** collection. Keep the `Kite.Outer.L/R` and `Kite.Inner.L/R` origins paired with their launchers: they locate each release in the game. To update just `src/stores.glb` without re-exporting the airframe:
 
@@ -252,9 +284,9 @@ The visual references were [Microsoft Flight Simulator 2024's discussion of sky,
 
 `src/lens.wgsl` clips those reflections against the pupils and iris and adds veiling glare and a [seven-blade sunstar](https://phillipreeve.net/blog/best-lenses-for-sunstars/). Just beyond the frame it estimates sunlight from cloud transmission and the nearest edge’s depth. Once the bloom pyramid is built, `src/optics.rs` reuses its quarter-resolution first level for the flare. The result is added in linear light before filmic tone mapping, so bright clouds wash out faint reflections.
 
-`src/spray.rs` advances up to 2,048 wind- and gravity-driven particles. `src/lens.rs` tests their paths against a moving plane one metre in front of the active camera. Only incoming crossings inside the frame leave marks. Water refracts the scene and runs with gravity and airflow; grit sticks and fades. Pausing freezes the marks. Changing cameras clears the glass but not the airborne particles; resetting clears both. `src/lens.wgsl` draws up to 144 marks after temporal reconstruction, outside its history and below the HUD.
+`src/spray.rs` advances up to 2,048 wind- and gravity-driven particles. `src/lens.rs` tests their paths against a moving plane one metre in front of the active camera. Only incoming crossings inside the frame leave marks. Water refracts the scene and runs with gravity and airflow; grit sticks and fades. Pausing freezes the marks. Changing cameras clears the glass but not the airborne particles; resetting clears both. `src/lens.wgsl` draws up to 240 marks and the wet tracks behind running drops after temporal reconstruction, outside its history and below the HUD.
 
-Future weather can emit nearby rain with `Spray::emit(Material::Water, position, velocity)` in world metres and m/s. A weather solver that already tracks drops can instead pass each world-space segment to `Lens::intercept` after `Lens::advance` and retire the drop on a hit. For an already resolved hit, `Lens::deposit` accepts a material, top-left-origin viewport fractions, relative velocity in camera axes (right, down, forward) and a variation seed in [0, 1). No rain source runs by default.
+Future weather can emit nearby rain with `Spray::emit(Material::Water, position, velocity)` in world metres and m/s. A weather solver that already tracks drops can instead pass each world-space segment to `Lens::intercept` after `Lens::advance` and retire the drop on a hit. For an already resolved hit, `Lens::deposit` accepts a material, top-left-origin viewport fractions, relative velocity in camera axes (right, down, forward) and a variation seed in [0, 1). Rain from the live weather lands on the glass with `Lens::bead`.
 
 ### Contrails and wing vapor
 
@@ -271,19 +303,29 @@ The renderer deposits paired particles in unwrapped, wind-relative coordinates, 
 
 Press **O** and hold **Shift** for two seconds. About a second into that, pull **S** for 1.4 seconds, then release and climb straight ahead. Look for fog against the lower slopes, cloud bases around 3,000 ft and a brief loss of visibility as the jet passes through the cloud ahead.
 
-`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. The clouds and fog drift with the configured mean wind and pause with the flight. The sun is fixed and clouds translate without growing or dissipating.
+`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. The clouds and fog drift with the wind and pause with the flight. The sun is fixed. Cloud cover follows the weather: the cached volume is rebuilt one strip per frame, so a change reaches the whole sky in about half a second.
 
 Each frame, a WebGPU compute pass ray-marches the first 18 km for one cell in every 2 × 2 block and reprojects the rest from the previous frame. It stores accumulated light and transmittance at 16 distances along each ray in the selected cloud grid, with longer steps below the cloud base. Surfaces sample at their own distance, so a cloud behind a ridge cannot wash out that ridge. Above the cloud tops, a second, coarser integration extends the visible deck toward the curved horizon, up to 78 km. The reduced resolution and approximate multiple scattering keep the cost down, at the expense of softer detail at cloud edges.
 
 References: Guerrilla's [Nubis](https://advances.realtimerendering.com/s2017/Nubis%20-%20Authoring%20Realtime%20Volumetric%20Cloudscapes%20with%20the%20Decima%20Engine%20-%20Final%20.pdf) for cloud shaping, [Frostbite's sky and cloud rendering](https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/s2016_pbs_frostbite_sky_clouds.pdf) for light integration, and [Epic's volumetric cloud guide](https://dev.epicgames.com/documentation/unreal-engine/volumetric-cloud-component-in-unreal-engine?lang=en-US) for shadow caching.
 
+### Rain and lightning
+
+`src/storm.rs` passes the weather to `src/storm.wgsl`. Raindrops have no buffers: the vertex shader computes each one from its index inside two boxes that wrap around the camera, and stretches it along its motion relative to the camera. They are drawn after temporal reconstruction, which would erase thin streaks, and test the scene depth themselves. Nothing is drawn in dry air or above the clouds. Rain on the lens uses the marks described under [Lens effects](#lens-effects).
+
+Wet decks, runways and skin get a smoother, darker surface that samples the environment probe. Puddles add ripples and an approximate reflection of your own jet, built from a few simple solids. Other aircraft and ships are not reflected in puddles. Lightning flashes at most twice per strike to avoid strobing.
+
 ## Flight audio
+
+Rain and thunder are synthesized in `src/audio.ts`; the gale reuses the wind recording.
 
 Press **M** to mute or unmute. With headphones, start on the carrier (**1**) and listen for machinery and water near the island. Hold **Shift** for the catapult release and shuttle run. On a carrier approach (**2** or **3**), the cable snaps taut and pays out only when the hook catches. Press **R** to compare the quieter airfield. Steer with **A / D** or brake with **X** to hear the tires scrub. As speed rises the taxi sound blends into runway rumble, with bumps spaced like the six-metre slabs on land, not on deck. The rolling sound follows strut compression and falls away as the wheels unload. **T** sets up a runway landing: listen for the main wheels chirping and the nose settling separately.
 
 Hold **Shift** to spool up through dry thrust into afterburner. `src/audio.ts` tracks intake and turbine pitch from core RPM, exhaust from net thrust and burner ignition, roar and crackle from actual augmentation and power. Dynamic pressure drives wind speed and level. Sideslip shifts the stereo image, while flap and speed brake deflection, incidence and load increase buffet. **L** starts the gear hydraulics and the latches sound as the gear unlocks and seats. **C** changes the balance: Chase emphasizes exhaust, Nose muffles the engine and Gear brings the wheels forward. On a crash the flight mix fades out for the impact. Reset stops any remaining effects.
 
 `src/view.rs` puts the airframe, intake, two nozzles, three wheel assemblies, apron and nearest ship into the rendered camera's coordinates. Web Audio renders each direct and reflected path separately through headphone HRTFs. The intake and exhaust project in opposite cones. Path length and JSBSim air temperature set propagation time. Moving paths change pitch through the delay line; a camera cut fades across the jump instead of bending pitch. Wind and Nose-view canopy vibration stay local to the listener. An impact stays at the contact point as the camera moves.
+
+Menus, panels and toolbar controls click, tick or thump as you use them. `src/clicks.ts` synthesizes these sounds in the browser with recipes from [click-generator](https://github.com/TheoSlater/click-generator). Its `clicks` table sets the recipe, intensity and level of each sound. They follow the sound toggle and volume.
 
 `src/acoustics.rs` traces the direct rays against the periodic collision surface and estimates fuselage shadow with an ellipsoid. For each aircraft emitter it mirrors the source across a local surface plane, checks both ray segments and sends the virtual source position, gain and filter cutoff to the mixer. Steel, pavement, earth and mean sea level have different responses. Sixteen outward rays pick a later scattered return on each side from features such as the carrier tower or a hillside. This is a single-bounce height-field approximation, not a full wave simulation: there is no diffraction, individual foliage, moving wave geometry or room reverb. Muting skips the ray pass.
 
@@ -297,6 +339,7 @@ Recordings were excerpted, filtered, levelled and layered for the simulator. The
 
 | Audio | Recordings |
 | --- | --- |
+| Ground proximity | [Pull up recording](https://commons.wikimedia.org/wiki/File:飛行機のPull_upの音声.wav) by Okomedayo-13, CC0. Split into terrain and pull-up clips, filtered and levelled. |
 | Lock and release | [Radio Roger](https://freesound.org/people/areniporgen/sounds/700160/) by areniporgen and [DSLR Camera Shots](https://freesound.org/people/qubodup/sounds/238958/) by qubodup |
 | Ignition and motor | [Missile launch at LC-33](https://www.dvidshub.net/video/795674/missile-launch-lc-33) by John Drew Hamilton, White Sands Missile Range Public Affairs, via DVIDS (public domain), [Rocket Launch](https://freesound.org/people/qubodup/sounds/840511/) by qubodup and [Firework Launch (2)](https://freesound.org/people/LukaCafuka/sounds/750685/) by LukaCafuka |
 | Missile impact | [Mountain blast](https://freesound.org/people/felix.blume/sounds/251401/) and [open mine blast](https://freesound.org/people/felix.blume/sounds/475780/) by felix.blume, [Explosion with debris](https://freesound.org/people/sidohzen/sounds/165808/) by sidohzen and [Scrap metal dropping](https://freesound.org/people/SamsterBirdies/sounds/587443/) by SamsterBirdies |

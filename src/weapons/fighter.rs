@@ -3,12 +3,46 @@ use super::{
     gun::{Aircraft, Gun, Round, nearest},
     surface,
 };
-use crate::{terrain::Terrain, view::Pose, world::orientation};
+use crate::{
+    carrier::{self, Ship},
+    terrain::Terrain,
+    view::Pose,
+    world::{PERIOD, orientation},
+};
 use glam::Vec3;
 
 pub const BANDITS: usize = 3;
 
+// Catapult launch: run-up on the holdback, shuttle stroke, then the climb.
+const RUN_UP: f32 = 2.4;
+const STROKE: f32 = 120.;
+const SHUTTLE_PULL: f32 = 35.3;
+const CLIMB_PULL: f32 = 16.;
+const CLIMB_PITCH: f32 = 0.2;
+const GEAR_SECONDS: f32 = 3.;
+const WHEEL_HEIGHT: f32 = 2.6;
+const CLIMB_OUT: f32 = 130.;
+
+#[derive(Default)]
+pub(super) struct Launch {
+    pub cleared: bool,
+    pub time: f32,
+    pub travel: f32,
+}
+
+impl Launch {
+    pub fn rolling(&self) -> bool {
+        self.time > RUN_UP && self.travel < STROKE
+    }
+}
+
 pub(super) struct Fighter {
+    /// Hostile carrier that launched this jet, if any.
+    pub home: Option<usize>,
+    pub launch: Option<Launch>,
+    /// Station to hold after breaking off, in place of the intruder.
+    pub recall: Option<Aircraft>,
+    pub gear: f32,
     pub jet: Aircraft,
     pub previous: Aircraft,
     pub health: f32,
@@ -17,6 +51,7 @@ pub(super) struct Fighter {
     heading: f32,
     pitch: f32,
     bank: f32,
+    roll_rate: f32,
     break_time: f32,
     evade: f32,
     burst: f32,
@@ -64,6 +99,10 @@ impl Fighter {
             },
         };
         Self {
+            home: None,
+            launch: None,
+            recall: None,
+            gear: 0.,
             jet,
             previous: jet,
             health: 100.,
@@ -72,12 +111,75 @@ impl Fighter {
             heading,
             pitch: 0.,
             bank: 0.,
+            roll_rate: 0.,
             break_time: [3.6, 1.2, 2.8][id],
             evade: 0.,
             burst: 0.,
             cooldown: 0.,
             side: if id == 1 { -1. } else { 1. },
             id,
+        }
+    }
+
+    pub fn on_catapult(id: usize, home: usize, ship: &Ship) -> Self {
+        let p = carrier::start(ship.site == 1, false) + ship.sector * PERIOD;
+        let jet = Aircraft {
+            position: Vec3::new(p.x, carrier::DECK + WHEEL_HEIGHT, p.y),
+            pose: Pose {
+                body: orientation(0., 0., 0.),
+                velocity: Vec3::ZERO,
+                airspeed: 0.,
+            },
+        };
+        Self {
+            home: Some(home),
+            launch: Some(Launch::default()),
+            recall: None,
+            gear: 1.,
+            jet,
+            previous: jet,
+            health: 100.,
+            gun: Gun::default(),
+            impact: None,
+            heading: 0.,
+            pitch: 0.,
+            bank: 0.,
+            roll_rate: 0.,
+            break_time: 0.,
+            evade: 0.,
+            burst: 0.,
+            cooldown: 0.,
+            side: if id == 1 { -1. } else { 1. },
+            id,
+        }
+    }
+
+    fn catapult(&mut self, dt: f32) {
+        let Some(launch) = &mut self.launch else {
+            return;
+        };
+        if launch.cleared {
+            launch.time += dt;
+        }
+        if launch.time <= RUN_UP {
+            return;
+        }
+        let rolling = launch.rolling();
+        let speed = self.jet.pose.airspeed + dt * if rolling { SHUTTLE_PULL } else { CLIMB_PULL };
+        launch.travel += speed * dt;
+        if !rolling {
+            self.pitch += (CLIMB_PITCH - self.pitch) * 1.6 * dt;
+            self.gear = (self.gear - dt / GEAR_SECONDS).max(0.);
+        }
+        let body = orientation(self.heading, self.pitch, 0.);
+        self.jet.pose = Pose {
+            body,
+            velocity: body * Vec3::NEG_Z * speed,
+            airspeed: speed,
+        };
+        self.jet.position += self.jet.pose.velocity * dt;
+        if self.jet.position.y > carrier::DECK + CLIMB_OUT && self.gear == 0. {
+            self.launch = None;
         }
     }
 
@@ -107,7 +209,7 @@ impl Fighter {
 
     fn fly(&mut self, fight: &Engagement) -> Option<Round> {
         let dt = fight.dt;
-        let target = fight.player;
+        let target = self.recall.unwrap_or(fight.player);
         let delta = target.position - self.jet.position;
         let range = delta.length();
         let direction = delta.normalize_or_zero();
@@ -191,6 +293,7 @@ impl Fighter {
         self.cooldown -= dt;
         self.burst -= dt;
         let aligned = fight.attack
+            && self.recall.is_none()
             && !avoiding
             && clear
             && self.evade <= 0.
@@ -208,6 +311,10 @@ impl Fighter {
 
     pub fn step(&mut self, fight: &Engagement) -> Option<Round> {
         self.previous = self.jet;
+        if self.health > 0. && self.launch.is_some() {
+            self.catapult(fight.dt);
+            return None;
+        }
         if self.health > 0. {
             return self.fly(fight);
         }
@@ -218,10 +325,21 @@ impl Fighter {
             return None;
         }
         let velocity = &mut self.jet.pose.velocity;
-        *velocity += (-Vec3::Y * 9.81 - *velocity * 0.076) * dt;
-        self.bank += self.side * dt * 4.2;
-        self.heading += self.side * dt * 0.68;
-        self.pitch += (-1.2 + self.bank.sin() * 0.34 - self.pitch) * dt;
+        // Disabled AI aircraft retain momentum and residual lifting area.
+        // Integrate a rolling moment and damping from relative airflow.
+        let air = *velocity - fight.wind;
+        let speed = air.length();
+        let pressure = 0.5 * 1.225 * speed * speed;
+        let up = self.jet.pose.body * Vec3::Y;
+        let lift = air.cross(up).cross(air).normalize_or_zero();
+        *velocity += (Vec3::NEG_Y * 9.81
+            + (lift * 1.8 - air.normalize_or_zero() * 3.1) * (pressure / 11500.))
+            * dt;
+        self.roll_rate += pressure * (self.side * 3.4 - 0.72 * self.roll_rate) * dt / 11500.;
+        self.bank += self.roll_rate * dt;
+        self.heading = heading(air);
+        self.pitch = air.y.atan2(air.x.hypot(air.z));
+        self.jet.pose.airspeed = speed;
         self.jet.pose.body = orientation(self.heading, self.pitch, self.bank);
         self.jet.position += *velocity * dt;
         let height = surface(self.jet.position, fight.terrain);

@@ -1,8 +1,8 @@
-use super::{BANDITS, Missile, STATIONS, Strike, TAIL, TRAIL_LIFE, Weapons, gun::Aircraft};
+use super::{BANDITS, Kind, Missile, STATIONS, Strike, TAIL, TRAIL_LIFE, Weapons, gun::Aircraft};
 use crate::{view::View, wake::Billboard};
 use glam::{Mat4, Vec2, Vec3};
 
-pub const MAX_EFFECTS: usize = STATIONS * 704 + BANDITS * 384 + 1024;
+pub const MAX_EFFECTS: usize = (STATIONS + 1) * 704 + BANDITS * 384 + 1024 + 48 * 26;
 pub const UNIFORMS: usize = STATIONS * 21;
 
 fn radial(angle: f32) -> Vec3 {
@@ -97,6 +97,11 @@ impl Effects<'_> {
     fn combat(&mut self, weapons: &Weapons, fraction: f32) {
         let combat = &weapons.combat;
         self.muzzle(combat.player, combat.gun.flash);
+        for battery in &combat.fleet.batteries {
+            if let Some(mount) = battery.mount {
+                self.muzzle(mount, battery.gun.flash);
+            }
+        }
         for (i, bot) in combat.fighters.iter().enumerate() {
             if let Some((kind, age)) = bot.impact {
                 self.blast(bot.jet.position, kind, age, 1.1 + i as f32);
@@ -115,9 +120,16 @@ impl Effects<'_> {
                     [0.6, 0.08, 3.],
                 );
             } else {
+                // Full afterburner from the holdback to the end of the climb.
+                let burner = bot.launch.as_ref().is_some_and(|launch| launch.cleared);
+                let (radius, length, glow) = if burner {
+                    (0.8, 3.6, 0.75)
+                } else {
+                    (0.57, 1.25, 0.27)
+                };
                 for x in [-1.04, 1.04] {
                     let nozzle = position + bot.jet.pose.body * Vec3::new(x, 0., 7.1);
-                    self.emit(nozzle, 0.57, aft * 1.25, 0.27, [0., 0., 9.]);
+                    self.emit(nozzle, radius, aft * length, glow, [0., 0., 9.]);
                 }
             }
         }
@@ -128,22 +140,89 @@ impl Effects<'_> {
             let width = (range * 0.0016).clamp(0.082, 1.9);
             self.emit(p, width, axis, 0.96, [0., round.age, 1.]);
         }
+        for plume in &combat.plumes {
+            let age = plume.age;
+            let u = age / plume.lifetime();
+            let phase = plume.seed * std::f32::consts::TAU;
+            let (width, rise, kind) = if plume.mist {
+                (0.16 + age * 1.65, 0.1, 17.)
+            } else {
+                (0.52 + age * 3.2, 2.1, 16.)
+            };
+            let eddy = Vec3::new(phase.cos(), (phase + age).sin(), phase.sin()) * width * 0.32;
+            let p = plume.position + self.wind * age + Vec3::Y * rise * age * age + eddy;
+            let distance = p.distance(self.origin + self.view.eye);
+            let fade = (1. - u).powi(2) * (distance / (width * 3.)).min(1.);
+            self.emit(
+                p,
+                width,
+                plume.axis * 1.6,
+                plume.opacity * fade,
+                [plume.seed, age, kind],
+            );
+        }
         for trace in &combat.traces {
             let age = trace.age;
             let seed = (trace.position.x * 3.1).fract().abs();
             let mut p = trace.position;
             let (width, axis, alpha) = match trace.kind {
-                14. => {
-                    p += (self.wind + Vec3::Y * 6.) * age;
-                    (3.5 + age * 9., Vec3::Y * 2., (1. - age / 2.6) * 0.86)
-                }
-                9. => (3.6, Vec3::Y, (1. - age * 6.).max(0.)),
+                9. => (0.48, Vec3::ZERO, (1. - age * 24.).max(0.)),
                 _ => {
                     p.y += 0.45 + age * 16.;
                     (0.9 + age * 6., Vec3::Y * (0.7 + age * 16.), 1. - age / 0.26)
                 }
             };
             self.emit(p, width, axis, alpha, [seed, age, trace.kind]);
+        }
+    }
+
+    fn decoys(&mut self, weapons: &Weapons, fraction: f32) {
+        for decoy in &weapons.countermeasures.decoys {
+            let t = decoy.age;
+            let life = decoy.kind.lifetime();
+            let seed = (decoy.id as f32 * 0.618).fract();
+            let p = decoy.position - decoy.velocity * ((1. - fraction) / 120.);
+            let distance = p.distance(self.origin + self.view.eye);
+            let fade = (1. - t / life).clamp(0., 1.);
+            match decoy.kind {
+                Kind::Flare => {
+                    let burn = (t * 12.).min(1.) * (fade * 4.).min(1.);
+                    let flicker = 1. + 0.18 * (t * 71. + seed * 9.).sin();
+                    let glow = (distance * 0.011).clamp(1.1, 9.) * flicker;
+                    self.emit(p, glow, Vec3::ZERO, burn, [0., 0., 9.]);
+                    self.emit(p, glow * 0.4, Vec3::ZERO, burn, [0., 0., 9.]);
+                    // Drag is steep, so sample the smoke back along the path.
+                    for j in 1..=16 {
+                        let lag = j as f32 * 0.045;
+                        if lag > t {
+                            break;
+                        }
+                        let speed = (decoy.velocity - self.wind).length();
+                        let back = decoy.velocity * (lag * (1. + 0.0022 * speed * lag));
+                        let q = p - back + Vec3::Y * (1.2 * lag);
+                        self.emit(
+                            q,
+                            0.5 + lag * 2.6,
+                            decoy.velocity * 0.03,
+                            0.5 * burn * (1. - j as f32 / 17.),
+                            [(seed + lag).fract(), lag, 7.],
+                        );
+                    }
+                }
+                Kind::Chaff => {
+                    let spread = 1.5 + 13. * (1. - (-2.6 * t).exp());
+                    self.emit(p, spread, Vec3::ZERO, 0.42 * fade, [seed, t, 17.]);
+                    for j in 0..24 {
+                        let a = seed * 50. + j as f32 * 2.399963;
+                        let k = (a * 0.737).fract();
+                        let offset = Vec3::new(a.cos(), 1.6 * k - 0.8, a.sin()) * (spread * k);
+                        // Strips flash as they tumble through the sunlight.
+                        let glint = (t * (9. + 11. * k) + a).sin().max(0.).powi(2);
+                        let size = (distance * 0.0011).clamp(0.2, 1.6);
+                        self.emit(p + offset, size, Vec3::ZERO, glint * fade, [k, t, 6.]);
+                    }
+                }
+            }
         }
     }
 
@@ -158,7 +237,7 @@ impl Effects<'_> {
                 [0., t, 9.],
             );
         }
-        let airborne = matches!(kind, Strike::Air | Strike::Fighter(_));
+        let airborne = matches!(kind, Strike::Air | Strike::Player | Strike::Fighter(_));
         if t < 0.65 && !airborne {
             let radius = 8. + 67. * (1. - (-3.8 * t).exp());
             self.emit(
@@ -381,6 +460,14 @@ impl Weapons {
             output,
         };
         effects.combat(self, fraction);
+        effects.decoys(self, fraction);
+        if let Some(shot) = &self.threat.missile {
+            let p = shot.previous.lerp(shot.position, fraction);
+            effects.exhaust(shot, p);
+            if let Some((kind, age)) = shot.impact {
+                effects.blast(shot.position, kind, age, 0.72);
+            }
+        }
         for (i, shot) in self.shots.iter().enumerate() {
             effects.exhaust(shot, shot.previous.lerp(shot.position, fraction));
             if let Some((kind, age)) = shot.impact {

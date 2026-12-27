@@ -5,6 +5,7 @@ const LIGHT: u32 = 256;
 pub const VIEW: (u32, u32) = (960, 540);
 
 pub struct Weather {
+    bake: (ComputePipeline, BindGroup),
     march: ComputePipeline,
     reproject: ComputePipeline,
     inputs: [[BindGroup; 2]; 2],
@@ -90,7 +91,15 @@ impl Weather {
         let (noise, output) = compute("weather_noise", &[texture(7, &field)]);
         let (light, density) = compute(
             "sunlight_volume",
-            &[linear.clone(), texture(8, &field), texture(9, &sunlight)],
+            &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                linear.clone(),
+                texture(8, &field),
+                texture(9, &sunlight),
+            ],
         );
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
         {
@@ -136,6 +145,7 @@ impl Weather {
             })
         });
         Self {
+            bake: (light, density),
             march,
             reproject,
             inputs,
@@ -143,6 +153,14 @@ impl Weather {
             scattering,
             field,
         }
+    }
+
+    /// Rebuild rows of the sunlight volume for the current cloud cover, from
+    /// the row in the uniforms.
+    pub fn rebuild(&self, pass: &mut ComputePass<'_>, rows: u32) {
+        pass.set_pipeline(&self.bake.0);
+        pass.set_bind_group(0, &self.bake.1, &[]);
+        pass.dispatch_workgroups(LIGHT / 8, rows, 1);
     }
 
     pub fn integrate(

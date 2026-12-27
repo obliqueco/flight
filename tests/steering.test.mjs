@@ -97,3 +97,47 @@ test("reversing A/D through a hard bank turns the jet back across north", () => 
   assert.ok(flight.bank < -70 * radians);
   assert.ok(Math.sin(flight.heading) < 0);
 });
+
+test("alternating one-degree corrections keep the wings nearly level", () => {
+  flight.startAt(1600, 408);
+  flight.aim = Float32Array.of(0, flight.pitch);
+  let peak = 0;
+  for (let i = 0; i < 1200; i++) {
+    flight.aim[0] = radians * Math.sin((i * Math.PI) / 120);
+    flight.advance(1 / 120, neutral, sky);
+    peak = Math.max(peak, Math.abs(flight.bank) / radians);
+  }
+  assert.ok(peak < 4, `peak bank was ${peak} degrees`);
+});
+
+test("four-degree mouse adjustments stay in a shallow bank", () => {
+  for (const side of [-1, 1]) {
+    flight.startAt(1600, 408);
+    flight.aim = Float32Array.of(side * 4 * radians, flight.pitch);
+    for (let i = 0; i < 720; i++) {
+      flight.advance(1 / 120, neutral, sky);
+      assert.ok(Math.abs(flight.bank) < 12 * radians);
+    }
+    assert.ok(Math.acos(Math.cos(flight.heading - flight.aim[0])) < radians);
+  }
+});
+
+test("WASD can immediately counter a distant mouse target on either axis", () => {
+  for (const side of [-1, 1]) {
+    for (const axis of [0, 2]) {
+      flight.startAt(1600, 408);
+      flight.aim = Float32Array.of(-side, flight.pitch - side * 0.5);
+      const other = axis === 2 ? 1 : 0;
+      const held = flight.aim[other];
+      const input = new Float32Array(5);
+      input[axis] = side;
+      flight.advance(1 / 120, input, sky);
+      assert.equal(flight.aim[other], held);
+      const error =
+        axis === 2
+          ? Math.sin(flight.aim[0] - flight.heading)
+          : flight.aim[1] - flight.pitch;
+      assert.ok(side * error > 0);
+    }
+  }
+});

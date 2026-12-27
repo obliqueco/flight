@@ -35,7 +35,7 @@ fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32)->vec
         let opacity=1.-exp(-cloud_extinction*density*step);
         let visibility=illumination(p);
         let lit=cloud_light(h,visibility,dot(visibility,vec2f(.78,.22)),forward,mu);
-        light+=trans*opacity*mix(lit,mist,smoothstep(6000.,26000.,t)*.64);
+        light+=trans*opacity*mix(lit,mist_light(),smoothstep(6000.,26000.,t)*.64);
         trans*=1.-opacity;
         if(trans<.015){break;}
     }
@@ -47,7 +47,7 @@ fn reflect_clouds(@builtin(global_invocation_id) id:vec3u){
     let uv=(vec2f(id.xy)+.5)/(f.mirror_size*.25);
     let clip=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
     let d=normalize(f.look.xyz+clip.x*f.right.xyz+clip.y*f.up.xyz);
-    var color=mist;
+    var color=mist_light();
     if(d.y>.002){
         let distance_m=-f.eye.y/d.y;
         let water=f.eye.xyz+d*distance_m;
@@ -86,7 +86,7 @@ fn capture_environment(@builtin(global_invocation_id) id:vec3u){
     if(d.y<0.){
         limit=min(limit,origin.y/(-d.y));
         let surface_light=direct_light(origin+limit*d);
-        let ocean_color=vec3f(.009,.104,.148)*(.34+.66*surface_light);
+        let ocean_color=vec3f(.009,.104,.148)*(.34*skylight(0.)+.66*surface_light);
         background=mix(ocean_color,background,max(stratosphere(),pow(1.+d.y,5.)));
     }
     var distance_m=4.;
@@ -99,8 +99,8 @@ fn capture_environment(@builtin(global_invocation_id) id:vec3u){
             let dx=vec2f(25.,0.);
             let n=normalize(vec3f(probe_height(p.xz-dx)-probe_height(p.xz+dx),50.,
                                 probe_height(p.xz-dx.yx)-probe_height(p.xz+dx.yx)));
-            let color=land_light(biomes(p,n).base,n,direct_light(p));
-            background=mix(color,mist,1.-exp(-distance_m*.00018));
+            let color=land_light(biomes(p,n).base,n,direct_light(p),p.y);
+            background=mix(color,mist_light(),1.-exp(-distance_m*.00018));
             limit=distance_m;
             break;
         }

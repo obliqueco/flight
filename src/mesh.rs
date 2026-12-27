@@ -13,6 +13,9 @@ use wgpu::util::DeviceExt;
 const JET: &[u8] = include_bytes!("jet.glb");
 const STORES: &[u8] = include_bytes!("stores.glb");
 const JET_PARTS: usize = 16;
+// Gear doors and legs follow the airframe and control surfaces.
+const DOORS: usize = 9;
+const GEAR: usize = 12;
 const CARRIER: &[u8] = include_bytes!("carrier.glb");
 const FINISHES: [&str; 3] = ["Non-skid", "Shell plating", "Ship fittings"];
 
@@ -57,7 +60,10 @@ pub struct Models {
     pub gear: f32,
     pub mounted: Option<usize>,
     pub missiles: u32,
-    pub fighters: [Option<Vec3>; BANDITS],
+    pub hostile: u32,
+    pub hostiles: bool,
+    /// Position and landing gear extension of each visible fighter.
+    pub fighters: [Option<(Vec3, f32)>; BANDITS],
 }
 
 pub struct Mesh {
@@ -65,6 +71,7 @@ pub struct Mesh {
     pub index: wgpu::Buffer,
     jet: [[Range<u32>; 2]; JET_PARTS],
     fighter: Range<u32>,
+    fighter_doors: u32,
     pub stations: [Vec3; STATIONS],
     stores: [Range<u32>; STATIONS + 1],
     missile: Range<u32>,
@@ -339,6 +346,44 @@ impl Mesh {
                 }
             }
         }
+        // Inboard spars and torn cable ends remain with the fuselage.
+        let structure =
+            gltf::Gltf::from_slice(include_bytes!("structure.glb")).expect("wing structure");
+        for node in structure.nodes() {
+            let Some(mesh) = node.mesh() else { continue };
+            let fragment = match node.name() {
+                Some("Box.L") => 1,
+                Some("Box.R") => 2,
+                Some("Root.L" | "Root.R") => 0,
+                _ => panic!("unexpected wing assembly"),
+            };
+            for prim in mesh.primitives() {
+                let first = vertices.len();
+                let pbr = prim.material().pbr_metallic_roughness();
+                append(
+                    &structure,
+                    &prim,
+                    Vec3::ZERO,
+                    [
+                        0,
+                        (255. * pbr.roughness_factor()) as u8,
+                        (255. * pbr.metallic_factor()) as u8,
+                        fragment,
+                    ],
+                    &mut vertices,
+                    &mut parts[0],
+                );
+                // Alpha is a material tag in the opaque aircraft pass.
+                if matches!(
+                    prim.material().name(),
+                    Some("Power loom" | "Return hose" | "Hydraulic feed")
+                ) {
+                    for vertex in &mut vertices[first..] {
+                        vertex.color[3] = 128;
+                    }
+                }
+            }
+        }
         tailhook(&mut vertices, &mut parts[0]);
         let jet = std::array::from_fn(|i| {
             assert!(!parts[i].is_empty(), "missing jet component");
@@ -349,8 +394,12 @@ impl Mesh {
             [basic, first..indices.len() as u32]
         });
         let start = indices.len() as u32;
-        for part in &jet[..12] {
+        let mut fighter_doors = start;
+        for (i, part) in jet[..GEAR].iter().enumerate() {
             let range = &part[0];
+            if i == DOORS {
+                fighter_doors = indices.len() as u32;
+            }
             indices.extend_from_within(range.start as usize..range.end as usize);
         }
         let fighter = start..indices.len() as u32;
@@ -542,6 +591,7 @@ impl Mesh {
             index: buffer(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
             jet,
             fighter,
+            fighter_doors,
             stores,
             missile,
             stations,
@@ -598,17 +648,32 @@ impl Mesh {
         if models.missiles > 0 {
             pass.draw_indexed(self.missile.clone(), 0, 28..28 + models.missiles);
         }
+        if models.hostile > 0 {
+            pass.draw_indexed(self.missile.clone(), 0, 60..60 + models.hostile);
+        }
         for (i, position) in models.fighters.into_iter().enumerate() {
-            if position.is_some_and(|p| eye.distance(p) < 7400. && frustum.sphere(p, 12.)) {
-                let id = 10 + 32 * (i as u32 + 1);
+            let Some((p, gear)) = position else { continue };
+            if eye.distance(p) > 7400. || !frustum.sphere(p, 12.) {
+                continue;
+            }
+            let id = 10 + 32 * (i as u32 + 1);
+            if gear == 0. {
                 pass.draw_indexed(self.fighter.clone(), 0, id..id + 1);
+                continue;
+            }
+            pass.draw_indexed(self.fighter.start..self.fighter_doors, 0, id..id + 1);
+            for (part, [range, _]) in (0..).zip(&self.jet).skip(DOORS) {
+                pass.draw_indexed(range.clone(), 0, id + part..id + part + 1);
             }
         }
-        for (i, site) in carrier::SITES.into_iter().enumerate() {
-            let delta = site - models.region - eye.xz() - Vec2::Y * 132.;
+        for (i, ship) in carrier::FLEET.iter().enumerate() {
+            if ship.hostile && !models.hostiles {
+                continue;
+            }
+            let delta = ship.position() - models.region - eye.xz() - Vec2::Y * 132.;
             let center = Vec3::new(eye.x + delta.x, 30., eye.z + delta.y);
             if delta.length() < 7630. && frustum.sphere(center, 185.) {
-                let id = 26 + i as u32;
+                let id = 26 + 32 * i as u32;
                 let footprint = (center.distance(eye) - 185.).max(0.) / focal_pixels;
                 let level = [2.2, 1.1, 0.48].partition_point(|&size| footprint < size);
                 pass.draw_indexed(self.carrier[level].clone(), 0, id..id + 1);

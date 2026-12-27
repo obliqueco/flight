@@ -26,27 +26,68 @@ test("the mouse flies the actual airframe through a bank without changing thrott
   assert.equal(flight.throttle, throttle);
 });
 
-test("loss of integrity degrades control, then spins to impact until reset", () => {
-  flight.startAt(1600, 408);
-  let health = 30;
-  const world = {
-    integrity: () => health,
-    track: (_, east, north, altitude) => altitude < 2,
+function damagedFlight(damage, altitudeFt = 1600) {
+  flight.startAt(altitudeFt, 408);
+  flight.aim = Float32Array.of(flight.heading, flight.pitch);
+  return {
+    damage: () => damage,
+    integrity: () => 0,
+    track: (_, east, north, altitude) => altitude <= 2,
   };
-  const lever = Float32Array.of(0, 0, 0, 1, 0);
-  for (let i = 0; i < 100; i++) flight.advance(1 / 60, lever, world);
-  assert.ok(flight.throttle < 0.7 && flight.bank > 0.03);
-  health = 0;
-  const bank = flight.bank;
-  for (let i = 0; i < 30; i++) flight.advance(1 / 60, lever, world);
-  assert.ok(Math.abs(flight.bank - bank) > 1 && flight.climb < 0);
+}
+
+test("zero integrity never overrides controls or forces a crash", () => {
+  const world = damagedFlight(0);
+  const turn = Float32Array.of(0, 0, 1, 0, 0);
+  for (let i = 0; i < 120; i++) flight.advance(1 / 120, turn, world);
+  assert.ok(flight.bank > 0.5 && flight.thrust > 0);
+  assert.equal(flight.crashed, false);
+  assert.equal(flight.health, 0);
+});
+
+test("a cut engine stays off under power while the jet glides and steers", () => {
+  const world = damagedFlight(3 << 16);
+  const power = Float32Array.of(0, 0, 0, 1, 0);
+  const start = flight.altitude;
+  flight.aim[0] += 0.08;
+  for (let i = 0; i < 2400; i++) flight.advance(1 / 120, power, world);
   assert.equal(flight.thrust, 0);
-  for (let i = 0; i < 1200 && !flight.crashed; i++)
-    flight.advance(1 / 60, lever, world);
-  assert.ok(flight.crashed && flight.altitude < 2);
+  assert.ok(flight.heading > 0.04 && flight.heading < 0.15);
+  assert.ok(flight.altitude < start && flight.altitude > start * 0.65);
+  assert.ok(flight.knots > 250 && !flight.crashed);
   flight.reset();
+  assert.equal(flight.engineDamage, 0);
   assert.equal(flight.health, 100);
   assert.equal(flight.aim, undefined);
+});
+
+test("a missing panel rolls toward the damaged side and leaves recovery authority", () => {
+  for (const side of [-1, 1]) {
+    const world = damagedFlight(side < 0 ? 4 : 4 << 8);
+    for (let i = 0; i < 600; i++) flight.advance(1 / 120, axes, world);
+    assert.ok(flight.bank * side > 0.1);
+    const counter = Float32Array.of(0, -side, 0, 1, 0);
+    for (let i = 0; i < 120; i++) flight.advance(1 / 120, counter, world);
+    assert.ok(flight.bank * side < 0);
+    assert.ok(!flight.crashed && flight.altitude > 350);
+  }
+});
+
+test("losing both wings descends to actual contact, with more time from higher up", () => {
+  function untilContact(feet) {
+    const world = damagedFlight(4 | (4 << 8), feet);
+    let steps = 0;
+    while (!flight.crashed && steps < 3600) {
+      flight.advance(1 / 120, axes, world);
+      steps++;
+    }
+    assert.ok(flight.crashed && flight.altitude <= 2 && flight.climb < -20);
+    return steps;
+  }
+  const low = untilContact(1600);
+  assert.ok(low > 600 && untilContact(3200) > low);
+  flight.reset();
+  assert.equal(flight.leftWing + flight.rightWing, 0);
   assert.equal(flight.crashed, false);
 });
 
@@ -55,10 +96,14 @@ test("combat cues retain callsigns and missile feedback with or without audio da
   assert.equal(actionFor({ code: "Digit5", ctrlKey: true }), "cannon");
   for (const prefix of [5, 80]) {
     const frame = new Float32Array(prefix + weaponFields);
-    frame.set([88, 435, 0, 6, 0, 0, 0, 3, 1, 0.3, 0.7, 0, 0], prefix);
-    frame.set([0.4, 0.5, 700, 52, 0.38, 0.4, 1, 0], prefix + 13 + 8);
-    frame.set([1, 1, 3, 1, 0, 0.4, 0.5, 700, 1, 1, 3], frame.length - 22);
+    const combat = prefix + 8;
+    frame.set([5, 8, 0, 2, 0.5, 1, 2], prefix);
+    frame.set([88, 435, 0, 6, 0, 0, 0, 3, 1, 0.3, 0.7, 0, 0], combat);
+    frame.set([0.4, 0.5, 700, 52, 0.38, 0.4, 1, 0], combat + 13 + 8);
+    frame.set([1, 1, 5, 1, 0, 0.4, 0.5, 700, 1, 1, 5], frame.length - 22);
     const state = readWeapons(frame);
+    assert.deepEqual([state.flares, state.chaff], [5, 8]);
+    assert.equal(state.job, "Loading missiles");
     assert.equal(state.health, 88);
     assert.equal(state.ammo, 435);
     assert.equal(state.contacts.length, 1);
@@ -66,4 +111,65 @@ test("combat cues retain callsigns and missile feedback with or without audio da
     assert.equal(state.target, state.contacts[0].name);
     assert.equal(state.hitName, "Talon 1");
   }
+});
+
+test("a torn wing removes its own rails without counting a missile launch", () => {
+  const frame = new Float32Array(weaponFields);
+  const leftLost = readWeapons(frame, 4, 1);
+  assert.equal(leftLost.fired, 0);
+  assert.deepEqual(leftLost.rack, [false, true, false, true]);
+  assert.equal(leftLost.loaded, 2);
+  frame[frame.length - 22] = 1;
+  assert.deepEqual(readWeapons(frame, 4, 3).rack, [false, false, false, true]);
+  assert.equal(readWeapons(frame, 1028, 4).loaded, 0);
+});
+
+test("threat cues distinguish lock and launch independently of our own seeker", () => {
+  const frame = new Float32Array(80 + weaponFields);
+  for (const [phase, label] of [
+    [1, "Enemy locking on"],
+    [2, "Enemy lock"],
+    [3, "Missile inbound"],
+  ]) {
+    frame.set([phase, 1, -Math.PI / 2, 780], frame.length - 26);
+    const state = readWeapons(frame);
+    assert.equal(state.threat.label, label);
+    assert.equal(state.threat.source, "Talon 2");
+    assert.equal(state.threat.counter, "flares");
+    assert.equal(state.threat.clock, 9);
+    assert.equal(state.threat.distance, "780 m");
+    assert.equal(state.locked, false);
+  }
+  frame.set([2, 3, 0, 3100], frame.length - 26);
+  assert.equal(readWeapons(frame).threat.source, "Corvus");
+  assert.equal(readWeapons(frame).threat.counter, "chaff");
+  frame.fill(0);
+  assert.equal(readWeapons(frame).threat, undefined);
+});
+
+test("a jet repaired on deck relights and launches again in the same flight", () => {
+  let damage = 4 | (3 << 16);
+  const world = {
+    damage: () => damage,
+    integrity: () => (damage ? 20 : 100),
+    groundHeight: () => 20,
+    track: () => false,
+  };
+  const idle = new Float32Array(5);
+  flight.startCarrier(20);
+  for (let i = 0; i < 1200; i++) flight.advance(1 / 120, idle, world);
+  assert.equal(flight.engineDamage, 3);
+  assert.equal(flight.thrust, 0);
+  damage = 0;
+  for (let i = 0; i < 3600; i++) flight.advance(1 / 120, idle, world);
+  assert.equal(flight.ignition, "normal");
+  assert.equal(flight.leftWing + flight.engineDamage, 0);
+  assert.ok(flight.thrust > 0);
+  // Lining up again keeps damage the crew has not reached yet.
+  damage = 2;
+  flight.startCarrier(20);
+  flight.advance(1 / 120, idle, world);
+  assert.equal(flight.leftWing, 2);
+  assert.equal(flight.health, 20);
+  assert.equal(flight.deck, "ready");
 });

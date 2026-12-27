@@ -19,6 +19,19 @@ impl Aircraft {
         self.position + self.pose.body * MUZZLE
     }
 
+    /// A fixed gun mount with its muzzle at `muzzle`.
+    pub fn turret(muzzle: Vec3, direction: Vec3) -> Self {
+        let body = glam::Quat::from_rotation_arc(Vec3::NEG_Z, direction);
+        Self {
+            position: muzzle - body * MUZZLE,
+            pose: Pose {
+                body,
+                velocity: Vec3::ZERO,
+                airspeed: 0.,
+            },
+        }
+    }
+
     pub fn nose(self) -> Vec3 {
         self.pose.body * Vec3::NEG_Z
     }
@@ -50,14 +63,64 @@ impl Aircraft {
     }
 
     pub fn struck(self, start: Vec3, end: Vec3, dt: f32) -> bool {
+        self.impact(start, end, dt, [false; 2]).is_some()
+    }
+
+    pub fn impact(self, start: Vec3, end: Vec3, dt: f32, missing: [bool; 2]) -> Option<Vec3> {
         let to_local = self.pose.body.conjugate();
         let a = to_local * (start - self.position + self.pose.velocity * dt);
         let b = to_local * (end - self.position);
         if nearest(a, b).length_squared() > 100. {
-            return false;
+            return None;
         }
-        let inside = |scale: Vec3| nearest(a / scale, b / scale).length_squared() <= 1.;
-        inside(Vec3::new(2.35, 1.95, 9.)) || inside(Vec3::new(6.9, 0.88, 3.4))
+        // Earliest entry along the swept round, including rear engine hits.
+        let entry = |scale: Vec3| {
+            let p = a / scale;
+            let v = (b - a) / scale;
+            let c = p.length_squared() - 1.;
+            if c <= 0. {
+                return Some(0.);
+            }
+            let d = p.dot(v);
+            let t = (-d - (d * d - v.length_squared() * c).sqrt()) / v.length_squared();
+            (0. ..=1.).contains(&t).then_some(t)
+        };
+        // Clip the sweep against each tapered wing in local coordinates.
+        // The leading edge follows the Blender stations, aft is positive Z.
+        let wing = |side: f32| {
+            if missing[usize::from(side > 0.)] {
+                return None;
+            }
+            let mut first = 0_f32;
+            let mut last = 1_f32;
+            for (n, limit) in [
+                (Vec3::X * -side, -2.35),
+                (Vec3::X * side, 6.15),
+                (Vec3::new(0.96 * side, 0., -1.), 3.65),
+                (Vec3::Z, 3.38),
+                (Vec3::new(0.032 * side, 1., 0.), 0.38),
+                (Vec3::new(0.02 * side, -1., 0.), 0.14),
+            ] {
+                let dist = limit - a.dot(n);
+                let rate = (b - a).dot(n);
+                if rate > 0. {
+                    last = last.min(dist / rate);
+                } else if rate < 0. {
+                    first = first.max(dist / rate);
+                } else if dist < 0. {
+                    return None;
+                }
+                if first > last {
+                    return None;
+                }
+            }
+            Some(first)
+        };
+        [entry(Vec3::new(2.35, 1.95, 9.)), wing(-1.), wing(1.)]
+            .into_iter()
+            .flatten()
+            .min_by(f32::total_cmp)
+            .map(|t| a.lerp(b, t))
     }
 }
 

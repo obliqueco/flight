@@ -139,7 +139,11 @@ fn beaches(grid: &mut [f32], distance: &mut [f32], heights: &mut [f32]) -> Vec<[
 }
 
 // One periodic grid drives the mesh, collision queries and underwater relief.
-pub struct Terrain(Vec<f32>);
+pub struct Terrain {
+    grid: Vec<f32>,
+    /// Whether the hostile carriers are at sea.
+    pub hostiles: bool,
+}
 
 fn index(x: usize, z: usize) -> usize {
     (z % SIZE) * SIZE + x % SIZE
@@ -221,16 +225,22 @@ impl Terrain {
             }
         }
         let coast = beaches(&mut grid, &mut next, &mut sediment);
-        (Self(grid), coast)
+        (
+            Self {
+                grid,
+                hostiles: false,
+            },
+            coast,
+        )
     }
     pub fn at(&self, x: usize, z: usize) -> f32 {
-        self.0[index(x, z)]
+        self.grid[index(x, z)]
     }
     pub fn surface(&self, p: Vec2) -> f32 {
         self.surface_in(p, Vec2::ZERO)
     }
     pub fn surface_in(&self, p: Vec2, sector: Vec2) -> f32 {
-        if sector == Vec2::ZERO && let Some(deck) = carrier::height(p) {
+        if let Some(deck) = carrier::height_in(p, sector, self.hostiles) {
             return deck;
         }
         self.sample_region(p, sector).max(0.)
@@ -334,7 +344,7 @@ mod tests {
         for (i, [encoded, cover]) in coast.into_iter().enumerate() {
             let p = Vec2::new((i % SIZE) as f32, (i / SIZE) as f32) * CELL - PERIOD * 0.5;
             let d = encoded as i32 - 96;
-            let h = terrain.0[i];
+            let h = terrain.grid[i];
             if on_airfield(p) {
                 assert_eq!(h, FIELD_HEIGHT);
                 assert_eq!(cover, 0);
@@ -360,10 +370,13 @@ mod tests {
 
     #[test]
     fn relief_keeps_depth_and_casts_shadows_across_both_seams() {
-        let mut terrain = Terrain(vec![0.; SIZE * SIZE]);
-        terrain.0[index(SIZE - 1, SIZE - 1)] = 128.;
-        terrain.0[index(0, SIZE - 1)] = 128.;
-        terrain.0[index(3, 3)] = -20.;
+        let mut terrain = Terrain {
+            grid: vec![0.; SIZE * SIZE],
+            hostiles: false,
+        };
+        terrain.grid[index(SIZE - 1, SIZE - 1)] = 128.;
+        terrain.grid[index(0, SIZE - 1)] = 128.;
+        terrain.grid[index(3, 3)] = -20.;
         let map = terrain.relief();
         let shadow = |x, z| map[2 * index(x, z) + 1];
         assert_eq!(map[2 * index(3, 3)], 88);
@@ -403,9 +416,9 @@ mod tests {
     }
 
     #[test]
-    fn seeded_fields_stay_dry_and_decks_only_exist_in_the_home_sector() {
+    fn seeded_fields_stay_dry_and_decks_only_exist_at_their_berths() {
         for seed in [Vec2::ZERO, Vec2::new(457., 8931.), Vec2::new(12578., 873.)] {
-            let terrain = Terrain::seeded(seed).0;
+            let mut terrain = Terrain::seeded(seed).0;
             for z in (-2368..=2368).step_by(16) {
                 for x in (-224..=224).step_by(16) {
                     let p = Vec2::new(FIELD_X + x as f32, z as f32);
@@ -413,12 +426,20 @@ mod tests {
                     assert_eq!(terrain.sample_region(p, Vec2::ZERO), FIELD_HEIGHT);
                 }
             }
-            for site in carrier::SITES {
-                for x in -2..=2 {
-                    for z in -2..=2 {
-                        let sector = Vec2::new(x as f32, z as f32);
-                        let h = terrain.surface_in(site, sector);
-                        assert_eq!(h, if sector == Vec2::ZERO { carrier::DECK } else { 0. });
+            for hostiles in [false, true] {
+                terrain.hostiles = hostiles;
+                for (i, site) in carrier::SITES.into_iter().enumerate() {
+                    for x in -2..=2 {
+                        for z in -2..=2 {
+                            let sector = Vec2::new(x as f32, z as f32);
+                            let berthed = carrier::FLEET.iter().any(|ship| {
+                                ship.site == i
+                                    && ship.sector == sector
+                                    && (hostiles || !ship.hostile)
+                            });
+                            let h = terrain.surface_in(site, sector);
+                            assert_eq!(h, if berthed { carrier::DECK } else { 0. });
+                        }
                     }
                 }
             }
@@ -430,7 +451,7 @@ mod tests {
         let terrain = Terrain::generate();
         assert!(terrain.sample(Vec2::ZERO) < 0.);
         assert!(terrain.sample(Vec2::new(-2010., -2350.)) > 100.);
-        assert!(terrain.0.iter().all(|v| v.is_finite()));
+        assert!(terrain.grid.iter().all(|v| v.is_finite()));
         for z in (0..SIZE).step_by(7) {
             let p = Vec2::new(-PERIOD * 0.5, z as f32 * CELL);
             assert_eq!(terrain.sample(p), terrain.sample(p + Vec2::X * PERIOD));

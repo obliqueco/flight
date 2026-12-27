@@ -70,9 +70,15 @@
 <section class={{ fps, following }} aria-label="Combat systems">
   {#if following}
     <div class="readout">
-      <strong>Kite 0{state.fired}</strong>
-      <span>{state.followed}</span>
-      {#if state.result && !state.speed}
+      {#if !state.followed}
+        <strong>Hostile launch</strong>
+      {:else}
+        <strong>Kite {String(state.fired).padStart(2, "0")}</strong>
+        <span>{state.followed}</span>
+      {/if}
+      {#if !state.followed}
+        <span>Catapult</span>
+      {:else if state.result && !state.speed}
         <b class={{ miss: state.result < 0 }}>{result}</b>
       {:else}
         <span>{Math.round(state.speed)} m/s</span>
@@ -85,13 +91,13 @@
         {#each [0, 2, 3, 1] as index, slot}
           <path
             transform="translate({slot * 13 + (slot > 1 ? 4 : 0)} 0)"
-            class={{ empty: index < state.fired }}
+            class={{ empty: !state.rack[index] }}
             d="M4 5 6 1 8 5V10L11 14V15L8 14V19L10 22H2L4 19V14L1 15V14L4 10Z"
           />
         {/each}
       </svg>
-      <strong>{4 - state.fired}</strong>
-      {#if state.fired === 4}
+      <strong>{state.loaded}</strong>
+      {#if state.loaded === 0}
         <span>Empty</span>
       {:else}
         <button
@@ -101,7 +107,6 @@
           }}
           aria-pressed={state.seeking}
           aria-keyshortcuts="N"
-          disabled={state.health <= 0}
           title={state.seeking
             ? "Release lock (N)"
             : "Lock target ahead (N or right click)"}
@@ -133,7 +138,7 @@
       {/if}
     </div>
   {/if}
-  {#if !following && (!ground || state.total)}
+  {#if !following && (!ground || state.total || state.job)}
     <div class="combat">
       <span
         class={[
@@ -152,9 +157,31 @@
           <small>20 MM</small>{state.ammo}
         </span>
       {/if}
+      {#each ["flares", "chaff"] as const as kind (kind)}
+        <button
+          class={{
+            critical: !state[kind],
+            urgent:
+              !!state[kind] &&
+              state.threat?.phase === 3 &&
+              state.threat.counter === kind,
+          }}
+          disabled={ground || !state[kind]}
+          title={kind === "flares"
+            ? "Drop flares against fighter missiles (6)"
+            : "Drop chaff against ship missiles (7)"}
+          aria-keyshortcuts={label(kind)}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={() => onaction(kind)}
+        >
+          <small>{kind}</small>{state[kind]}<kbd>{label(kind)}</kbd>
+        </button>
+      {/each}
       {#if state.total}
         <span title="Fighters down">
-          <small>KILLS</small>{state.kills}/{state.total}
+          <small>KILLS</small>{state.kills}{state.fleet
+            ? ""
+            : `/${state.total}`}
         </span>
       {/if}
     </div>
@@ -167,7 +194,11 @@
           onmousedown={(e) => e.preventDefault()}
           onclick={() => onaction("missileCamera")}
         >
-          <Video />{following ? "Return to jet" : "Follow missile"}<kbd>
+          <Video />{following
+            ? "Return to jet"
+            : state.followed
+              ? "Follow missile"
+              : "Watch launch"}<kbd>
             {label("missileCamera")}
           </kbd>
         </button>
@@ -206,8 +237,25 @@
     height: 32px;
     font: 16px var(--instrument);
   }
-  .combat span + span {
+  .combat button {
+    height: 32px;
+    font: 16px var(--instrument);
+  }
+  .combat button:disabled {
+    cursor: default;
+  }
+  .combat > * + * {
     border-left: var(--border);
+  }
+  .combat .urgent {
+    background: var(--danger);
+    color: #2a0903;
+  }
+  .combat .urgent small {
+    color: inherit;
+  }
+  .combat .urgent kbd {
+    border-color: #2a090366;
   }
   .combat small {
     font:
@@ -215,6 +263,7 @@
       sans-serif;
     color: var(--muted);
     letter-spacing: 0.05em;
+    text-transform: uppercase;
   }
   .health {
     color: var(--ok);

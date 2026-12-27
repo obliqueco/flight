@@ -76,7 +76,8 @@ fn cloud_density(p:vec3f,h:f32,dist:f32)->f32 {
     let bottom=.09+.135*(large.b-.5)+.08*(form.g-.5)+.12*(front.g-.5);
     let top=clamp(.61+.21*(large.g-.5)+.21*(form.a-.5)+.165*(large.a-.5)+.56*(front.g-.5),.32,.99);
     let profile=smoothstep(bottom,bottom+.147,h)*(1.-smoothstep(.32*top,top,h));
-    let edge=shaped-.464-.21*(1.-profile);
+    // Cover fills the gaps between clouds until they join into one layer.
+    let edge=shaped-.464+.34*f.sky.x-.21*(1.-profile);
     let coverage=smoothstep(-.052,.05,edge);
     if(coverage==0. || profile==0.){return 0.;}
     let fine=textureSampleLevel(shapes,linear_repeat,q*vec3f(13.,15.,17.)+.035*form.brg,0.);
@@ -100,7 +101,8 @@ fn cloud_lod(p:vec3f,h:f32,dist:f32)->f32 {
 }
 
 @compute @workgroup_size(8,8)
-fn sunlight_volume(@builtin(global_invocation_id) id:vec3u) {
+fn sunlight_volume(@builtin(global_invocation_id) invocation:vec3u) {
+    let id=invocation+vec3u(0u,8u*u32(f.sky.w),0u);
     let size=textureDimensions(light_out);
     let ground=(vec2f(id.xy)+.5)*weather_span/vec2f(size.xy);
     let dz=thickness/f32(size.z);
@@ -137,7 +139,8 @@ fn terrain_light(p:vec3f)->f32 {
 
 fn direct_light(p:vec3f)->f32 {
     let visibility=illumination(moving(p));
-    return .045+.955*dot(visibility,vec2f(.72,.28))*terrain_light(p);
+    // No direct sun, and so no glint, gets through full overcast.
+    return .045*(1.-gloom(p.y))+(1.-.045)*dot(visibility,vec2f(.72,.28))*terrain_light(p);
 }
 
 fn phase(mu:f32,g:f32)->f32 {
@@ -163,7 +166,8 @@ fn fog_lod(p:vec3f,dist:f32)->f32 {
 }
 
 fn cloud_light(h:f32,light:vec2f,sunlit:f32,forward:f32,mu:f32)->vec3f {
-    let ambient=mix(vec3f(.058,.105,.193),vec3f(.34,.49,.73),saturate(h*1.3));
+    let dull=f.sky.x*f.sky.x*(1.-smoothstep(.2,.85,h));
+    let ambient=mix(mix(vec3f(.058,.105,.193),vec3f(.34,.49,.73),saturate(h*1.3)),vec3f(.10,.118,.135),dull);
     let silver=.098*light.y*forward+.015*phase(mu,.83)*light.x;
     let bounce=.25*light.y*(1.-light.x);
     return ambient+vec3f(1.,.827,.607)*(1.42*sunlit+silver+bounce);
@@ -269,8 +273,10 @@ fn march_sky(id:vec2u) {
             if(h>0. && h<1.){mass=cloud_lod(p,h,t)*(1.-(1.-above)*smoothstep(12500.,far_air,t));}
             var fog=0.;
             if(p.y<850.){fog=fog_lod(p,t)*(1.-smoothstep(580.,850.,p.y));}
-            let haze=.000048*exp(-max(0.,p.y)*.00055);
-            var source=haze*haze_light;
+            // Rain hangs as a grey veil below the clouds.
+            let veil=f.sky.y*.00021*(1.-smoothstep(0.,.45,h));
+            let haze=.000048*exp(-max(0.,p.y)*.00055)+veil;
+            var source=(haze*haze_light+veil*vec3f(.24,.17,-.05))*mix(vec3f(1.),vec3f(.37,.335,.30),gloom(p.y));
             let extinction=haze+fog+cloud_extinction*mass;
             var visibility=1.;
             if(fog+mass>0. || p.y<base+thickness){
@@ -278,7 +284,7 @@ fn march_sky(id:vec2u) {
                 let ground=terrain_light(f.eye.xyz+t*d);
                 let sunlit=ground*(.78*light.x+.22*light.y);
                 visibility=sunlit;
-                let fog_light=vec3f(.125,.214,.318)+warm*sunlit*(.52+.116*forward);
+                let fog_light=vec3f(.125,.214,.318)*mix(1.,.36,gloom(p.y))+warm*sunlit*(.52+.116*forward);
                 let lit=cloud_light(h,light,sunlit,forward,mu);
                 source+=fog*fog_light+cloud_extinction*mass*lit;
             }
@@ -306,5 +312,16 @@ fn medium(uv:vec2f,distance_m:f32)->vec4f {
 
 fn composite(color:vec3f,uv:vec2f,dist:f32)->vec3f {
     let volume=medium(uv,dist);
-    return volume.rgb+volume.a*color;
+    return volume.rgb+volume.a*color+(1.-volume.a)*sheet_lightning(uv);
+}
+
+// Lightning lights the cloud and rain around it. Adding it here, instead of in
+// the marched volume, keeps the flash sharp in time.
+fn sheet_lightning(uv:vec2f)->vec3f{
+    if(f.storm.x<=0.){return vec3f(0.);}
+    let clip=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let d=normalize(f.look.xyz+clip.x*f.right.xyz+clip.y*f.up.xyz);
+    let source=f.bolt.xyz+vec3f(0.,250.,0.)-f.eye.xyz;
+    let near=1.-dot(d,normalize(source));
+    return vec3f(.75,.86,1.2)*f.storm.x*(.16+.9*exp(-9.*near)+1.6*exp(-90.*near));
 }

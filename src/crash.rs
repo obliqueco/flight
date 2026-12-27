@@ -176,9 +176,8 @@ impl Crash {
                 scale: Vec3::ONE,
             }
         });
-        let slope = |direction: Vec3| {
-            terrain.surface((origin - 24. * forward + 24. * direction).xz())
-        };
+        let slope =
+            |direction: Vec3| terrain.surface((origin - 24. * forward + 24. * direction).xz());
         Self {
             age: 0.,
             origin,
@@ -598,14 +597,16 @@ mod tests {
     }
 
     #[test]
-    fn wing_strike_starts_at_the_lower_tip_and_sinks() {
+    fn tip_shears_before_root_contact_starts_water_impact() {
         let terrain = Terrain::generate();
         let mut track = Track::default();
         let mut view = Rig::default().view(Vec3::ZERO, 1.6, 1, 1.);
         let mut particles = Vec::new();
         for bank in [-1., 1.] {
             let body = orientation(0., 0., bank);
-            assert!(track.update(0., 0., 210., 5.8, body, &terrain));
+            assert!(!track.update(0., 0., 210., 5.8, body, &terrain));
+            assert_eq!(track.wing_contact, [bank < 0., bank > 0.]);
+            assert!(track.update(0., 0., 210., 2.2, body, &terrain));
             let contact = track.contact.unwrap();
             assert_eq!(contact.x.signum(), bank);
             let mut crash = Crash::new(contact, track.pos, body, Vec3::NEG_Z * 210., &terrain);

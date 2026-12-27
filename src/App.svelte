@@ -29,6 +29,7 @@
   import { flightConfig, loadFlight, type Flight } from "./flight";
   import {
     actionFor,
+    isStart,
     label,
     pressed,
     readAxes,
@@ -39,15 +40,19 @@
   import { readWeapons, weaponFields, type WeaponState } from "./weapons";
   import Stores from "./Stores.svelte";
   import CombatHud from "./CombatHud.svelte";
+  import FleetHud from "./FleetHud.svelte";
   import Controls from "./Controls.svelte";
   import FlightReport, { type Report } from "./FlightReport.svelte";
   import Hud from "./Hud.svelte";
   import Loading from "./Loading.svelte";
+  import MainMenu from "./MainMenu.svelte";
   import PauseMenu from "./PauseMenu.svelte";
   import Telemetry from "./Telemetry.svelte";
   import Settings from "./Settings.svelte";
   import { loadSettings, presets, renderSize, saveSettings } from "./settings";
   import { EngineAudio } from "./audio";
+  import { Sky, windAt } from "./weather";
+  import { ClickPlayer, clickFor, type Click } from "./clicks";
   import { Pacing } from "./pacing";
   import {
     loadCarrierMaterials,
@@ -69,10 +74,12 @@
     ),
   );
   const cameras = ["Chase", "Nose", "Flyby", "Wake", "Gear", "Wide"];
+  const wideCamera = cameras.indexOf("Wide");
   const keys = new SvelteSet<string>();
   const axes = new Float32Array(5);
   const audio = new EngineAudio();
   const pacing = new Pacing();
+  const sky = new Sky();
   let canvas: HTMLCanvasElement;
   let sim: Engine | undefined;
   let flight: Flight | undefined;
@@ -84,6 +91,9 @@
     crashed = $state<Report["surface"]>(),
     settled = $state(false),
     fullscreen = $state(false);
+  let menu = $state<"home" | "roam" | "scenarios">();
+  let roam = $state(false);
+  let current: Start = "carrier";
   let error = $state(""),
     notice = $state(""),
     camera = $state(0);
@@ -94,6 +104,8 @@
   let airborne = $state(false);
   let showFlightTip = $state(false);
   let mouseTrigger = false;
+  let captured = $state(false);
+  let dragging = false;
   let report = $state.raw<Report>();
   const freshRecord = () => ({
     seconds: 0,
@@ -135,19 +147,15 @@
       dirty = true;
     }
   }
-  let stopped = $derived(paused || help || settingsOpen);
+  let stopped = $derived(paused || help || settingsOpen || !!menu);
   const canSteer = $derived(
-    ready &&
-      !stopped &&
-      !crashed &&
-      !following &&
-      airborne &&
-      (stores?.health ?? 100) > 0,
+    ready && !stopped && !crashed && !following && airborne,
   );
   const gunsight = $derived(
     canSteer && camera < 2 && (settings.markers || !!stores?.total),
   );
   function releaseMouse(keepAim = false) {
+    dragging = false;
     mouseTrigger = false;
     sim?.trigger(false);
     if (!keepAim) {
@@ -155,14 +163,6 @@
       if (flight) flight.aim = undefined;
     }
     if (document.pointerLockElement === canvas) document.exitPointerLock();
-  }
-  function aimAt(x: number, y: number, relative: boolean) {
-    if (!sim || !flight) return;
-    flight.aim = sim.mouseAim(
-      x / canvas.clientWidth,
-      y / canvas.clientHeight,
-      relative,
-    );
   }
   function captureMouse() {
     if (document.pointerLockElement !== canvas)
@@ -178,26 +178,36 @@
       return;
     e.preventDefault();
     showFlightTip = false;
-    captureMouse();
+    if (document.pointerLockElement !== canvas) {
+      dragging = e.button === 0;
+      captureMouse();
+      if (dragging) return;
+    }
     if (e.button === 2) operate("lock");
     else mouseTrigger = true;
   }
   function mouseMove(e: MouseEvent) {
-    if (!canSteer || e.target !== canvas) return;
-    const fine = pressed(keys, "fine");
-    if (
-      document.pointerLockElement === canvas ||
-      camera >= 2 ||
-      hidden ||
-      fine
-    ) {
-      if (!e.movementX && !e.movementY) return;
-      const scale = fine ? flightConfig.precisionScale : 0.9;
-      aimAt(e.movementX * scale, e.movementY * scale, true);
-    } else {
-      if (e.clientY < 64) return;
-      aimAt(e.clientX, e.clientY, false);
-    }
+    if (!canSteer || !flight || !sim) return;
+    // A drag begun on the scene also works when pointer lock is unavailable.
+    if (document.pointerLockElement !== canvas && !(dragging && e.buttons & 1))
+      return;
+    const dx =
+      pressed(keys, "steerLeft") || pressed(keys, "steerRight")
+        ? 0
+        : e.movementX;
+    const dy =
+      pressed(keys, "pitchForward") || pressed(keys, "pitchBack")
+        ? 0
+        : e.movementY;
+    if (!dx && !dy) return;
+    const scale =
+      flightConfig.mouseSensitivity *
+      (pressed(keys, "fine") ? flightConfig.precisionScale : 1);
+    flight.aim = sim.mouseAim(
+      (dx * scale) / canvas.clientWidth,
+      (dy * scale) / canvas.clientHeight,
+      true,
+    );
     showFlightTip = false;
   }
   $effect(() => {
@@ -208,8 +218,9 @@
   });
   $effect(() => {
     if (!ready || !sim) return;
-    const { cloudWidth, reflectionSteps, probeHz } = presets[settings.quality];
-    sim.setQuality(cloudWidth, reflectionSteps, probeHz);
+    const { cloudWidth, reflectionSteps, probeHz, raindrops } =
+      presets[settings.quality];
+    sim.setQuality(cloudWidth, reflectionSteps, probeHz, raindrops);
     dirty = true;
   });
   $effect(() => {
@@ -217,6 +228,17 @@
     sim.resize(resolution.width, resolution.height);
     sim.setRenderScale(pacing.scale);
     pacing.restart();
+    dirty = true;
+  });
+  function applyWeather(cut: boolean) {
+    const { cover, rain, wet } = sky;
+    const { east, north } = windAt(sky, flight?.altitude ?? 0);
+    sim?.setWeather(cover, rain, wet, east, north, cut);
+  }
+  $effect(() => {
+    if (!ready) return;
+    sky.choose(settings.weather);
+    applyWeather(true);
     dirty = true;
   });
   const soundActive = $derived(ready && settings.sound && !stopped && !settled);
@@ -248,15 +270,23 @@
     following = false;
     dirty = true;
   }
-  function reset(start: Start = "carrier") {
+  // A deck start during free roam continues it. Any other start is a scenario.
+  function reset(start: Start = "carrier", home = false) {
     if (!sim || !flight) return;
+    if (start !== "carrier") roam = false;
+    current = start;
+    menu = undefined;
+    hidden = false;
     if (start !== "dogfight") releaseMouse();
     mouseTrigger = false;
     showFlightTip = start === "dogfight";
     const { east, north } = flightConfig.weather;
     const northDeck =
-      start === "northFinal" || (start === "carrier" && sim.nearNorthDeck());
+      start === "northFinal" ||
+      (start === "carrier" && !home && sim.nearNorthDeck());
     sim.reset(east, north);
+    applyWeather(true);
+    if (roam) sim.freeRoam(settings.enemies);
     if (start === "dogfight") settings.armed = true;
     sim.setArmed(settings.armed);
     following = false;
@@ -290,6 +320,41 @@
     camera = start === "cruise" ? 3 : 0;
     keys.clear();
   }
+  // On a friendly deck after a landing, return to the catapult in the same
+  // flight. Anywhere else, begin again.
+  function lineUp() {
+    const deck =
+      flight && flight.deck !== "ready" && !crashed
+        ? sim?.relaunch()
+        : undefined;
+    if (deck === undefined || !sim || !flight) return reset("carrier");
+    flight.startCarrier(deck);
+    sim.track(0, flight.east, flight.north, flight.altitude, flight.pose);
+    releaseMouse();
+    airborne = following = mouseTrigger = paused = false;
+    flapIndex = camera = 0;
+    telemetry = undefined;
+    audio.reset();
+    keys.clear();
+    updateInstruments(flight);
+    dirty = true;
+    click("launch");
+  }
+  function startRoam() {
+    roam = true;
+    reset("carrier", true);
+  }
+  function startScenario(start: Start) {
+    roam = false;
+    reset(start);
+  }
+  function openMenu() {
+    roam = false;
+    telemetry = undefined;
+    reset("carrier", true);
+    camera = wideCamera;
+    menu = "home";
+  }
   function pause() {
     if (crashed) reset();
     else paused = !paused;
@@ -319,6 +384,10 @@
       case "fire":
         if (!following && settings.armed && !flight.onGround) sim?.fire();
         return true;
+      case "flares":
+      case "chaff":
+        sim?.release(action === "chaff");
+        return true;
       case "missileCamera":
         if (stores?.canFollow) following = !following;
         return true;
@@ -334,6 +403,35 @@
         return true;
     }
     return false;
+  }
+  const clicks = new ClickPlayer();
+  let heardFlight: typeof record | undefined;
+  // Every new flight replaces the record, whichever control started it.
+  function click(name: Click) {
+    if (record !== heardFlight && !menu) name = "launch";
+    heardFlight = record;
+    if (settings.sound) clicks.play(name, settings.volume / 100);
+  }
+  const panels = () => [
+    record,
+    menu,
+    help,
+    settingsOpen,
+    paused,
+    hidden,
+    !!telemetry,
+    camera,
+    following,
+  ];
+  // Shortcuts sound like the buttons they stand for, but only if they did
+  // something. Flying controls stay silent.
+  function keyDown(e: KeyboardEvent) {
+    const before = panels();
+    const sound = settings.sound;
+    down(e);
+    if (settings.sound !== sound) click("toggle");
+    else if (panels().some((value, i) => value !== before[i]))
+      click(e.code === "Escape" ? "back" : "tap");
   }
   function down(e: KeyboardEvent) {
     if (!ready || !flight) return;
@@ -354,6 +452,15 @@
       e.target.matches(":focus-visible")
     )
       return;
+    if (menu && !help) {
+      if (e.repeat) return;
+      if (e.code === "Escape") menu = "home";
+      else if (action === "help") toggleHelp();
+      else if (action === "settings") openSettings();
+      else if (action === "sound") settings.sound = !settings.sound;
+      else if (isStart(action)) startScenario(action);
+      return;
+    }
     e.preventDefault();
     if (e.repeat) return;
     if (action === "help") return toggleHelp();
@@ -363,6 +470,8 @@
     }
     resumeAudio();
     if (e.code === "Escape" && hidden) return toggleHud();
+    if (action === "carrier") return lineUp();
+    if (isStart(action)) return reset(action);
     switch (action) {
       case "settings":
         return openSettings();
@@ -370,16 +479,6 @@
         return toggleHud();
       case "pause":
         return pause();
-      case "carrier":
-      case "southFinal":
-      case "northFinal":
-      case "dogfight":
-      case "runway":
-      case "final":
-      case "coast":
-      case "low":
-      case "cruise":
-        return reset(action);
       case "sound":
         settings.sound = !settings.sound;
         return;
@@ -402,7 +501,9 @@
   }
   onMount(() => {
     function pointerLockChanged() {
-      if (document.pointerLockElement !== canvas) mouseTrigger = false;
+      captured = document.pointerLockElement === canvas;
+      dragging = false;
+      if (!captured) mouseTrigger = false;
       else if (!canSteer) document.exitPointerLock();
     }
     document.addEventListener("pointerlockchange", pointerLockChanged);
@@ -415,7 +516,7 @@
     function render(sim: Engine, flight: Flight, fraction: number) {
       const view = following ? cameras.length : camera;
       const frame = sim.frame(view, flight.surfaces, fraction, audio.active);
-      const next = readWeapons(frame);
+      const next = readWeapons(frame, sim.damage(), sim.nextStation());
       if (audio.active) {
         audio.position(frame.subarray(0, -weaponFields), view, flight.pose[5]);
         audio.weapons(next, stores);
@@ -441,6 +542,15 @@
           frames = 0;
         }
       } else frames = 0;
+      if (previous && !stopped) {
+        const strike = sky.step(dt);
+        applyWeather(false);
+        if (strike) {
+          sim.strike(strike.offset, strike.distance);
+          audio.thunder(strike);
+        }
+        audio.weather(sky, flight, camera);
+      }
       if (crashed) {
         if (!stopped) settled = sim.advanceCrash(dt) >= 5.5;
         if (dirty || !stopped) {
@@ -456,7 +566,11 @@
               flightConfig.precisionScale,
               axes,
             );
-            if (canSteer && !flight.aim && !flight.gearDown) {
+            if (
+              canSteer &&
+              !flight.aim &&
+              (!flight.gearDown || axes[0] || axes[2])
+            ) {
               flight.aim = Float32Array.of(flight.heading, flight.pitch);
               sim.setAim(flight.heading, flight.pitch);
             }
@@ -491,7 +605,12 @@
             surface: crashed,
             speed: flight.knots,
             sink: (-flight.climb * 60) / 0.3048,
-            shotDown: flight.health <= 0,
+            shotDown:
+              flight.health < 100 &&
+              (flight.leftWing === 4 ||
+                flight.rightWing === 4 ||
+                flight.engineDamage === 3),
+            roam,
             bandits: stores?.total ?? 0,
             kills: stores?.kills ?? 0,
             hits: stores?.strikes ?? 0,
@@ -502,7 +621,14 @@
         if (!crashed && (dirty || now - last > 32)) {
           dirty = false;
           if (!hidden) updateInstruments(flight);
-          audio.update(flight, camera);
+          if (audio.active) {
+            audio.update(
+              flight,
+              camera,
+              airborne ? sim.groundAlert() : 0,
+              airborne ? sim.trafficAlert() : undefined,
+            );
+          }
           last = now;
         }
       }
@@ -550,7 +676,9 @@
         return;
       }
       flight = model;
-      reset();
+      flight.sky = sky;
+      sky.choose(settings.weather);
+      openMenu();
       ready = true;
       pacing.calibrate(intervals);
       id = requestAnimationFrame(loop);
@@ -567,16 +695,26 @@
       releaseMouse();
       sim?.free();
       audio.close();
+      clicks.close();
     };
   });
 </script>
 
 <svelte:window
-  onkeydown={down}
+  onkeydown={keyDown}
+  onclick={(e) => {
+    const name = clickFor(e.target);
+    if (name) click(name);
+  }}
+  oninput={(e) => {
+    if (e.target instanceof HTMLInputElement && e.target.type === "range")
+      click("tick");
+  }}
+  oncancelcapture={() => click("back")}
   onmousedown={mouseDown}
   onmousemove={mouseMove}
   onmouseup={(e) => {
-    if (e.button === 0) mouseTrigger = false;
+    if (e.button === 0) dragging = mouseTrigger = false;
   }}
   oncontextmenu={(e) => {
     if (e.target === canvas && canSteer) e.preventDefault();
@@ -594,7 +732,7 @@
   onkeyup={(e) => keys.delete(e.code)}
   onblur={() => {
     keys.clear();
-    if (ready && !crashed) paused = true;
+    if (ready && !crashed && !menu) paused = true;
   }}
 />
 <svelte:document
@@ -610,9 +748,9 @@
 {#if !ready}
   <Loading steps={loading} {error} />
 {:else}
-  {#if report && !help}
-    <FlightReport {report} onstart={reset} />
-  {:else if hud && !hidden && !help}
+  {#if report && !help && !menu}
+    <FlightReport {report} onstart={reset} onmenu={openMenu} />
+  {:else if hud && !hidden && !help && !menu}
     {#if settings.markers && camera < 2 && !following && !stores?.total}
       {#if !gunsight || !settings.armed}
         <svg
@@ -648,6 +786,13 @@
     {#if !following}
       <Hud {hud} disabled={stopped} onaction={operate} />
     {/if}
+    {#if stores?.fleet && !following && !telemetry && !settingsOpen}
+      <FleetHud
+        fleet={stores.fleet}
+        heading={hud.heading}
+        markers={settings.markers && !stopped}
+      />
+    {/if}
     {#if !stopped}
       {#if stores && !following && camera < 2 && (gunsight || stores.total)}
         <CombatHud
@@ -667,7 +812,72 @@
           onaction={operate}
         />
       {/if}
-      {#if hud.ignition !== "normal"}
+      {#if stores?.threat}
+        {const threat = $derived(stores.threat)}
+        <div class={["hint", "threat", { inbound: threat.phase === 3 }]}>
+          <span role="alert">
+            <svg
+              width="20"
+              height="20"
+              viewBox="-12 -12 24 24"
+              aria-hidden="true"
+            >
+              <circle r="10" fill="none" stroke="currentColor" opacity=".6" />
+              <path
+                d="M0 -8 5 5 0 3 -5 5Z"
+                fill="currentColor"
+                transform={"rotate(" + (threat.bearing * 180) / Math.PI + ")"}
+              />
+            </svg>
+            <strong>{threat.label}</strong>
+          </span>
+          <span>{threat.source}</span>
+          <span>{threat.clock} o’clock · {threat.distance}</span>
+          {#if threat.phase === 3}
+            <span>
+              {#if stores[threat.counter]}
+                <kbd>{label(threat.counter)}</kbd>
+                {threat.counter === "flares" ? "Flares" : "Chaff"}
+              {:else}
+                {threat.counter === "flares" ? "No flares" : "No chaff"}
+              {/if}
+            </span>
+          {/if}
+        </div>
+      {/if}
+      {#if stores?.job && !following && !telemetry}
+        <div class="hint service" role="status">
+          <span>{stores.job}</span>
+          <progress value={stores.jobProgress} aria-label={stores.job}
+          ></progress>
+          {#if hud.deck === "secured"}
+            <button onclick={lineUp}>
+              <kbd>{label("carrier")}</kbd> Line up
+            </button>
+          {/if}
+        </div>
+      {:else if hud.leftWing || hud.rightWing || hud.engineDamage}
+        <div class="hint engine-alert" role="status">
+          {#each [hud.leftWing, hud.rightWing] as stage, i}
+            {#if stage}
+              <span>
+                {i ? "Right" : "Left"} wing {[
+                  "",
+                  "hit",
+                  "damaged",
+                  "critical",
+                  "lost",
+                ][stage]}
+              </span>
+            {/if}
+          {/each}
+          {#if hud.engineDamage}
+            <span>
+              {hud.engineDamage === 3 ? "Engine out · Glide" : "Reduced thrust"}
+            </span>
+          {/if}
+        </div>
+      {:else if hud.ignition !== "normal"}
         <div class="hint engine-alert" role="alert">
           {#if hud.ignition === "flameout"}
             <span><TriangleAlert /> Flameout</span>
@@ -680,7 +890,7 @@
       {:else if !following && hud.deck && camera < 2 && !telemetry}
         <div class="hint deck" role="status">
           {#if hud.deck === "ready"}
-            <span>CV-82</span>
+            <span>{roam ? "Free roam" : "CV-82"}</span>
             {#if hud.throttle >= 95}
               <span>Release <kbd>{label("brakes")}</kbd> to launch</span>
             {:else}
@@ -689,32 +899,47 @@
             <button onclick={toggleHelp}>
               <kbd>{label("help")}</kbd> Controls
             </button>
-            <button onclick={() => reset("dogfight")}>
-              <kbd>{label("dogfight")}</kbd> Dogfight
-            </button>
+            {#if !roam}
+              <button onclick={() => reset("dogfight")}>
+                <kbd>{label("dogfight")}</kbd> Dogfight
+              </button>
+            {/if}
           {:else if hud.deck === "launch"}
             <span>Catapult launch</span>
             {#if !hud.onGround && hud.gearDown}<span>
                 <kbd>{label("gear")}</kbd> Gear up
               </span>{/if}
           {:else}
-            <span>Wire {hud.wire} caught</span>
+            <span>
+              {stores?.serviced ? "Ready to launch" : `Wire ${hud.wire} caught`}
+            </span>
             {#if hud.deck === "secured"}
-              <button onclick={() => reset("carrier")}>
+              <button onclick={lineUp}>
                 <kbd>{label("carrier")}</kbd> Line up
               </button>
             {/if}
           {/if}
         </div>
-      {:else if showFlightTip && gunsight && !telemetry && stores?.total && !stores.seeking && !stores.canFollow}
+      {:else if stores?.fleet?.zone && !stores.threat && !following && !telemetry}
+        <div class="hint zone" role="alert">
+          <span><TriangleAlert />Hostile airspace</span>
+          <span>{stores.fleet.zone}</span>
+          {#if stores.fleet.watching}<span>Fighter launching</span>{/if}
+          {#if !captured}<span>Click the sky to steer</span>{/if}
+        </div>
+      {:else if !stores?.threat && canSteer && !captured && !telemetry && !hud.carrier && camera < 2}
         <div class="hint dogfight">
-          <span>Mouse to steer</span>
+          <span>Click the sky to steer · Esc frees the mouse</span>
+        </div>
+      {:else if !stores?.threat && showFlightTip && gunsight && !telemetry && stores?.total && !stores.seeking && !stores.canFollow}
+        <div class="hint dogfight">
+          <span>{captured ? "Mouse to steer" : "Click to steer"}</span>
           <span>Hold <kbd>A / D</kbd> to turn hard</span>
           <span><kbd>Z</kbd> Fine aim</span>
           <span>Left click to fire</span>
           <span>Right click to lock</span>
         </div>
-      {:else if !following && hud.carrier && settings.markers && camera < 2 && !telemetry && !stores?.seeking && !stores?.canFollow}
+      {:else if !stores?.threat && !following && hud.carrier && settings.markers && camera < 2 && !telemetry && !stores?.seeking && !stores?.canFollow}
         <div class="hint approach" aria-label="Carrier approach">
           <span>{hud.carrier.site} deck</span>
           <span>{hud.carrier.range}</span>
@@ -748,7 +973,14 @@
       {/if}
       <nav aria-label="View and menu">
         <button class="camera" title="Cycle camera (C)" onclick={cycle}>
-          <Camera /><span>{following ? "Missile" : cameras[camera]}</span>
+          <Camera />
+          <span>
+            {following
+              ? stores?.followed
+                ? "Missile"
+                : "Launch"
+              : cameras[camera]}
+          </span>
         </button>
         <button
           title={settings.sound ? "Mute (M)" : "Enable sound (M)"}
@@ -809,13 +1041,24 @@
     />
   {:else if help}
     <Controls {keys} invertPitch={settings.invertPitch} onclose={toggleHelp} />
+  {:else if menu}
+    <MainMenu
+      bind:page={menu}
+      bind:enemies={settings.enemies}
+      bind:weather={settings.weather}
+      onroam={startRoam}
+      onstart={startScenario}
+      oncontrols={toggleHelp}
+      onsettings={openSettings}
+    />
   {:else if paused && !hidden}
     <PauseMenu
       onresume={pause}
       oncontrols={toggleHelp}
       onsettings={openSettings}
       onhide={toggleHud}
-      onstart={reset}
+      onrestart={() => reset(current)}
+      onmenu={openMenu}
       armed={settings.armed}
       onloadout={loadout}
     />

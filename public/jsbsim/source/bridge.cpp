@@ -25,10 +25,10 @@ static double lowSpeedTrim;
 enum class Ignition { Normal, Flameout, Relighting };
 static Ignition ignition;
 
-static void updateIgnition() {
+static void updateIgnition(bool failed) {
   auto &engine = static_cast<FGTurbine &>(*sim->GetPropulsion()->GetEngine(0));
   const double pressurePa = sim->GetAtmosphere()->GetPressure() * 47.880259;
-  if (pressurePa < 7200.) {
+  if (failed || pressurePa < 7200.) {
     ignition = Ignition::Flameout;
     engine.SetStarter(false);
     engine.SetCutoff(true);
@@ -183,7 +183,13 @@ reset(double dt, double wind20, int severity, double north, double east,
 extern "C" EMSCRIPTEN_KEEPALIVE const double *
 step(double pitch, double roll, double yaw, double throttle, double flap,
      double brake, double gear, double north, double east, double up,
-     double ground, double wheel_brake, double deck_g, int holdback, double turn_lift) {
+     double ground, double wheel_brake, double deck_g, int holdback, double turn_lift,
+     double left_loss, double right_loss, int failed) {
+  // Residual body/tail lift remains when both lifting surfaces are lost.
+  const double loss = (left_loss + right_loss) * 0.5;
+  sim->SetPropertyValue("damage/lift-scale", 1. - 0.94 * loss);
+  sim->SetPropertyValue("damage/asymmetry", right_loss - left_loss);
+  sim->SetPropertyValue("damage/drag", 0.085 * loss);
   sim->SetPropertyValue("fcs/turn-lift", turn_lift);
   sim->GetWinds()->SetWindNED(north / 0.3048, east / 0.3048, -up / 0.3048);
   sim->GetPropagate()->SetTerrainElevation(ground / 0.3048);
@@ -203,10 +209,10 @@ step(double pitch, double roll, double yaw, double throttle, double flap,
   sim->SetPropertyValue("external_reactions/deck/magnitude", force);
   auto controls = sim->GetFCS();
   controls->SetDeCmd(-pitch);
-  controls->SetDaCmd(roll);
+  controls->SetDaCmd(roll * (1. - loss));
   controls->SetDrCmd(-yaw);
   controls->SetThrottleCmd(0, throttle);
-  updateIgnition();
+  updateIgnition(failed);
   controls->SetDfCmd(flap);
   controls->SetDsbCmd(brake);
   const bool loaded = sim->GetGroundReactions()->GetWOW();

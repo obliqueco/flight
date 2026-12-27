@@ -27,6 +27,8 @@ mod rocks;
 #[cfg(any(target_arch = "wasm32", test))]
 mod spray;
 #[cfg(any(target_arch = "wasm32", test))]
+mod storm;
+#[cfg(any(target_arch = "wasm32", test))]
 mod temporal;
 pub mod terrain;
 #[cfg(target_arch = "wasm32")]

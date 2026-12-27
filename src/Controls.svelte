@@ -58,10 +58,12 @@
         ["brakes", "Wheel brakes", "Hold"],
         ["fine", "Fine control", "Hold"],
         ["cannon", "Cannon", "Hold"],
+        ["flares", "Flares · fighter missiles"],
+        ["chaff", "Chaff · ship missiles"],
         ["lock", "Lock / release target"],
         ["nextSection", "Carrier aim point"],
         ["fire", "Fire missile"],
-        ["missileCamera", "Follow missile"],
+        ["missileCamera", "Follow missile / watch launch"],
       ],
     ],
     [
@@ -142,10 +144,11 @@
     </svg>
   </div>
   <p class="tip">
-    Move the mouse to steer the white ring. Sweep sideways or hold A/D for tight
-    turns. W/S adjusts pitch. Hold Z for fine aim. Guide the amber cross to the
-    blue lead circle and hold left click when it turns green. Right click or N
-    locks a target. Enter launches a missile. Esc frees the mouse.
+    Click the scene to steer the white ring. If capture fails, drag to steer.
+    Sweep sideways or hold A/D for tight turns. W/S adjusts pitch. Hold Z for
+    fine aim. Guide the amber cross to the blue lead circle and hold left click
+    when it turns green. Right click or N locks a target. Enter launches a
+    missile. Esc frees the mouse.
   </p>
   <div class="groups">
     {#each groups as [title, items]}

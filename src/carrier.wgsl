@@ -1,5 +1,5 @@
 struct Carrier {
-    south:vec2f, north:vec2f,
+    berths:array<vec4f,4>,
     shuttle_z:f32, nose_wheel:f32, hook:f32, wire_spacing:f32
 }
 @group(0) @binding(32) var<uniform> ship:Carrier;
@@ -8,12 +8,13 @@ struct Carrier {
 @group(0) @binding(35) var hull_maps:texture_2d_array<f32>;
 @group(0) @binding(36) var fitting_maps:texture_2d_array<f32>;
 
-fn carrier_origin(site:vec2f)->vec3f{
-    let p=site-f.region;
+fn carrier_origin(index:u32)->vec3f{
+    let p=ship.berths[index].xy-f.region;
     return vec3f(p.x,0.,p.y);
 }
 
-fn deck_motion(p:vec3f,part:u32,origin:vec3f)->vec3f{
+fn deck_motion(p:vec3f,part:u32,origin:vec3f,index:u32)->vec3f{
+    if(part==5u && f.catapult.y==f32(index)){return p-vec3f(0.,0.,clamp(f.catapult.z,0.,101.));}
     if(part!=5u || part!=u32(f.wheels.w) || f.impact.y>0.){return p;}
     let jet=f.model[3].xyz-origin;
     if(abs(jet.z)>500.){return p;}
@@ -28,8 +29,8 @@ fn hook_seat()->vec3f{
 
 fn tailhook(p:vec3f,n:vec3f,part:u32)->Articulated{
     let jet=f.model[3].xyz;
-    let a=jet-carrier_origin(ship.south);
-    let b=jet-carrier_origin(ship.north);
+    let a=jet-carrier_origin(0u);
+    let b=jet-carrier_origin(1u);
     let approach=select(a,b,abs(b.z)<abs(a.z));
     let down=smoothstep(.2,1.,f.gear)*(1.-smoothstep(75.,160.,abs(approach.x)))*
         smoothstep(-65.,-46.,approach.z)*(1.-smoothstep(1150.,1250.,approach.z));
@@ -96,10 +97,13 @@ fn carrier_light_space(p:vec3f)->vec3f{
 }
 
 fn carrier_shadow(p:vec3f)->f32{
-    let a=p-carrier_origin(ship.south);
-    let b=p-carrier_origin(ship.north);
-    let delta=select(a,b,abs(b.z)<abs(a.z));
-    if(abs(delta.x)>200. || abs(delta.z+132.)>360. || p.y>72.){return 1.;}
+    if(p.y>72.){return 1.;}
+    var delta=vec3f(1e6);
+    for(var i=0u;i<select(2u,4u,f.catapult.x>0.);i++){
+        let d=p-carrier_origin(i);
+        if(abs(d.x)<=200. && abs(d.z+132.)<=360.){delta=d;}
+    }
+    if(delta.x>200.){return 1.;}
     let light=carrier_light_space(delta);
     if(any(abs(light.xy)>vec2f(1.))){return 1.;}
     let uv=.5+light.xy*vec2f(.5,-.5);
@@ -115,12 +119,34 @@ fn paint_maps(m:texture_2d_array<f32>,uv:vec2f,dx:vec2f,dy:vec2f)->Material{
 }
 
 fn deck_occlusion(p:vec3f)->f32{
-    let delta=f.model[3].xyz-p;
-    if(f.impact.y>0. || dot(delta,delta)>400.){return 1.;}
-    let q=vec2f(abs(dot(delta,f.model[0].xyz)),-dot(delta,f.model[2].xyz));
+    var shade=1.;
+    if(f.impact.y<=0.){shade=contact_shade(p,f.model,f.gear);}
+    if(f.catapult.w>=0.){
+        let model=f.fighters[u32(f.catapult.w)];
+        shade*=contact_shade(p,model,model[0].w);
+    }
+    return shade;
+}
+fn contact_shade(p:vec3f,model:mat4x4f,gear:f32)->f32{
+    let delta=model[3].xyz-p;
+    if(dot(delta,delta)>400.){return 1.;}
+    let q=vec2f(abs(dot(delta,model[0].xyz)),-dot(delta,model[2].xyz));
     let belly=(q-vec2f(0.,1.))/vec2f(4.1,6.8);
     let main=(q-vec2f(1.304,1.53))/vec2f(.46,.66);
     let nose=(q-vec2f(.16,-ship.nose_wheel))/vec2f(.33,.48);
-    let tires=exp(-min(dot(main,main),dot(nose,nose)))*f.gear*(1.-smoothstep(2.6,3.2,delta.y));
+    let tires=exp(-min(dot(main,main),dot(nose,nose)))*gear*(1.-smoothstep(2.6,3.2,delta.y));
     return 1.-.39*exp(-dot(belly,belly))*(1.-smoothstep(2.5,10.,delta.y))-.49*tires;
+}
+
+// Dark steel with red recognition bands across the deck, hull and island.
+fn hostile_livery(paint:vec3f,p:vec3f,finish:f32)->vec3f{
+    let aligned=normalize(vec2f(1.,.151));
+    let q=vec2f(dot(p.xz,aligned),dot(p.xz,vec2f(-aligned.y,aligned.x)))+vec2f(1.62,133.);
+    let grey=dot(paint,vec3f(.3,.59,.11));
+    let steel=mix(paint,vec3f(grey),.6)*vec3f(.62,.56,.56);
+    var band=false;
+    if(finish==10.){band=abs(q.y+128.)<13. || abs(q.y-139.)<9.;}
+    else if(finish==11.){band=p.y>10. && p.y<14.5;}
+    else{band=q.x>19. && q.y>8. && q.y<48. && p.y>31. && p.y<35.;}
+    return select(steel,vec3f(.5,.035,.02)*(.55+1.1*grey),band);
 }

@@ -225,6 +225,57 @@ nav button {
   background: #ffffff12;
   border-radius: 4px;
 }
+.hint.threat {
+  pointer-events: none;
+  color: var(--amber);
+  border-color: currentColor;
+  background: var(--panel);
+  font: bold 14px var(--instrument);
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.hint.threat + .engine-alert {
+  top: 116px;
+}
+.hint.threat.inbound {
+  color: var(--danger);
+  background: #21090bed;
+}
+.hint.threat > span + span {
+  color: white;
+}
+@media (max-width: 520px) {
+  .hint.threat {
+    font-size: 12px;
+    gap: 6px;
+  }
+  .hint.threat > span:nth-child(2) {
+    display: none;
+  }
+}
+.hint.service progress {
+  width: 110px;
+  height: 5px;
+  margin: 0 12px;
+  align-self: center;
+  appearance: none;
+  border: 0;
+  background: var(--line);
+}
+.hint.service progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.hint.service progress::-webkit-progress-value {
+  background: var(--ok);
+}
+.hint.service progress::-moz-progress-bar {
+  background: var(--ok);
+}
+.hint.zone > span:first-child {
+  color: var(--danger);
+  font-weight: 600;
+}
 .engine-alert > span:first-child {
   color: var(--amber);
   font-weight: 600;

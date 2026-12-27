@@ -203,7 +203,7 @@ fn computed_lead_for_a_crossing_jet_scores_hits_then_a_spinning_wreck_reaches_th
     let view = rig.view(track.pos, 1.6, 0, 1.);
     let mut cues = Vec::new();
     w.combat.cues(&view, 1.6, Vec3::ZERO, &MAP, WIND, &mut cues);
-    assert_eq!(cues.len(), 13 + 8 * BANDITS);
+    assert_eq!(cues.len(), 13 + 8 * BANDITS + FLEET_CUES);
     assert_eq!(cues[8], 1.);
     let mut models = [0.; BANDITS * 16];
     let jets = w.combat.models(&mut models, Vec3::ZERO, 0.5);
@@ -264,4 +264,219 @@ fn patrol_avoids_terrain_separates_and_can_shoot_down_an_unmaneuvering_player() 
     assert!(separation > 16., "minimum separation: {separation}");
     let shots: Vec<_> = w.combat.fighters.iter().map(|b| b.gun.fired).collect();
     assert_eq!(w.combat.health, 0., "shots per bot: {shots:?}");
+}
+
+#[test]
+fn swept_hits_distinguish_engine_and_wings_and_skip_missing_rails() {
+    let (mut w, _, _) = sortie();
+    let jet = w.combat.player;
+    let impact = |x: f32| {
+        let point = |z| jet.position + jet.pose.body * Vec3::new(x, 0., z);
+        jet.impact(point(12.), point(-10.), 0., [false; 2]).unwrap()
+    };
+    for _ in 0..3 {
+        assert!(w.combat.damage.strike(jet, impact(0.)));
+    }
+    assert_eq!(w.combat.damage.packed(), 3 << 16);
+    for side in [-1., 1.] {
+        let hit = impact(side * 3.7);
+        for _ in 0..4 {
+            assert!(w.combat.damage.strike(jet, hit));
+        }
+        assert!(!w.combat.damage.strike(jet, hit));
+        assert_eq!(w.next_station(), if side < 0. { 1 } else { STATIONS });
+    }
+    assert_eq!(w.combat.damage.packed(), 0x030404);
+    assert_eq!(w.mounted(), Some(0));
+    let mut matrices = [0.; 48];
+    w.combat.wing_transforms(&mut matrices);
+    assert!(glam::Mat4::from_cols_slice(&matrices[16..]).abs_diff_eq(glam::Mat4::IDENTITY, 0.001));
+    w.combat.damage.step(0.1);
+    w.combat.wing_transforms(&mut matrices);
+    assert!(matrices[30].abs() > 1.);
+}
+
+#[test]
+fn wingtip_contact_and_sustained_load_can_sever_panels_without_a_crash() {
+    let (mut w, mut track, pose) = sortie();
+    track.wing_contact = [true, false];
+    w.combat.step(DT, &track, pose, &MAP, WIND);
+    assert_eq!(w.combat.damage.missing(), [true, false]);
+    track.wing_contact = [false; 2];
+    let jet = w.combat.player;
+    for _ in 0..3 {
+        w.combat.damage.strike(jet, Vec3::new(4., 0., 2.));
+    }
+    track.lift_newtons = 640_000.;
+    w.combat.step(DT, &track, pose, &MAP, WIND);
+    assert_eq!(w.combat.damage.missing(), [true, false]);
+    for _ in 0..30 {
+        w.combat.step(DT, &track, pose, &MAP, WIND);
+    }
+    assert_eq!(w.combat.damage.missing(), [true, true]);
+    assert!(track.contact.is_none());
+}
+
+#[test]
+fn plumes_follow_damaged_components_and_wing_mist_dissipates() {
+    let (mut w, mut track, pose) = sortie();
+    w.combat.fighters.clear();
+    w.combat.health = 0.;
+    for _ in 0..12 {
+        tick(&mut w, &mut track, pose);
+    }
+    assert!(w.combat.plumes.is_empty());
+    let player = w.combat.player;
+    w.combat.damage.strike(player, Vec3::new(3.8, 0.1, 1.));
+    w.combat.damage.strike(player, Vec3::new(-1., 0., 6.));
+    for _ in 0..3 {
+        tick(&mut w, &mut track, pose);
+    }
+    let plumes = &w.combat.plumes;
+    assert!(
+        plumes
+            .iter()
+            .any(|p| p.mist && p.position.x > track.pos.x + 3.)
+    );
+    assert!(plumes.iter().any(|p| !p.mist && p.position.x < track.pos.x));
+    for _ in 0..360 {
+        tick(&mut w, &mut track, pose);
+    }
+    assert!(!w.combat.plumes.is_empty());
+    assert!(w.combat.plumes.iter().all(|p| !p.mist));
+    let mut rig = Rig::default();
+    rig.advance(0., pose);
+    let mut particles = Vec::new();
+    w.particles(
+        &rig.view(track.pos, 1.6, 0, 1.),
+        Vec3::ZERO,
+        0.5,
+        WIND,
+        &mut particles,
+    );
+    assert!(particles.iter().any(|p| p[10] == 16.));
+    assert!(particles.iter().all(|p| p[10] != 14.));
+}
+
+#[test]
+fn patrol_warns_before_launch_and_guides_a_real_missile_to_contact() {
+    let (mut w, mut track, pose) = sortie();
+    let mut phases = Vec::new();
+    let mut last = 0.;
+    let mut closest = f32::MAX;
+    for _ in 0..120 * 90 {
+        tick(&mut w, &mut track, pose);
+        let [phase, _, _, range] = w.threat_cues();
+        if phase != last {
+            if phase != 0. {
+                phases.push(phase);
+            }
+            last = phase;
+        }
+        if phase == 3. {
+            closest = closest.min(range);
+        }
+        if w.threat
+            .missile
+            .as_ref()
+            .is_some_and(|m| matches!(m.impact, Some((Strike::Player, _))))
+        {
+            assert_eq!(phase, 0.);
+            assert!(w.combat.damage.packed() > 0 && w.combat.health < 100.);
+            assert_eq!(w.fired(), 0);
+            assert!(closest < 30.);
+            assert!(phases.windows(3).any(|s| s == [1., 2., 3.]));
+            return;
+        }
+    }
+    panic!("no missile hit, phases {phases:?}");
+}
+
+#[test]
+fn turning_out_of_the_seeker_clears_the_inbound_warning() {
+    let (mut w, mut track, mut pose) = sortie();
+    let mut angle = 0.;
+    let mut launched = false;
+    let mut broken = false;
+    for _ in 0..120 * 45 {
+        if launched {
+            angle += 0.40 * DT;
+            pose.body = orientation(angle, 0., 1.3);
+            pose.velocity = pose.body * Vec3::NEG_Z * 210.;
+        }
+        tick(&mut w, &mut track, pose);
+        if w.threat_cues()[0] == 3. {
+            launched = true;
+        }
+        if let Some(m) = &w.threat.missile {
+            assert!(
+                !matches!(m.impact, Some((Strike::Player, _))),
+                "hit while turning at {angle}"
+            );
+            if m.contact.is_none() && m.impact.is_none() {
+                assert_eq!(w.threat_cues(), [0.; 4]);
+                broken = true;
+                break;
+            }
+        }
+    }
+    assert!(launched && broken);
+}
+
+#[test]
+fn broken_lock_cancels_launch_and_each_fighter_has_one_rail() {
+    let (mut w, track, pose) = sortie();
+    let mut models = [0.; BANDITS * 16];
+    assert_eq!(
+        w.hostile_models(&mut models, Vec3::ZERO, 1.),
+        BANDITS as u32
+    );
+    w.combat.time = 4.;
+    w.combat.fighters.truncate(1);
+    let jet = &mut w.combat.fighters[0].jet;
+    jet.position = track.pos + Vec3::Z * 1800.;
+    jet.pose = pose;
+    for _ in 0..200 {
+        w.threat
+            .step(&mut w.combat, &w.countermeasures, &track, &MAP, WIND, DT);
+    }
+    assert_eq!(w.threat_cues()[0], 2.);
+    w.combat.fighters[0].jet.pose.body = Quat::from_rotation_y(std::f32::consts::PI);
+    for _ in 0..90 {
+        w.threat
+            .step(&mut w.combat, &w.countermeasures, &track, &MAP, WIND, DT);
+    }
+    assert_eq!(w.threat_cues(), [0.; 4]);
+    assert!(w.threat.missile.is_none());
+    w.combat.fighters[0].jet.pose = pose;
+    for _ in 0..270 {
+        w.threat
+            .step(&mut w.combat, &w.countermeasures, &track, &MAP, WIND, DT);
+    }
+    assert_eq!(w.threat_cues()[0], 3.);
+    assert_eq!(w.hostile_models(&mut models, Vec3::ZERO, 1.), 1);
+    for _ in 0..3600 {
+        w.threat
+            .step(&mut w.combat, &w.countermeasures, &track, &MAP, WIND, DT);
+    }
+    assert_eq!(w.hostile_models(&mut models, Vec3::ZERO, 1.), 0);
+    assert_eq!(w.threat_cues(), [0.; 4]);
+}
+
+#[test]
+fn traffic_tone_only_reports_closing_near_misses() {
+    let (mut w, _, _) = sortie();
+    w.combat.fighters.truncate(1);
+    let player = w.combat.player;
+    for (offset, speed, sign) in [
+        (25., -250., 1.),
+        (-25., -250., -1.),
+        (140., -250., 0.),
+        (25., 250., 0.),
+    ] {
+        let jet = &mut w.combat.fighters[0].jet;
+        jet.position = player.position + Vec3::new(offset, 0., 300.);
+        jet.pose.velocity = player.pose.velocity + Vec3::Z * speed;
+        assert_eq!(w.combat.traffic_alert().map_or(0., f32::signum), sign);
+    }
 }

@@ -9,7 +9,7 @@ use wgpu::{util::DeviceExt, *};
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 
 pub struct Optics {
-    passes: [RenderPipeline; 6],
+    passes: [RenderPipeline; 7],
     pub scene: TextureView,
     pub motion: TextureView,
     bloom: Vec<(TextureView, BindGroup)>,
@@ -21,6 +21,9 @@ pub struct Optics {
     reflections: Buffer,
     reflection_count: u32,
     glass: BindGroup,
+    rain: BindGroup,
+    /// Raindrops to draw in the next frame.
+    pub raindrops: u32,
     marks: Buffer,
     current: usize,
 }
@@ -50,16 +53,17 @@ impl Optics {
             ("screen", "temporal", config.format),
             ("flare_bounds", "flare", HDR),
             ("mark_bounds", "glass", config.format),
+            ("rain_bounds", "rain", config.format),
         ]
         .map(|(vertex, name, format)| {
             let mut color = ColorTargetState::from(format);
             let mut history = ColorTargetState::from(HDR);
-            if name == "glass" || name == "flare" {
+            if matches!(name, "glass" | "flare" | "rain") {
                 color.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
                 history.write_mask = ColorWrites::empty();
             }
             let targets = [Some(color), Some(history)];
-            let display = name == "temporal" || name == "glass";
+            let display = matches!(name, "temporal" | "glass" | "rain");
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(name),
                 layout: None,
@@ -104,7 +108,7 @@ impl Optics {
         config: &SurfaceConfiguration,
         uniform: &Buffer,
         sunlight: &TextureView,
-        passes: [RenderPipeline; 6],
+        passes: [RenderPipeline; 7],
     ) -> Self {
         let size = |divisor| Extent3d {
             width: config.width.div_ceil(divisor),
@@ -161,7 +165,7 @@ impl Optics {
                     entries: &entries,
                 })
             };
-        let [highlights, diffusion, develop, temporal, flare, glass] = &passes;
+        let [highlights, diffusion, develop, temporal, flare, glass, rain] = &passes;
         let levels = size(4).max_mips(TextureDimension::D2).min(5);
         let light = texture("Scattered light", size(4), HDR, 1, levels);
         let mut bloom = Vec::new();
@@ -197,9 +201,23 @@ impl Optics {
             usage: BufferUsages::VERTEX,
         });
         let glass = bind(glass, &developed, &[]);
+        let rain = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Rain"),
+            layout: &rain.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: BindingResource::TextureView(&motion),
+                },
+            ],
+        });
         let marks = device.create_buffer(&BufferDescriptor {
             label: Some("Lens deposits"),
-            size: (MAX_MARKS * size_of::<Mark>()) as u64,
+            size: (2 * MAX_MARKS * size_of::<Mark>()) as u64,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -216,6 +234,8 @@ impl Optics {
             reflections,
             reflection_count: images.len() as u32,
             glass,
+            rain,
+            raindrops: 0,
             marks,
             current: 0,
         }
@@ -231,11 +251,18 @@ impl Optics {
         timer: Option<&Timer>,
     ) {
         let mut marks = [[0.; 8]; MAX_MARKS];
-        let count = lens.instances(&mut marks);
-        if count > 0 {
-            queue.write_buffer(&self.marks, 0, bytemuck::cast_slice(&marks[..count]));
+        // Draw tracks first, so each drop covers the end of its own.
+        let tracks = lens.tracks(&mut marks);
+        if tracks > 0 {
+            queue.write_buffer(&self.marks, 0, bytemuck::cast_slice(&marks[..tracks]));
         }
-        let [highlights, diffusion, develop, temporal, flare, glass] = &self.passes;
+        let beads = lens.instances(&mut marks);
+        if beads > 0 {
+            let start = (tracks * size_of::<Mark>()) as u64;
+            queue.write_buffer(&self.marks, start, bytemuck::cast_slice(&marks[..beads]));
+        }
+        let count = tracks + beads;
+        let [highlights, diffusion, develop, temporal, flare, glass, rain] = &self.passes;
         let attachment = |view| {
             Some(RenderPassColorAttachment {
                 view,
@@ -267,6 +294,11 @@ impl Optics {
                     pass.draw(0..6, 0..self.reflection_count);
                 } else {
                     pass.draw(0..3, 0..1);
+                }
+                if display && self.raindrops > 0 {
+                    pass.set_pipeline(rain);
+                    pass.set_bind_group(0, &self.rain, &[]);
+                    pass.draw(0..6, 0..self.raindrops);
                 }
                 if display && count > 0 {
                     pass.set_pipeline(glass);

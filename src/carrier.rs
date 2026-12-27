@@ -1,8 +1,61 @@
-use crate::world::wrap;
+use crate::world::{PERIOD, wrap};
 use glam::{Vec2, Vec3};
 
 pub const DECK: f32 = 20.;
 pub const SITES: [Vec2; 2] = [Vec2::new(200., 2400.), Vec2::new(200., -3200.)];
+
+/// A carrier's berth. Every sector repeats the same deep channel, so a berth
+/// that floats at home also floats in any neighbouring sector.
+pub struct Ship {
+    pub site: usize,
+    pub sector: Vec2,
+    pub hostile: bool,
+}
+
+/// Our two ships, then the hostile fleet, which only sails in some sessions.
+pub const FLEET: [Ship; 4] = [
+    Ship {
+        site: 0,
+        sector: Vec2::ZERO,
+        hostile: false,
+    },
+    Ship {
+        site: 1,
+        sector: Vec2::ZERO,
+        hostile: false,
+    },
+    Ship {
+        site: 0,
+        sector: Vec2::NEG_Y,
+        hostile: true,
+    },
+    Ship {
+        site: 1,
+        sector: Vec2::X,
+        hostile: true,
+    },
+];
+
+impl Ship {
+    /// Landing point in the unwrapped world.
+    pub fn position(&self) -> Vec2 {
+        SITES[self.site] + self.sector * PERIOD
+    }
+}
+
+/// Ship whose hull or deck covers a point in the given sector.
+pub fn ship_at(p: Vec2, sector: Vec2, hostiles: bool) -> Option<usize> {
+    FLEET.iter().position(|ship| {
+        ship.sector == sector
+            && (hostiles || !ship.hostile)
+            && site_height(p, SITES[ship.site]).is_some()
+    })
+}
+
+pub fn height_in(p: Vec2, sector: Vec2, hostiles: bool) -> Option<f32> {
+    ship_at(p, sector, hostiles).and_then(|i| site_height(p, SITES[FLEET[i].site]))
+}
+
 pub const FIRST_WIRE: Vec2 = Vec2::new(1.62, 133.);
 pub const WIRE_SPACING: f32 = 12.34;
 const PORT_SHUTTLE: Vec2 = Vec2::new(-15.155, 69.595);
@@ -69,14 +122,16 @@ fn ship_height(p: Vec2) -> Option<f32> {
 }
 
 pub fn height(p: Vec2) -> Option<f32> {
-    SITES.into_iter().find_map(|site| {
-        let delta = relative(p, site);
-        if delta.x.abs() > 100. || delta.y.abs() > 310. {
-            return None;
-        }
-        let inverse = alignment() * Vec2::new(1., -1.);
-        ship_height(FIRST_WIRE + inverse.rotate(delta))
-    })
+    SITES.into_iter().find_map(|site| site_height(p, site))
+}
+
+fn site_height(p: Vec2, site: Vec2) -> Option<f32> {
+    let delta = relative(p, site);
+    if delta.x.abs() > 100. || delta.y.abs() > 310. {
+        return None;
+    }
+    let inverse = alignment() * Vec2::new(1., -1.);
+    ship_height(FIRST_WIRE + inverse.rotate(delta))
 }
 
 pub fn rotate(v: Vec3) -> Vec3 {

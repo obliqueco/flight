@@ -13,6 +13,8 @@ export const bindings = {
   flaps: ["KeyF"],
   airBrake: ["KeyB"],
   cannon: ["Digit5"],
+  flares: ["Digit6"],
+  chaff: ["Digit7"],
   lock: ["KeyN"],
   nextSection: ["KeyY"],
   fire: ["Enter"],
@@ -36,18 +38,22 @@ export const bindings = {
 } as const;
 
 export type Action = keyof typeof bindings;
-export type Start = Extract<
-  Action,
-  | "carrier"
-  | "southFinal"
-  | "northFinal"
-  | "dogfight"
-  | "runway"
-  | "final"
-  | "coast"
-  | "low"
-  | "cruise"
->;
+const starts = [
+  "carrier",
+  "southFinal",
+  "northFinal",
+  "dogfight",
+  "runway",
+  "final",
+  "coast",
+  "low",
+  "cruise",
+] as const satisfies readonly Action[];
+export type Start = (typeof starts)[number];
+
+export function isStart(action: Action): action is Start {
+  return (starts as readonly Action[]).includes(action);
+}
 
 const actions = new Map<string, Action>();
 for (const action of Object.keys(bindings) as Action[]) {
@@ -76,6 +82,8 @@ const flightKeys = new Set<Action>([
   "flaps",
   "airBrake",
   "cannon",
+  "flares",
+  "chaff",
   "lock",
   "nextSection",
   "fire",

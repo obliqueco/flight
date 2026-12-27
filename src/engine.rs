@@ -11,6 +11,7 @@ use crate::{
     reflections::Reflections,
     rocks,
     spray::{MAX_SPRAY, Spray},
+    storm::{self, Storm},
     temporal::{Frame, History},
     timing::Timer,
     view::{Pose, Rig, View},
@@ -34,7 +35,10 @@ const WHEELS: usize = 100 + crash::UNIFORMS;
 const STORES: usize = WHEELS + 28;
 const FIRES: usize = STORES + weapons::UNIFORMS;
 const FIGHTERS: usize = FIRES + 8;
-const UNIFORMS: usize = FIGHTERS + weapons::BANDITS * 16;
+const HOSTILE: usize = FIGHTERS + weapons::BANDITS * 16;
+const CATAPULT: usize = HOSTILE + weapons::BANDITS * 16;
+const WEATHER: usize = CATAPULT + 4;
+const UNIFORMS: usize = WEATHER + storm::UNIFORMS;
 
 struct Scenery {
     pipeline: RenderPipeline,
@@ -145,9 +149,10 @@ pub struct Engine {
     occlusion: TextureView,
     exhaust: RenderPipeline,
     vapor: RenderPipeline,
+    lightning: RenderPipeline,
     burst: [(RenderPipeline, BindGroup); 2],
     fire: [(RenderPipeline, BindGroup); 2],
-    bindings: [[BindGroup; 7]; 2],
+    bindings: [[BindGroup; 8]; 2],
     scenery: [Scenery; 2],
     outlines: Outlines,
     mirror_depth: TextureView,
@@ -165,6 +170,7 @@ pub struct Engine {
     wake: Wake,
     spray: Spray,
     lens: Lens,
+    storm: Storm,
     view_mode: u32,
     particles: Vec<Billboard>,
     instances: Buffer,
@@ -360,6 +366,8 @@ pub async fn start(
                 "\n",
                 include_str!("weather.wgsl"),
                 "\n",
+                include_str!("storm.wgsl"),
+                "\n",
                 include_str!("effects.wgsl"),
                 "\n",
                 include_str!("crash.wgsl"),
@@ -472,6 +480,17 @@ pub async fn start(
             alpha: add,
         }),
     );
+    let lightning = pipeline(
+        "bolt_bounds",
+        Some("bolt"),
+        &[],
+        false,
+        false,
+        Some(BlendState {
+            color: add,
+            alpha: add,
+        }),
+    );
     let preserve = BlendComponent {
         src_factor: BlendFactor::Zero,
         dst_factor: BlendFactor::One,
@@ -536,12 +555,18 @@ pub async fn start(
     };
     let sites = device.create_buffer_init(&util::BufferInitDescriptor {
         label: Some("Carrier landing points"),
-        contents: bytemuck::cast_slice(&[
-            carrier::SITES[0].to_array(),
-            carrier::SITES[1].to_array(),
-            [carrier::shuttle().y, carrier::NOSE_WHEEL],
-            [carrier::HOOK, carrier::WIRE_SPACING],
-        ]),
+        contents: bytemuck::cast_slice(
+            &carrier::FLEET
+                .iter()
+                .map(|ship| ship.position().extend(0.).extend(0.).to_array())
+                .chain([[
+                    carrier::shuttle().y,
+                    carrier::NOSE_WHEEL,
+                    carrier::HOOK,
+                    carrier::WIRE_SPACING,
+                ]])
+                .collect::<Vec<_>>(),
+        ),
         usage: BufferUsages::UNIFORM,
     });
     let locations = BindGroupEntry {
@@ -802,6 +827,10 @@ pub async fn start(
                     scattering.clone(),
                 ],
             ),
+            bind(
+                lightning.get_bind_group_layout(0),
+                &[u.clone(), sample.clone(), scattering.clone()],
+            ),
         ]
     });
     let stand = [VertexBufferLayout {
@@ -923,6 +952,7 @@ pub async fn start(
         occlusion,
         exhaust,
         vapor,
+        lightning,
         burst,
         fire,
         bindings,
@@ -941,6 +971,7 @@ pub async fn start(
         wake: Wake::default(),
         spray: Spray::default(),
         lens: Lens::default(),
+        storm: Storm::default(),
         view_mode: 0,
         particles: Vec::new(),
         instances,
@@ -955,7 +986,14 @@ pub async fn start(
 #[wasm_bindgen]
 impl Engine {
     #[wasm_bindgen(js_name = setQuality)]
-    pub fn set_quality(&mut self, cloud_width: u32, reflection_steps: u32, probe_hz: u32) {
+    pub fn set_quality(
+        &mut self,
+        cloud_width: u32,
+        reflection_steps: u32,
+        probe_hz: u32,
+        raindrops: u32,
+    ) {
+        self.storm.raindrops = raindrops.min(40_000);
         self.cloud_width = cloud_width.clamp(16, weather::VIEW.0);
         self.reflection_steps = reflection_steps.min(64);
         self.probe_interval = 1. / probe_hz.max(1) as f32;
@@ -1007,26 +1045,78 @@ impl Engine {
         self.wheels = [0.; 7];
         self.deck_part = 0.;
         self.crash = None;
+        self.terrain.hostiles = false;
         self.weapons = Weapons::default();
         self.wake = Wake::default();
         self.spray = Spray::default();
         self.lens = Lens::default();
+        self.storm.restart();
         self.view_mode = 0;
         self.history = History::default();
         self.ripples.field = Default::default();
         self.time = 0.;
         self.next_probe = 0.;
     }
+    /// Change the weather. A cut skips the slow blend between skies.
+    #[wasm_bindgen(js_name = setWeather)]
+    pub fn set_weather(
+        &mut self,
+        cover: f32,
+        rain: f32,
+        wet: f32,
+        wind_east: f32,
+        wind_north: f32,
+        cut: bool,
+    ) {
+        self.storm.set(cover, rain, wet, cut);
+        self.wind = Vec2::new(wind_east, -wind_north);
+        if cut {
+            self.history = History::default();
+            self.next_probe = 0.;
+        }
+    }
+
+    /// Lightning, in radians clockwise from the direction of flight.
+    pub fn strike(&mut self, offset: f32, distance: f32) {
+        let ahead = self.rig.pose().body * Vec3::NEG_Z;
+        let bearing = ahead.x.atan2(-ahead.z) + offset;
+        self.storm.strike(
+            self.track.pos,
+            Vec2::new(bearing.sin(), -bearing.cos()) * distance,
+            &self.terrain,
+            self.track.sector,
+        );
+    }
+
     #[wasm_bindgen(js_name = setArmed)]
     pub fn set_armed(&mut self, armed: bool) {
         self.weapons.loadout(armed);
         self.history = History::default();
     }
 
+    /// Turn a fresh flight into free roam, with or without the hostile fleet.
+    #[wasm_bindgen(js_name = freeRoam)]
+    pub fn free_roam(&mut self, enemies: bool) {
+        self.terrain.hostiles = enemies;
+        self.weapons.combat.fleet.begin(if enemies {
+            weapons::Session::War
+        } else {
+            weapons::Session::Peace
+        });
+    }
+
     pub fn scramble(&mut self) {
         self.weapons.combat.scramble(&self.terrain);
     }
 
+    #[wasm_bindgen(js_name = nextStation)]
+    pub fn next_station(&self) -> usize {
+        self.weapons.next_station()
+    }
+
+    pub fn damage(&self) -> u32 {
+        self.weapons.combat.damage.packed()
+    }
     pub fn integrity(&self) -> f32 {
         self.weapons.combat.health
     }
@@ -1091,6 +1181,33 @@ impl Engine {
             )
     }
 
+    /// Release flares or chaff.
+    pub fn release(&mut self, chaff: bool) -> bool {
+        let kind = if chaff {
+            weapons::Kind::Chaff
+        } else {
+            weapons::Kind::Flare
+        };
+        self.crash.is_none() && self.weapons.release(kind, &self.track, &self.terrain)
+    }
+
+    /// Tow a jet stopped on a friendly deck back to the catapult without
+    /// restarting the flight. Returns the deck height, or nothing elsewhere.
+    pub fn relaunch(&mut self) -> Option<f32> {
+        if self.crash.is_some() || !self.weapons.on_deck() {
+            return None;
+        }
+        let north = self.near_north_deck();
+        self.weapons.loadout(self.weapons.armed);
+        self.weapons.combat.sight = None;
+        self.rig = Rig::default();
+        self.wheels = [0.; 7];
+        self.deck_part = 0.;
+        self.wake = Wake::default();
+        self.history = History::default();
+        Some(self.start_carrier(north, false))
+    }
+
     fn advance_combat(&mut self, dt: f32) {
         let wind = Vec3::new(self.wind.x, 0., self.wind.y);
         self.weapons.step(
@@ -1107,13 +1224,11 @@ impl Engine {
 
     #[wasm_bindgen(js_name = startAirfield)]
     pub fn start_airfield(&mut self, approach: bool) -> f32 {
-        self.wind = Vec2::ZERO;
         self.track = Track::at_airfield(approach);
         crate::terrain::FIELD_HEIGHT
     }
     #[wasm_bindgen(js_name = startCarrier)]
     pub fn start_carrier(&mut self, north: bool, approach: bool) -> f32 {
-        self.wind = Vec2::ZERO;
         self.track = Track::at_carrier(north, approach);
         carrier::DECK
     }
@@ -1141,17 +1256,26 @@ impl Engine {
     }
     #[wasm_bindgen(js_name = carrierImpact)]
     pub fn carrier_impact(&self) -> bool {
-        self.track.sites()
-            && self
-                .track
-                .contact
-                .is_some_and(|p| carrier::height(p.xz()).is_some())
+        self.track.contact.is_some_and(|p| {
+            carrier::ship_at(p.xz(), self.track.sector, self.terrain.hostiles).is_some()
+        })
     }
     #[wasm_bindgen(js_name = ridgeWind)]
     pub fn ridge_wind(&self, east: f32, north: f32) -> f32 {
         let pos = self.track.pos;
         self.terrain
             .ridge_wind(pos.xz(), pos.y, Vec2::new(east, -north))
+    }
+
+    #[wasm_bindgen(js_name = groundAlert)]
+    pub fn ground_alert(&self) -> u8 {
+        self.track
+            .ground_alert(self.rig.pose().velocity, &self.terrain) as u8
+    }
+
+    #[wasm_bindgen(js_name = trafficAlert)]
+    pub fn traffic_alert(&self) -> Option<f32> {
+        self.weapons.combat.traffic_alert()
     }
 
     #[wasm_bindgen(js_name = groundHeight)]
@@ -1170,6 +1294,8 @@ impl Engine {
         } else {
             self.heat.advance(dt as f32, pose[10], pose[11]);
         }
+        self.weapons.combat.burner = pose[11];
+        self.track.lift_newtons = pose[9];
         self.track.gear = pose[13];
         self.wheels.copy_from_slice(&pose[14..21]);
         if (1. ..=4.).contains(&pose[21]) {
@@ -1280,8 +1406,15 @@ impl Engine {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let camera = self.camera(aspect, 1.);
         let wind = Vec3::new(self.wind.x, 0., self.wind.y);
+        let height = camera.eye.y;
         self.lens.advance(dt, camera, aspect, wind);
+        self.storm.advance(dt, self.wind);
         if dt > 0. {
+            let speed = self.lens.velocity.length();
+            for _ in 0..self.storm.beads(dt, height, speed) {
+                let [x, y, seed] = [(); 3].map(|()| self.spray.random());
+                self.lens.bead(x, y, seed);
+            }
             self.spray.advance(dt, wind, &self.terrain, &mut self.lens);
         }
     }
@@ -1314,13 +1447,16 @@ impl Engine {
         let (width, height) = (self.rendered.0 as f32, self.rendered.1 as f32);
         if let Some(crash) = &self.crash {
             crash.uniforms(&mut data[100..WHEELS]);
+        } else {
+            self.weapons.combat.wing_transforms(&mut data[108..156]);
         }
         let origin = weapons::origin(&self.track);
         let stores = self.weapons.cues(&camera, aspect, origin);
         let mut cues = Vec::with_capacity(
             stores.len()
-                + 13
+                + 17
                 + weapons::BANDITS * 8
+                + weapons::FLEET_CUES
                 + if audio {
                     crate::acoustics::FRAME_SIZE
                 } else {
@@ -1337,6 +1473,7 @@ impl Engine {
                 self.crash.is_some(),
             );
         }
+        cues.extend(self.weapons.support_cues());
         self.weapons.combat.cues(
             &camera,
             aspect,
@@ -1345,6 +1482,7 @@ impl Engine {
             Vec3::new(self.wind.x, 0., self.wind.y),
             &mut cues,
         );
+        cues.extend(self.weapons.threat_cues());
         cues.extend(stores);
         let View {
             body: rotation,
@@ -1406,7 +1544,8 @@ impl Engine {
         data[WHEELS + 20..WHEELS + 24].copy_from_slice(&self.pendant);
         let region = origin.xz();
         data[WHEELS + 24..WHEELS + 26].copy_from_slice(&region.to_array());
-        data[WHEELS + 26] = self.weapons.fired() as f32;
+        data[WHEELS + 27] = self.damage() as f32;
+        data[WHEELS + 26] = self.weapons.tracked() as f32;
         let missiles = self
             .weapons
             .uniforms(&mut data[STORES..FIRES], origin, fraction);
@@ -1416,14 +1555,30 @@ impl Engine {
         let fighters = self
             .weapons
             .combat
-            .models(&mut data[FIGHTERS..], origin, fraction);
+            .models(&mut data[FIGHTERS..HOSTILE], origin, fraction);
+        let hostile = self
+            .weapons
+            .hostile_models(&mut data[HOSTILE..CATAPULT], origin, fraction);
+        let (row, rows) = self.storm.refresh();
+        self.storm.uniforms(
+            &mut data[WEATHER..],
+            eye,
+            self.lens.velocity,
+            self.wind,
+            region,
+            row,
+        );
+        data[CATAPULT..WEATHER].copy_from_slice(&self.weapons.combat.catapult());
         let mounted = self.weapons.mounted();
+        let hostiles = self.terrain.hostiles;
         let models = |visible: bool| Models {
             region,
+            hostiles,
             aircraft: visible.then_some(pos),
             gear: self.track.gear,
             mounted,
             missiles,
+            hostile,
             fighters,
         };
         data[WHEELS + 16..WHEELS + 20].copy_from_slice(&[
@@ -1471,8 +1626,7 @@ impl Engine {
         }
         data[56..60].copy_from_slice(&self.engine);
         data[48..54].copy_from_slice(surfaces);
-        data[54..56]
-            .copy_from_slice(&(self.wind * self.time - region - self.weather_origin).to_array());
+        data[54..56].copy_from_slice(&(self.storm.drift - region - self.weather_origin).to_array());
         data[..16].copy_from_slice(&vp.to_cols_array());
         data[16..32].copy_from_slice(&model.to_cols_array());
         data[32..48].copy_from_slice(bytemuck::cast_slice(
@@ -1520,6 +1674,7 @@ impl Engine {
                 timestamp_writes: self.timer.as_mut().and_then(Timer::begin),
             });
             self.ripples.integrate(&self.queue, &mut pass);
+            self.weather.rebuild(&mut pass, rows);
             if water {
                 pass.set_pipeline(&self.waves);
                 pass.set_bind_group(0, &self.bindings[volume][0], &[]);
@@ -1529,7 +1684,10 @@ impl Engine {
                 self.reflections.reflect_clouds(&mut pass, area);
             }
             self.weather.integrate(&mut pass, clouds, volume);
-            if flying && (aircraft || reflected_aircraft) && self.time >= self.next_probe {
+            if flying
+                && (aircraft || reflected_aircraft || self.storm.wet())
+                && self.time >= self.next_probe
+            {
                 self.reflections.capture(&mut pass);
                 self.next_probe = self.time + self.probe_interval / scale;
             }
@@ -1660,6 +1818,11 @@ impl Engine {
                 pass.set_vertex_buffer(0, self.instances.slice(..));
                 pass.draw(0..6, 0..vapor_count);
             }
+            if self.storm.striking() && !is_mirror {
+                pass.set_pipeline(&self.lightning);
+                pass.set_bind_group(0, &self.bindings[volume][7], &[]);
+                pass.draw(0..6, 0..96);
+            }
             if fires > 0 {
                 let (pipeline, bindings) = &self.fire[usize::from(is_mirror)];
                 pass.set_pipeline(pipeline);
@@ -1695,6 +1858,7 @@ impl Engine {
                 pass.draw(0..6, if engines { 0 } else { 2 }..2 + missiles);
             }
         }
+        self.optics.raindrops = self.storm.drops(eye.y);
         self.optics.draw(
             &self.queue,
             &mut encoder,

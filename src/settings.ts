@@ -1,9 +1,41 @@
+import { weatherModes, type WeatherMode } from "./weather.ts";
+
 export const presets = {
-  "Ultra Low": { scale: 0.5, cloudWidth: 256, reflectionSteps: 0, probeHz: 4 },
-  Low: { scale: 0.65, cloudWidth: 384, reflectionSteps: 8, probeHz: 8 },
-  Medium: { scale: 0.8, cloudWidth: 512, reflectionSteps: 16, probeHz: 12 },
-  High: { scale: 1, cloudWidth: 640, reflectionSteps: 28, probeHz: 20 },
-  Ultra: { scale: 4 / 3, cloudWidth: 960, reflectionSteps: 40, probeHz: 30 },
+  "Ultra Low": {
+    scale: 0.5,
+    cloudWidth: 256,
+    reflectionSteps: 0,
+    probeHz: 4,
+    raindrops: 2000,
+  },
+  Low: {
+    scale: 0.65,
+    cloudWidth: 384,
+    reflectionSteps: 8,
+    probeHz: 8,
+    raindrops: 4000,
+  },
+  Medium: {
+    scale: 0.8,
+    cloudWidth: 512,
+    reflectionSteps: 16,
+    probeHz: 12,
+    raindrops: 9000,
+  },
+  High: {
+    scale: 1,
+    cloudWidth: 640,
+    reflectionSteps: 28,
+    probeHz: 20,
+    raindrops: 16000,
+  },
+  Ultra: {
+    scale: 4 / 3,
+    cloudWidth: 960,
+    reflectionSteps: 40,
+    probeHz: 30,
+    raindrops: 24000,
+  },
 };
 
 export type Quality = keyof typeof presets;
@@ -15,6 +47,8 @@ export const defaults = {
   invertPitch: false,
   showFps: false,
   armed: true,
+  enemies: true,
+  weather: "Changing" as WeatherMode,
 };
 
 const storageKey = "vector.settings";
@@ -35,7 +69,15 @@ export function loadSettings() {
       saved.volume <= 100
     )
       settings.volume = saved.volume;
-    for (const key of ["sound", "markers", "invertPitch", "showFps", "armed"] as const) {
+    if (weatherModes.includes(saved.weather)) settings.weather = saved.weather;
+    for (const key of [
+      "sound",
+      "markers",
+      "invertPitch",
+      "showFps",
+      "armed",
+      "enemies",
+    ] as const) {
       if (typeof saved[key] === "boolean") settings[key] = saved[key];
     }
   } catch {

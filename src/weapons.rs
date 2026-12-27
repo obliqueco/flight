@@ -8,18 +8,30 @@ use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use std::collections::VecDeque;
 
 mod combat;
+mod damage;
+mod decoy;
+#[cfg(test)]
+mod decoy_tests;
 #[cfg(test)]
 mod dogfight_tests;
 mod effects;
 mod fighter;
+mod fleet;
+#[cfg(test)]
+mod fleet_tests;
 mod gun;
+mod service;
+mod threat;
 use combat::Combat;
+pub use decoy::Kind;
 pub use effects::{MAX_EFFECTS, UNIFORMS};
 pub use fighter::BANDITS;
+pub use fleet::{CUES as FLEET_CUES, Session};
 use gun::Aircraft;
+use service::parked;
 
 pub const STATIONS: usize = 4;
-const AIR: usize = carrier::SITES.len();
+const AIR: usize = carrier::FLEET.len();
 const LOCK_TIME: f32 = 0.85;
 const IGNITION: f32 = 0.18;
 const BURNOUT: f32 = 7.5;
@@ -37,8 +49,8 @@ pub fn origin(track: &Track) -> Vec3 {
     Vec3::new(track.sector.x, 0., track.sector.y) * PERIOD
 }
 
-fn deck(site: usize) -> Vec3 {
-    let p = carrier::SITES[site] + carrier::alignment().rotate(-carrier::FIRST_WIRE);
+fn deck(ship: usize) -> Vec3 {
+    let p = carrier::FLEET[ship].position() + carrier::alignment().rotate(-carrier::FIRST_WIRE);
     Vec3::new(p.x, carrier::DECK, p.y)
 }
 
@@ -63,6 +75,7 @@ fn visible(p: Vec3, end: Vec3, terrain: &Terrain) -> bool {
 enum Strike {
     Ship(usize),
     Fighter(usize),
+    Player,
     Water,
     Land,
     Air,
@@ -76,6 +89,8 @@ struct Puff {
 struct Missile {
     target: usize,
     contact: Option<Aircraft>,
+    /// The contact is a decoy, so the fuse cannot reach the player.
+    decoyed: bool,
     section: usize,
     position: Vec3,
     previous: Vec3,
@@ -98,6 +113,7 @@ impl Missile {
         Self {
             target,
             contact: None,
+            decoyed: false,
             section: 0,
             position,
             previous: position,
@@ -110,6 +126,10 @@ impl Missile {
             trail: VecDeque::new(),
             impact: None,
         }
+    }
+
+    fn connected(&self) -> bool {
+        matches!(self.impact, Some((Strike::Ship(_) | Strike::Fighter(_), _)))
     }
 
     fn destination(&self) -> Vec3 {
@@ -174,6 +194,13 @@ impl Missile {
             };
             let turn = Quat::from_rotation_arc(direction, desired.normalize_or(forward));
             let limit = dt * (1.45 - 0.7 * (self.velocity.length() / 850.).min(1.));
+            // A finite lateral acceleration lets a crossing target out-turn
+            // a fast interceptor. Keep the player's Kite guidance unchanged.
+            let limit = if self.target == AIR + BANDITS {
+                limit.min(dt * 5. * 9.81 / self.velocity.length().max(1.))
+            } else {
+                limit
+            };
             let steer = turn.to_scaled_axis().clamp_length_max(limit);
             self.velocity = Quat::from_scaled_axis(steer) * self.velocity;
             self.rotation = (Quat::from_rotation_arc(forward, self.velocity.normalize())
@@ -188,12 +215,12 @@ impl Missile {
             let h = surface(p, terrain);
             if p.y <= h {
                 self.position = p.with_y(h);
+                let sector = (p.xz() / PERIOD).round();
+                let local = p.xz() - sector * PERIOD;
                 let hit = if h == 0. {
                     Strike::Water
-                } else if p.xz().abs().max_element() < PERIOD * 0.5
-                    && carrier::height(p.xz()).is_some()
-                {
-                    Strike::Ship(carrier::nearest(p.xz()))
+                } else if let Some(ship) = carrier::ship_at(local, sector, terrain.hostiles) {
+                    Strike::Ship(ship)
                 } else {
                     Strike::Land
                 };
@@ -211,7 +238,13 @@ impl Missile {
             .length_squared()
                 < 14. * 14.
         {
-            let hit = Strike::Fighter(self.target - AIR);
+            let hit = if self.decoyed {
+                Strike::Air
+            } else if self.target == AIR + BANDITS {
+                Strike::Player
+            } else {
+                Strike::Fighter(self.target - AIR)
+            };
             self.impact = Some((hit, 0.));
             return Some(hit);
         }
@@ -231,6 +264,15 @@ impl Missile {
 
 #[derive(Default)]
 pub struct Weapons {
+    station: usize,
+    threat: threat::Threat,
+    countermeasures: decoy::Countermeasures,
+    /// Seconds left to report a missile drawn away.
+    decoyed: f32,
+    service: service::Service,
+    launched: usize,
+    /// Impacts and hits of missiles already cleared from `shots`.
+    cleared: [usize; 2],
     pub armed: bool,
     pub combat: Combat,
     seeking: bool,
@@ -250,16 +292,45 @@ impl Weapons {
         self.progress = 0.;
     }
 
-    pub fn mounted(&self) -> Option<usize> {
-        self.armed.then_some(STATIONS - self.shots.len())
+    pub fn hostile_models(&self, data: &mut [f32], origin: Vec3, fraction: f32) -> u32 {
+        self.threat.models(&self.combat, data, origin, fraction)
     }
 
+    pub fn threat_cues(&self) -> [f32; 4] {
+        self.threat.cues(&self.combat)
+    }
+
+    pub fn next_station(&self) -> usize {
+        let missing = self.combat.damage.missing();
+        (self.station..STATIONS)
+            .find(|i| !missing[i % 2])
+            .unwrap_or(STATIONS)
+    }
+
+    pub fn mounted(&self) -> Option<usize> {
+        self.armed.then_some(STATIONS - self.next_station())
+    }
+
+    /// Missiles launched since the flight began, across every rearm.
     pub fn fired(&self) -> usize {
+        self.launched
+    }
+
+    /// Missiles still flying or burning, at most one per station.
+    pub fn tracked(&self) -> usize {
         self.shots.len()
     }
 
+    /// Drops a short burst of flares or chaff. Needs an airborne jet.
+    pub fn release(&mut self, kind: Kind, track: &Track, terrain: &Terrain) -> bool {
+        let p = track.pos + origin(track);
+        track.contact.is_none()
+            && p.y > surface(p, terrain) + 4.
+            && self.countermeasures.release(kind)
+    }
+
     pub fn toggle_lock(&mut self) {
-        if !self.armed || self.shots.len() == STATIONS || self.combat.health <= 0. {
+        if !self.armed || self.next_station() == STATIONS {
             return;
         }
         self.seeking = !self.seeking;
@@ -286,8 +357,7 @@ impl Weapons {
         if self.progress < 1.
             || self.cooldown > 0.
             || !self.armed
-            || self.shots.len() == STATIONS
-            || self.combat.health <= 0.
+            || self.next_station() == STATIONS
             || track.contact.is_some()
         {
             return false;
@@ -296,7 +366,7 @@ impl Weapons {
             site,
             origin(track) + track.pos,
             pose,
-            stations[self.shots.len()],
+            stations[self.next_station()],
             spin,
         );
         shot.section = self.section;
@@ -311,10 +381,18 @@ impl Weapons {
             };
             shot.contact = Some(bot.jet);
         }
+        self.station = self.next_station() + 1;
+        // A rearmed jet can outlive the effects of its first four missiles.
+        if self.shots.len() == STATIONS {
+            let old = self.shots.remove(0);
+            self.cleared[0] += 1;
+            self.cleared[1] += usize::from(old.connected());
+        }
         self.shots.push(shot);
+        self.launched += 1;
         self.next_section();
         self.cooldown = 0.65;
-        if self.shots.len() == STATIONS {
+        if self.next_station() == STATIONS {
             self.loadout(true);
         }
         true
@@ -330,13 +408,17 @@ impl Weapons {
         let mut next = None;
         let sight = self.combat.sight.unwrap_or(nose);
         let mut best = -1.;
-        if p.y > surface(p, terrain) + 4. && track.contact.is_none() && self.combat.health > 0. {
+        if p.y > surface(p, terrain) + 4. && track.contact.is_none() {
             for site in 0..AIR + self.combat.fighters.len() {
+                if site < AIR && !self.combat.fleet.lockable(site) {
+                    continue;
+                }
                 let position = if site < AIR {
                     deck(site)
                 } else {
                     let bot = &self.combat.fighters[site - AIR];
-                    if bot.health <= 0. {
+                    // A jet on the catapult is hidden by its ship.
+                    if bot.health <= 0. || bot.launch.is_some() {
                         continue;
                     }
                     bot.jet.position
@@ -392,17 +474,51 @@ impl Weapons {
             for round in &mut self.combat.rounds {
                 round.position += shift;
             }
+            for plume in &mut self.combat.plumes {
+                plume.position += shift;
+            }
             for trace in &mut self.combat.traces {
                 trace.position += shift;
             }
-            for shot in &mut self.shots {
+            for decoy in &mut self.countermeasures.decoys {
+                decoy.position += shift;
+            }
+            for shot in self.shots.iter_mut().chain(self.threat.missile.iter_mut()) {
                 shot.position += shift;
                 for puff in &mut shot.trail {
                     puff.position += shift;
                 }
             }
         }
+        self.combat.fleet.busy = Default::default();
+        for shot in &self.shots {
+            if shot.target >= AIR && shot.impact.is_none() {
+                self.combat.fleet.busy[shot.target - AIR] = true;
+            }
+        }
         self.combat.step(dt, track, pose, terrain, wind);
+        if self
+            .target
+            .is_some_and(|id| id >= AIR + self.combat.fighters.len())
+        {
+            self.target = None;
+            self.progress = 0.;
+        }
+        self.countermeasures
+            .step(dt, self.combat.player, wind, terrain);
+        self.decoyed = (self.decoyed - dt).max(0.);
+        if self.threat.step(
+            &mut self.combat,
+            &self.countermeasures,
+            track,
+            terrain,
+            wind,
+            dt,
+        ) {
+            self.decoyed = 1.6;
+        }
+        self.service.parked = parked(track, pose, terrain);
+        self.service(dt);
         self.advance(dt, wind, terrain, splash);
         self.acquire(dt, track, pose, terrain);
     }
@@ -422,6 +538,7 @@ impl Weapons {
             match shot.step(dt, wind, terrain) {
                 Some(Strike::Water) => splash(shot.position.xz(), shot.velocity),
                 Some(Strike::Fighter(id)) => self.combat.strike(id),
+                Some(Strike::Ship(ship)) => self.combat.fleet.strike(ship),
                 _ => {}
             }
         }
@@ -434,7 +551,9 @@ impl Weapons {
     }
 
     pub fn follow(&self, view: &mut View, origin: Vec3, fraction: f32, terrain: &Terrain) {
-        let Some(shot) = self.followed() else { return };
+        let Some(shot) = self.followed() else {
+            return self.combat.watch(view, origin, fraction);
+        };
         let p = shot.previous.lerp(shot.position, fraction);
         let forward = shot.velocity.normalize();
         let side = forward.cross(Vec3::Y).normalize_or(Vec3::X);
@@ -486,8 +605,7 @@ impl Weapons {
             position - origin
         });
         let marker = target.map_or(Vec2::splat(-2.), |p| view.project(p - view.eye, aspect));
-        let mut hits = 0;
-        let mut impacts = 0;
+        let [mut impacts, mut hits] = self.cleared;
         let mut last = 0.;
         let mut age = f32::MAX;
         let mut distance = 0.;
@@ -499,7 +617,7 @@ impl Weapons {
         for shot in &self.shots {
             let delta = shot.position - origin - view.eye;
             if let Some((kind, t)) = shot.impact {
-                hits += usize::from(matches!(kind, Strike::Ship(_) | Strike::Fighter(_)));
+                hits += usize::from(shot.connected());
                 impacts += 1;
                 if matches!(kind, Strike::Ship(_) | Strike::Land) {
                     let gain = effects::burning(t) / (1. + delta.length_squared() / 32400.);
@@ -528,7 +646,7 @@ impl Weapons {
         }
         let focus = self.followed();
         [
-            self.shots.len() as f32,
+            self.launched as f32,
             f32::from(self.seeking),
             self.target.map_or(-1., |i| i as f32),
             self.progress,
@@ -541,7 +659,7 @@ impl Weapons {
             if age < IMPACT_HOLD { last } else { 0. },
             distance,
             pan,
-            f32::from(focus.is_some()),
+            f32::from(focus.is_some() || self.combat.launching().is_some()),
             focus.map_or(0., |s| s.position.distance(s.destination())),
             focus
                 .filter(|s| s.impact.is_none())

@@ -8,10 +8,15 @@ struct Flight {
     impact:vec4f, wreck:vec4f, fragments:array<mat4x4f,13>,
     struts:vec4f, wheels:vec4f, field:vec2f, sweep:vec2f, water:vec4f,
     mirror_size:vec2f, scenery_scale:f32, previous_cloud_width:f32,
-    pendant:vec4f, region:vec2f, shot_count:f32,
+    pendant:vec4f, region:vec2f, shot_count:f32, damage:f32,
     rockets:array<mat4x4f,4>, flares:array<vec4f,4>, motors:vec4f,
     fire_groups:vec4f, wind:vec2f,
-    fighters:array<mat4x4f,3>
+    fighters:array<mat4x4f,3>, hostile:array<mat4x4f,3>,
+    // Hostile fleet at sea, launching ship, shuttle travel, launching fighter.
+    catapult:vec4f,
+    // Cover, rain, wetness, volume row. Flash, wind, bolt seed, bolt ground.
+    // The w of bolt and fallen hold the region, to keep puddles in place.
+    sky:vec4f, storm:vec4f, bolt:vec4f, fallen:vec4f, rainfall:vec4f
 }
 @group(0) @binding(0) var<uniform> f: Flight;
 @group(0) @binding(1) var wave_out: texture_storage_2d<rgba8unorm,write>;
@@ -83,7 +88,7 @@ fn biomes(p:vec3f,n:vec3f)->Biomes{
     let turf=max(woodland,smoothstep(.51,.82,up)*(1.-alpine)*smoothstep(1.,11.,p.y));
     let snow=smoothstep(790.,1140.,height+90.*n.z+130.*(.5-region.a))*smoothstep(.42,.83,up);
     let damp=1.-smoothstep(10.,23.,-shore+streak*3.);
-    let wet=max(max(damp*beach,1.-smoothstep(.15,1.9,p.y)),.57*marsh*(1.-beach));
+    let wet=max(max(max(damp*beach,1.-smoothstep(.15,1.9,p.y)),.57*marsh*(1.-beach)),.6*f.sky.z*(1.-snow));
     let gravel=mix(vec3f(.158,.137,.113),vec3f(.214,.217,.211),alpine*smoothstep(.39,.85,up));
     let stone=mix(gravel*(1.+.45*streak),vec3f(.71,.795,.85),snow);
     let grass=mix(vec3f(.206,.138,.045),vec3f(.064,.147,.034),smoothstep(.22,.66,moisture));
@@ -173,7 +178,8 @@ fn horizon_sine()->f32{
 fn horizon_light(d:vec3f)->vec3f{
     let forward=pow(saturate(dot(d.xz,sun.xz)/length(sun.xz)),6.);
     let clear=mix(mist,vec3f(.32,.57,.92),stratosphere());
-    return mix(clear,vec3f(1.26,.84,.48),forward*(1.-.28*stratosphere()));
+    let bright=mix(clear,vec3f(1.26,.84,.48),forward*(1.-.28*stratosphere())*(1.-gloom(f.eye.y)));
+    return bright*skylight(f.eye.y);
 }
 
 fn sky(d:vec3f)->vec3f{
@@ -186,10 +192,12 @@ fn sky(d:vec3f)->vec3f{
     let horizon=horizon_light(d);
     let depth=exp(-elevation*(7.3+height*48.));
     let limb=vec3f(.035,.24,.68)*height*exp(-elevation*15.);
-    let col=mix(rayleigh+limb,horizon,depth);
+    let dull=gloom(f.eye.y);
+    let zenith=mix(rayleigh+limb,vec3f(.40,.47,.53)*skylight(f.eye.y),dull);
+    let col=mix(zenith,horizon,depth);
     let aureole=.008*phase(mu,.77)+.00068*phase(mu,.965)+.24*pow(mu,2300.);
     let disk=36.*smoothstep(.999982,.999994,mu);
-    return col+mix(warm,vec3f(1.),.85*height)*(aureole*column+disk);
+    return col+mix(warm,vec3f(1.),.85*height)*(aureole*column+disk)*(1.-dull);
 }
 
 fn high_country(d:vec3f,dist:f32,water:vec3f)->vec3f{
@@ -218,7 +226,7 @@ fn cloud_banks(d:vec3f,earth:vec3f,incidence:f32)->vec3f{
     let curl=fbm(p*.6);
     let q=p+vec2f(curl,-curl)*1.6;
     let mass=fbm(q)+.18*fbm(q*6.4);
-    let coverage=smoothstep(.45,.7,mass+.28*(curl-.5));
+    let coverage=smoothstep(.45,.7,mass+.28*(curl-.5)+.5*f.sky.x);
     let rim=saturate(.56+3.*(mass-fbm(q+sun.xz*.12)-.09));
     let lit=mix(vec3f(.34,.48,.68),vec3f(1.32,1.22,1.04),rim);
     let bank=mix(horizon_light(d),lit,exp(-t*.000008));
@@ -233,7 +241,7 @@ fn distant_sky(d:vec3f)->vec3f {
         let dist=(6371000.+f.eye.y)*dip*dip/(-d.y+incidence);
         let haze=exp(-max(0.,dist-15000.)*.000028);
         let reflected=min(sky(vec3f(d.x,-d.y,d.z)),vec3f(1.45,1.32,1.22));
-        let water=vec3f(.026,.098,.192)+.037*reflected;
+        let water=vec3f(.026,.098,.192)*skylight(f.eye.y)+.037*reflected;
         let air_mass=.105/max(.015,incidence);
         let transmission=exp(-air_mass*vec3f(.52,.91,1.65));
         let scatter=mix(horizon_light(d),vec3f(.14,.36,.68),smoothstep(0.,.14,incidence));
@@ -282,16 +290,17 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
     var warp=vec2f(0.);
     var w=vec2f(0.);
     var c=vec2f(0.);
-    var slope=state.xy;
+    var slope=state.xy+ripples(p,footprint)*.5;
+    let sea=smoothstep(6.,22.,f.storm.y);
     if(broad>0.){
         warp=(vec2f(noise(p/86.),noise(p.yx/117.))-.5)*broad;
         w=textureSampleLevel(ocean,linear_repeat,(p+warp*24.)/839.,0.).xy-.5;
-        slope+=w*.136*broad;
+        slope+=w*(.136+.12*sea)*broad;
     }
     let q=p+warp*17.+w*3.;
     if(resolved>0.){
         c=textureSampleLevel(ocean,linear_repeat,q/119.,0.).zw-.5;
-        slope+=c*.157*resolved;
+        slope+=c*(.157+.1*sea)*resolved;
     }
     if(fine>0.){
         let rot=mat2x2f(.798,.603,-.603,.798);
@@ -319,7 +328,7 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
         let uv=(p+warp*90.)/496.;
         patches+=broad*(.68*noise(uv)+.32*noise(uv*2.53)-.5);
     }
-    let deep=mix(vec3f(.006,.151,.238),vec3f(.012,.313,.375),patches);
+    let deep=mix(mix(vec3f(.006,.151,.238),vec3f(.012,.313,.375),patches),vec3f(.055,.15,.185),.75*gloom(0.));
     let shallows=exp(-max(0.,depth)*.033);
     var water=deep+vec3f(.035,.432,.364)*shallows;
     water+=vec3f(.028,.28,.25)*crest_light;
@@ -336,18 +345,28 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
         water=mix(water,bottom,transmission);
     }
     let shadow=(1.-shade_mask)*sunlight_here;
-    let scatter=water*water*(.23+.77*light)*(1.-.46*jet);
+    let scatter=water*water*(.23*skylight(0.)+.77*light)*(1.-.46*jet);
     var col=mix(scatter,reflected.rgb,fresnel)*(1.-.42*shadow);
     let shine=max(0.,dot(r,sun));
     let spread=1./(1.+1.55*min(8.,footprint*footprint));
     col+=warm*(.15*pow(shine,68.)+1.3*pow(shine,780.)+8.*spread*pow(shine,5500.*spread))*(1.-abs(reflected.a))*light;
     col=mix(col,surf_light(light),foam_cover);
+    if(sea>0. && broad>0. && offshore>40.){
+        // Whitecaps ride the steepest crests and drift downwind.
+        let q=p+vec2f(3.,-5.)*f.eye.w*.6+w*30.;
+        let ridge=1.-abs(2.*noise(q*vec2f(.055,.17))-1.);
+        let group=smoothstep(.5,.78,noise(q*.031+7.));
+        let froth=smoothstep(.36,.62,fbm(q*vec2f(.7,1.1)+f.eye.w*.4));
+        let detail=1.-smoothstep(.8,6.,footprint);
+        let caps=sea*group*smoothstep(.84,.98,ridge)*mix(.3,froth,detail)*broad;
+        col=mix(col,surf_light(light)*.8,.7*caps);
+    }
     if(state.z>.005){
         let foam_uv=p+1.8*(c+w)+state.xy*.65;
         let froth=fbm(foam_uv*1.25+f.eye.w*.55);
         let bubbles=noise(foam_uv*6.7-f.eye.w*1.4);
         let cover=saturate(state.z*(.32+1.1*smoothstep(.32,.73,froth*.72+bubbles*.28)));
-        let white=vec3f(.84,1.02,1.12)*(.32+.75*light)*(.6+.7*froth);
+        let white=vec3f(.84,1.02,1.12)*(.32*skylight(0.)+.75*light)*(.6+.7*froth);
         col=mix(col,white,cover);
     }
     if(dist>12000.){col=mix(col,distant_sky(d),smoothstep(12000.,far_air,dist));}
@@ -371,14 +390,14 @@ fn ground(uv:vec2f,layer:i32,dx:vec2f,dy:vec2f)->Material{
 fn bump_at(uv:vec2f,layer:i32,dx:vec2f,dy:vec2f)->vec2f{
     return textureSampleGrad(maps,linear_repeat,uv,layer+1,dx,dy).xy*2.-1.;
 }
-fn land_light(color:vec3f,n:vec3f,beam:f32)->vec3f{
-    let fill=vec3f(.29,.40,.56)*(.42+.58*n.y);
+fn land_light(color:vec3f,n:vec3f,beam:f32,y:f32)->vec3f{
+    let fill=vec3f(.29,.40,.56)*(.42+.58*n.y)*skylight(y);
     return color*(fill+vec3f(2.35,1.8,1.22)*saturate(dot(n,sun))*beam);
 }
 
 fn landscape(p:vec3f,n:vec3f,view:vec3f,dist:f32,beam:f32,px:vec3f,py:vec3f)->vec3f{
     let region=biomes(p,n);
-    let distant=land_light(region.base,n,beam);
+    let distant=land_light(region.base,n,beam,p.y);
     let d=dist/f.scenery_scale;
     if(f.eye.y<0. || d>=3650.){return distant;}
     let footprint=max(length(px),length(py));
@@ -447,14 +466,14 @@ fn landscape(p:vec3f,n:vec3f,view:vec3f,dist:f32,beam:f32,px:vec3f,py:vec3f)->ve
     let normal=normalize(n+.8*(bump-dot(n,bump)*n));
     let rough=clamp(arm.g*(1.-.58*region.wet),.19,1.);
     let nl=saturate(dot(normal,sun))*smoothstep(-.17,.21,dot(n,sun));
-    let fill=vec3f(.29,.40,.56)*(.42+.58*normal.y)+vec3f(.10,.075,.045)*beam*(1.-n.y);
+    let fill=vec3f(.29,.40,.56)*(.42+.58*normal.y)*skylight(p.y)+vec3f(.10,.075,.045)*beam*(1.-n.y);
     let color=region.base*grain;
     var lit=color*fill*arm.r+beam*sunlight_brdf(color,normal,view,rough,arm.b,nl);
     if(region.shore> -20. && p.y<2.6){
         let wave=shore_wave(p.xz,0.);
         let wash=whitewater(p.xz,region.shore,wave,footprint);
         let glint=pow(1.-saturate(view.y),4.);
-        let sheet=mix(lit*vec3f(.55,.91,.97),mist,.13+.48*glint);
+        let sheet=mix(lit*vec3f(.55,.91,.97),mist_light(),.13+.48*glint);
         let runup=mix(mix(lit,sheet,wash.y),surf_light(beam),wash.x);
         lit=mix(lit,runup,(1.-smoothstep(1.45,2.6,p.y))*smoothstep(.72,.96,n.y));
     }
@@ -501,7 +520,8 @@ fn incandescence(temperature:f32)->vec3f{
     return vec3f(12.,9.,6.5)*exp(vec3f(4.56,8.1,12.3)*(1.-1./max(.05,temperature)));
 }
 struct Articulated { local:vec3f, normal:vec3f, tangent:vec3f }
-fn undercarriage(p:vec3f,n:vec3f,t:vec3f,id:u32)->Articulated{
+// Hostile jets fold the same gear, without simulated wheel spin or struts.
+fn undercarriage(p:vec3f,n:vec3f,t:vec3f,id:u32,gear:f32,simulated:f32)->Articulated{
     let nose=id==22u || id==24u;
     let leg=select(select(1u,2u,p.x>0.),0u,nose);
     let hinge=select(vec3f(sign(p.x)*1.062,-.237,1.39),vec3f(0,-.125,-4.81),nose);
@@ -511,29 +531,45 @@ fn undercarriage(p:vec3f,n:vec3f,t:vec3f,id:u32)->Articulated{
     var v=Articulated(p,n,t);
     let spin=id>=24u;
     if(spin){
-        let a=f.wheels[leg];
+        let a=f.wheels[leg]*simulated;
         v=Articulated(axle+rotate(p-axle,lateral,a),rotate(n,lateral,a),rotate(t,lateral,a));
     }
     let along=hinge.y-p.y;
     let travel=select(clamp((along-1.26)/.375,0.,1.),1.,spin);
-    let stroke=f.struts[leg];
+    let stroke=f.struts[leg]*simulated;
     v.local.y+=stroke*travel;
     if(!spin){
         let knee=1.-smoothstep(.04,.18,abs(along-1.421));
         v.local.z+=select(1.,-1.,nose)*knee*stroke*.45;
     }
     if(nose){
-        let steer=-f.struts.w*travel;
+        let steer=-f.struts.w*travel*simulated;
         v=Articulated(hinge+rotate(v.local-hinge,vertical,steer),
             rotate(v.normal,vertical,steer),rotate(v.tangent,vertical,steer));
     }
-    let fold=select(1.,-1.,nose)*radians(90.)*(1.-smoothstep(1./6.,1.,f.gear));
+    let fold=select(1.,-1.,nose)*radians(90.)*(1.-smoothstep(1./6.,1.,gear));
     return Articulated(hinge+rotate(v.local-hinge,lateral,fold),
         rotate(v.normal,lateral,fold),rotate(v.tangent,lateral,fold));
 }
+fn gear_door(p:vec3f,n:vec3f,t:vec3f,id:u32,gear:f32)->Articulated{
+    let side=sign(p.x);
+    let axis=vec3f(0,0,1);
+    var hinge=vec3f(side*.826,-.933,0);
+    var angle=radians(-93.);
+    if(id==19u){
+        hinge=vec3f(side*.389,-.685,0);
+        angle=radians(101.);
+    }else if(id==20u){
+        hinge=vec3f(side*1.603,-.912,0);
+        angle=radians(97.);
+    }
+    angle*=side*smoothstep(0.,1./6.,gear);
+    return Articulated(hinge+rotate(p-hinge,axis,angle),rotate(n,axis,angle),rotate(t,axis,angle));
+}
 fn aircraft(p:vec3f,n:vec3f,t:vec3f,id:u32,finish:u32)->Articulated{
         if(finish>=14u){return tailhook(p,n,finish);}
-        if(id>=22u){return undercarriage(p,n,t,id);}
+        if(id>=22u){return undercarriage(p,n,t,id,f.gear,1.);}
+        if(id>=19u){return gear_door(p,n,t,id,f.gear);}
         if(id==18u){
             let center=vec2f(sign(p.x)*1.04,0.);
             let radial=p.xy-center;
@@ -552,7 +588,7 @@ fn aircraft(p:vec3f,n:vec3f,t:vec3f,id:u32,finish:u32)->Articulated{
         var angle=0.;
         switch id {
             case 11u: { angle=f.controls.x; }
-            case 12u: { angle=-side*f.controls.y; }
+            case 12u: { angle=select(-side*f.controls.y, .24, wing_stage(side>0.)>=3u); }
             case 13u: { hinge=vec3f(0,-.04,5.8); angle=f.controls.z; }
             case 14u: {
                 hinge=vec3f(side*1.39,0,5.48);
@@ -566,26 +602,21 @@ fn aircraft(p:vec3f,n:vec3f,t:vec3f,id:u32,finish:u32)->Articulated{
                 axis=normalize(vec3f(3.8,-side*.0456,side*3.65));
                 angle=-f.devices.y;
             }
-            case 19u,20u,21u: {
-                axis=vec3f(0,0,1);
-                if(id==19u){
-                    hinge=vec3f(side*.389,-.685,0);
-                    angle=radians(101.);
-                }else if(id==20u){
-                    hinge=vec3f(side*1.603,-.912,0);
-                    angle=radians(97.);
-                }else{
-                    hinge=vec3f(side*.826,-.933,0);
-                    angle=radians(-93.);
-                }
-                angle*=side*smoothstep(0.,1./6.,f.gear);
-            }
             default: {}
         }
         let local=hinge+rotate(p-hinge,axis,angle);
         return Articulated(local,rotate(n,axis,angle),rotate(t,axis,angle));
 }
+// Alpha marks hostile ships. Opaque geometry never blends with it.
+const hostile_hull=.75;
+fn wing_stage(right:bool)->u32 {
+    return (u32(f.damage)>>select(0u,8u,right))&255u;
+}
 fn component(id:u32)->mat4x4f {
+    if((id==1u || id==2u) && wing_stage(id==2u)==4u){
+        if(f.impact.y>0.){return mat4x4f();}
+        return f.fragments[id];
+    }
     if(f.impact.y>0.){return f.fragments[id];}
     return mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
 }
@@ -599,28 +630,36 @@ fn component(id:u32)->mat4x4f {
                     @builtin(instance_index) instance:u32)->Varyings{
     let id=instance&31u;
     if(id>=28u){
-        let model=f.rockets[id-28u];
+        var model=f.rockets[id-28u];
+        if(instance>=60u){model=f.hostile[id-28u];}
         let world=model*vec4f(p,1);
         let basis=mat3x3f(model[0].xyz,model[1].xyz,model[2].xyz);
         return Varyings(f.vp*world,world.xyz,basis*n,c,p,uv,vec4f(basis*t.xyz,t.w),vec3f(-1.,vec2f(params.yz)/255.));
     }
     if(id>=26u){
-        let origin=carrier_origin(select(ship.south,ship.north,id==27u));
+        let index=instance>>5u;
+        let origin=carrier_origin(index);
+        let flag=vec4f(c.rgb,select(1.,hostile_hull,index>=2u));
         if(params.x==13u){
             return rope_vertex(p,n,uv,params.w,origin);
         }
-        let point=origin+deck_motion(p,params.w,origin);
-        return Varyings(f.vp*vec4f(point,1),point,n,c,p,uv,t,vec3f(f32(params.x),1.,1.));
+        let point=origin+deck_motion(p,params.w,origin,index);
+        return Varyings(f.vp*vec4f(point,1),point,n,flag,p,uv,t,vec3f(f32(params.x),1.,1.));
     }
     if(id>=10u){
         if(instance>=32u){
-            let model=f.fighters[(instance>>5u)-1u];
-            let point=model*vec4f(p,1);
+            var model=f.fighters[(instance>>5u)-1u];
+            let gear=model[0].w;
+            model[0].w=0.;
+            var v=Articulated(p,n,t.xyz);
+            if(id>=22u){v=undercarriage(p,n,t.xyz,id,gear,0.);}
+            else if(id>=19u){v=gear_door(p,n,t.xyz,id,gear);}
+            let point=model*vec4f(v.local,1);
             let basis=mat3x3f(model[0].xyz,model[1].xyz,model[2].xyz);
             let stripe=p.y>2.1 || (abs(p.x)>4.9 && abs(p.x)<5.8);
             let paint=select(c.rgb*vec3f(.72,.77,.82),vec3f(.74,.076,.028),stripe);
-            return Varyings(f.vp*point,point.xyz,basis*n,vec4f(paint,c.a),p,uv,
-                            vec4f(basis*t.xyz,t.w),vec3f(-2.-select(f32(params.x),0.,params.x>=14u),vec2f(params.yz)/255.));
+            return Varyings(f.vp*point,point.xyz,basis*v.normal,vec4f(paint,c.a),v.local,uv,
+                            vec4f(basis*v.tangent,t.w),vec3f(-2.-select(f32(params.x),0.,params.x>=14u),vec2f(params.yz)/255.));
         }
         let v=aircraft(p,n,t.xyz,id,params.x);
         let model=f.model*component(params.w);
@@ -660,6 +699,22 @@ fn shade(v:Varyings,dist:f32)->vec3f{
         let bandit=v.params.x<=-2.;
         let finish=select(v.params.x,-v.params.x-2.,bandit);
         let is_ship=finish>=10.;
+        if(!bandit && finish==0. && abs(v.color.a-.502)<.001 && f.impact.y==0. && wing_stage(p.x>0.)>=3u){
+            let holes=f.fragments[0][0];
+            let cut=select(holes.x,holes.z,p.x>0.);
+            if(abs(abs(p.x)-cut)<.12){discard;}
+        }
+        // Only the painted skin tears. Leave the separate metalwork visible.
+        if(!bandit && finish==2. && f.impact.y==0. && abs(p.x)>2.3 && p.z<3.1){
+            let stage=wing_stage(p.x>0.);
+            if(stage>0u){
+                let holes=f.fragments[0][0];
+                let delta=vec2f(abs(p.x),p.z)-select(holes.xy,holes.zw,p.x>0.);
+                let radius=.17+.31*f32(min(stage,3u)-1u);
+                let edge=length(delta*vec2f(.84,1.))+.045*sin(p.x*51.)+.035*sin(p.z*39.);
+                if(edge<radius){discard;}
+            }
+        }
         if((is_ship || f.impact.y>0.) && h<0.){
             let cell=v.world.xz-f.water.xy;
             if(f.eye.y<0. || f.water.z==0. || any(cell<vec2f(0)) || any(cell>vec2f(f.water.w))){discard;}
@@ -685,22 +740,47 @@ fn shade(v:Varyings,dist:f32)->vec3f{
                 default: {surface_maps=paint_maps(airframe_maps,v.uv,dx,dy);}
             }
             paint*=surface_maps.base;
+            if(is_ship && v.color.a<.9){paint=hostile_livery(paint,p,finish);}
             let t=normalize(v.tangent.xyz-n*dot(v.tangent.xyz,n));
             n=normalize(mat3x3f(t,cross(n,t)*v.tangent.w,n)*surface_maps.normal);
             arm*=surface_maps.arm;
         }
+        let soaked=select(0.,f.sky.z*smoothstep(-.45,.3,n.y),finish<=2. || is_ship);
+        var pool=.6;
+        if(soaked>0.){
+            let smooth_normal=faceForward(normalize(v.normal),-view,normalize(v.normal));
+            var beads:vec2f;
+            if(finish==10.){
+                let at=v.world.xz+vec2f(f.bolt.w,f.fallen.w);
+                pool=smoothstep(.95-.55*f.sky.z,1.12-.55*f.sky.z,.72*noise(at*.12)+.42*noise(at*.57));
+                beads=ripples(at,footprint);
+            }else{
+                // Drops creep aft along the skin and break up its reflections.
+                let at=p.xz*vec2f(13.,6.)+vec2f(p.y*7.,-f.eye.w*2.4*f.sky.y);
+                let detail=1.-smoothstep(.02,.09,footprint);
+                beads=.2*detail*(vec2f(noise(at),noise(at.yx+19.))-.5);
+            }
+            paint*=1.-.42*soaked*(1.-arm.b);
+            n=normalize(mix(n,smooth_normal,soaked*(.3+.65*pool))+soaked*vec3f(beads.x,0.,beads.y));
+            arm.g=mix(arm.g,mix(.36,.08,pool),soaked);
+        }
         let r=reflect(-view,n);
         let roughness=clamp(sqrt(arm.g*arm.g+min(.16,.62*variation)),.105,1.);
-        let environment=environment_light(r,roughness);
+        var environment=environment_light(r,roughness);
+        if(finish==10. && soaked>0.){environment=mix(environment,jet_mirror(v.world,r,environment),soaked);}
         let edge=pow(1.-saturate(dot(n,view)),5.);
         let nl=saturate(dot(n,sun));
         let spec=saturate(dot(n,normalize(sun+view)));
-        let fill=mix(vec3f(.072,.125,.16),vec3f(.31,.443,.62)*(1.-.89*stratosphere()),.5+.5*n.y);
+        let fill=mix(vec3f(.072,.125,.16),vec3f(.31,.443,.62)*(1.-.89*stratosphere()),.5+.5*n.y)*skylight(h);
         let f0=mix(vec3f(.04),paint,arm.b);
         let fresnel=mix(f0,max(f0,vec3f(1.-roughness)),edge);
         col=arm.r*(paint*(1.-arm.b)*fill+fresnel*environment);
         col+=beam*sunlight_brdf(paint,n,view,roughness,arm.b,nl);
-        if(finish==10.){col*=deck_occlusion(v.world);}
+        if(finish==10.){
+            col*=deck_occlusion(v.world);
+            // Standing water adds a clear coat over the rough deck.
+            col=mix(col,environment,soaked*(.25+.6*pool)*(.02+.98*edge));
+        }
         if(finish==1.){
             let polish=1./(1.+min(8.,55.*variation));
             let glass=.142+.78*pow(1.-saturate(dot(n,view)),3.);
@@ -752,16 +832,23 @@ fn shade(v:Varyings,dist:f32)->vec3f{
         let ground_light=direct_light(v.world)*aircraft_shadow(v.world);
         let field=v.world.xz+f.region-vec2f(f.field.x,0.);
         let edge=max(abs(field.x)-208.,abs(field.y)-f.field.y-84.);
+        var paved=0.;
         if(edge<=0.){
-            col=airfield(field,view,ground_light,px,py);
+            let field_color=airfield(field,view,ground_light,px,py);
+            col=field_color.rgb;
+            paved=field_color.a;
         }else{
             col=landscape(p,n,view,dist,ground_light,px,py);
             if(edge<46.){
                 let verge=smoothstep(0.,22.+24.*noise(field*.026),edge);
-                col=mix(airfield(field,view,ground_light,px,py),col,verge);
+                col=mix(airfield(field,view,ground_light,px,py).rgb,col,verge);
             }
         }
-        col=mix(col,mist,smoothstep(4900.,7700.,distance(f.eye.xz,v.world.xz))*.44);
+        if(f.sky.z>0. && f.eye.y>=0. && dist<2500.){
+            let wet=wet_ground(col,v.world,n,view,footprint,paved);
+            col=mix(wet,col,smoothstep(1500.,2500.,dist));
+        }
+        col=mix(col,mist_light(),smoothstep(4900.,7700.,distance(f.eye.xz,v.world.xz))*.44);
     }
     if(f.impact.y>0. && f.impact.z==0.){
         col=impact_light(col,v.world-f.model[3].xyz,n);
@@ -790,7 +877,7 @@ fn shade(v:Varyings,dist:f32)->vec3f{
     let dist=distance(v.world,f.eye.xyz);
     let behind=dist*v.world.y/max(.1,v.world.y-f.eye.y);
     let fog=1.-exp(-behind*.000113);
-    let color=vec4f(mix(shade(v,dist),mist,fog),select(1.,-1.,v.color.a>0. && v.params.x<10.));
+    let color=vec4f(mix(shade(v,dist),mist_light(),fog),select(1.,-1.,v.color.a>0. && v.params.x<10.));
     let fade=tile_fade(v.world.xz);
     if(fade>0.){return mix(color,mirror_background(v.clip.xy),fade);}
     return color;
