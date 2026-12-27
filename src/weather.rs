@@ -22,6 +22,7 @@ impl Weather {
         uniform: &Buffer,
         sampler: &Sampler,
         relief: &TextureView,
+        coverage: &TextureView,
     ) -> Self {
         let volume = |label, width, height, depth_or_array_layers, format| {
             device
@@ -99,6 +100,7 @@ impl Weather {
                 linear.clone(),
                 texture(8, &field),
                 texture(9, &sunlight),
+                texture(40, coverage),
             ],
         );
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
@@ -107,9 +109,6 @@ impl Weather {
             pass.set_pipeline(&noise);
             pass.set_bind_group(0, &output, &[]);
             pass.dispatch_workgroups(NOISE / 4, NOISE / 4, NOISE / 4);
-            pass.set_pipeline(&light);
-            pass.set_bind_group(0, &density, &[]);
-            pass.dispatch_workgroups(LIGHT / 8, LIGHT / 8, 1);
         }
         queue.submit([encoder.finish()]);
         let rainbow = device.create_buffer_init(&util::BufferInitDescriptor {
@@ -142,6 +141,7 @@ impl Weather {
                     binding: 39,
                     resource: rainbow.as_entire_binding(),
                 },
+                texture(40, coverage),
                 texture(27, &scattering[1 - i]),
             ];
             [&march, &reproject].map(|pipeline| {

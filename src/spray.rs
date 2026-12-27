@@ -18,6 +18,7 @@ struct Particle {
     velocity: Vec3,
     seed: f32,
     age: f32,
+    radius: f32,
 }
 
 #[derive(Default)]
@@ -60,6 +61,14 @@ impl Spray {
     }
 
     pub fn emit(&mut self, material: Material, position: Vec3, velocity: Vec3) {
+        self.spawn(material, position, velocity, 0.);
+    }
+
+    pub fn drip(&mut self, position: Vec3, velocity: Vec3, radius: f32) {
+        self.spawn(Material::Water, position, velocity, radius);
+    }
+
+    fn spawn(&mut self, material: Material, position: Vec3, velocity: Vec3, radius: f32) {
         if self.airborne.len() == MAX_SPRAY {
             self.airborne.pop_front();
         }
@@ -70,6 +79,7 @@ impl Spray {
             velocity,
             seed,
             age: 0.,
+            radius,
         });
     }
 
@@ -167,11 +177,19 @@ impl Spray {
         self.airborne.retain_mut(|p| {
             let from = p.position;
             p.age += dt;
+            let drag = if p.radius > 0. {
+                let relative = (wind - p.velocity).length();
+                1. - 1. / (1. + dt * 0.00028 * relative / p.radius)
+            } else {
+                drag
+            };
             p.velocity = p.velocity.lerp(wind, drag) - Vec3::Y * (9.81 * dt);
             p.position += p.velocity * dt;
             p.age < LIFE
+                && (p.radius == 0.
+                    || carrier::height(p.position.xz()).is_none_or(|h| p.position.y > h))
                 && p.position.y > terrain.surface(p.position.xz())
-                && !lens.intercept(from, p.position, p.material, p.seed)
+                && (p.radius > 0. || !lens.intercept(from, p.position, p.material, p.seed))
         });
     }
 
@@ -185,8 +203,14 @@ impl Spray {
             }
             let center = relative(pos, view.position);
             let axis = ((p.velocity - motion) * 0.0012).clamp_length_max(depth * 0.038);
-            let width = (0.008 + 0.017 * p.seed).min(depth * 0.005);
-            let opacity = (1. - p.age / LIFE) * (depth * 0.18).min(0.82);
+            let (width, opacity) = if p.radius > 0. {
+                (p.radius, (1. - p.age / LIFE) * 0.64)
+            } else {
+                (
+                    (0.008 + 0.017 * p.seed).min(depth * 0.005),
+                    (1. - p.age / LIFE) * (depth * 0.18).min(0.82),
+                )
+            };
             let kind = if p.material == Material::Water {
                 6.
             } else {
@@ -208,6 +232,23 @@ mod tests {
 
     static TERRAIN: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
     const DT: f32 = 1. / 120.;
+
+    #[test]
+    fn runoff_falls_under_gravity_and_catches_the_crosswind() {
+        let mut spray = Spray::default();
+        let mut lens = Lens::default();
+        let point = Vec3::new(FIELD_X, FIELD_HEIGHT + 2., 900.);
+        spray.drip(point, Vec3::ZERO, 0.005);
+        for _ in 0..36 {
+            spray.advance(DT, Vec3::X * 6., &TERRAIN, &mut lens);
+        }
+        assert!(spray.airborne[0].position.x > point.x);
+        assert!(spray.airborne[0].position.y < point.y - 0.3);
+        for _ in 0..66 {
+            spray.advance(DT, Vec3::X * 6., &TERRAIN, &mut lens);
+        }
+        assert!(spray.airborne.is_empty());
+    }
 
     #[test]
     fn only_loaded_moving_wheels_throw_grit_and_scrub_and_soft_ground_raise_the_rate() {

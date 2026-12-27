@@ -134,7 +134,7 @@ export class Sky implements Wind {
     };
   }
 
-  sample([east, north, radius, top] = core) {
+  sample([east, north, radius, top, deck = 1, coreRain] = core) {
     const c = weatherConfig;
     const stages = c.cycle.length;
     const name =
@@ -156,10 +156,10 @@ export class Sky implements Wind {
     this.storm =
       Number(before === "storm") * (1 - t) + Number(name === "storm") * t;
     const d = Math.hypot(east, north) / radius;
-    const rain = falloff(0.42, 1, d);
+    const rain = coreRain ?? falloff(0.42, 1, d);
     const gust = falloff(0.48, 1.36, d);
     const shelter = this.storm * (1 - gust);
-    this.rain = this.peakRain * (1 - this.storm * (1 - rain));
+    this.rain = this.peakRain * (deck * (1 - this.storm) + rain * this.storm);
     this.summit =
       c.windTop + (top - c.windTop) * this.storm * falloff(0.2, 0.75, d);
     this.gust = mix("gust") * (1 - shelter) + c.skies.clear.gust * shelter;

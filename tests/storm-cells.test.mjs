@@ -49,3 +49,31 @@ test("Rain remains available on the deck without waiting for a storm", () => {
   assert.equal(sky.step(10, cell(0, 0)), undefined);
   assert.equal(sky.rain, 0.5);
 });
+
+test("rain stops in gaps even near a storm centre and resumes under cloud", () => {
+  const sky = new Sky();
+  const local = (deck, core) => Float32Array.of(0, 0, 4000, 5700, deck, core);
+  for (const [mode, peak] of [
+    ["Rain", 0.5],
+    ["Storm", 1],
+  ]) {
+    sky.choose(mode, local(1, 1));
+    assert.equal(sky.rain, peak);
+    sky.step(0.1, mode === "Rain" ? local(0, 1) : local(1, 0));
+    assert.equal(sky.rain, 0);
+    assert.equal(sky.peakRain, peak);
+    sky.step(0.1, local(0.5, 0.5));
+    assert.equal(sky.rain, peak / 2);
+  }
+});
+
+test("changing weather blends local showers without filling the clear gaps", () => {
+  const sky = new Sky();
+  const clear = Float32Array.of(0, 0, 4000, 5700, 0, 0);
+  sky.choose("Changing", clear);
+  for (const dt of [70, 60, 75, 15]) sky.step(dt, clear);
+  assert.equal(sky.storm, 0.5);
+  assert.equal(sky.rain, 0);
+  sky.sample(Float32Array.of(0, 0, 4000, 5700, 1, 0));
+  assert.equal(sky.rain, sky.peakRain / 2);
+});

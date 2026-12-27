@@ -1,3 +1,8 @@
+struct StormCell {
+    bounds:vec4f,
+    profile:vec4f,
+}
+
 struct Flight {
     vp: mat4x4f, model: mat4x4f,
     eye: vec4f, look: vec4f, right: vec4f, up: vec4f,
@@ -16,7 +21,7 @@ struct Flight {
     catapult:vec4f,
     // Cover, rain, wetness, volume row. Flash, wind, bolt seed, bolt ground.
     sky:vec4f, storm:vec4f, bolt:vec4f, fallen:vec4f, rainfall:vec4f,
-    front:vec4f, cells:array<vec4f,5>,
+    front:vec4f, cells:array<StormCell,3>,
     // The key light is the sun by day and the moon by night. Its color and the
     // ambient color are relative to a low morning sun. `light.w` is night.
     key:vec4f, light:vec4f, ambient:vec4f, solar:vec4f,
@@ -37,6 +42,7 @@ fn subsidence(p:vec2f)->f32{
     let span=5.*period;
     let q=p+f.region-round((p+f.region)/span)*span;
     let inland=smoothstep(4900.,10500.,length(q));
+    if(inland==0.){return 0.;}
     let a=q*(6.2831853/span);
     let bend=sin(a.x*4.+a.y*3.);
     let basin=sin(a.x*9.-a.y*5.+bend*2.)+.72*cos(a.y*13.+a.x*6.-bend)+.38*sin(a.x*23.+a.y*17.);
@@ -246,7 +252,11 @@ fn high_country(d:vec3f,dist:f32,water:vec3f)->vec3f{
     let glint=pow(saturate(dot(reflect(d,normal),f.key.xyz)),115.);
     let ocean_light=water+shoal+vec3f(2.6,1.94,1.15)*f.light.rgb*glint*(.48+noise(q*65.));
     let land=mix(vec3f(.046,.103,.048),vec3f(.27,.23,.135),smoothstep(20.,610.,height));
-    return mix(ocean_light,land*(.58+.86*noise(q*21.))*(.4*f.ambient.rgb+.6*f.light.rgb),coastline);
+    let surface=mix(ocean_light,land*(.58+.86*noise(q*21.))*(.4*f.ambient.rgb+.6*f.light.rgb),coastline);
+    let nearby=f.front.x*(1.-smoothstep(35000.,51000.,dist));
+    if(nearby<=0.){return surface;}
+    let light=illumination(moving(vec3f(p.x,0.,p.y)));
+    return surface*(1.-.66*nearby*(1.-light.y));
 }
 
 fn cloud_banks(d:vec3f,earth:vec3f,incidence:f32)->vec3f{
@@ -699,7 +709,7 @@ fn component(id:u32)->mat4x4f {
         let model=f.model*component(params.w);
         let point=model*vec4f(v.local,1);
         let basis=mat3x3f(model[0].xyz,model[1].xyz,model[2].xyz);
-        return Varyings(f.vp*point,point.xyz,basis*v.normal,c,v.local,uv,
+        return Varyings(f.vp*point,point.xyz,basis*v.normal,c,select(v.local,p,params.x==2u),uv,
                         vec4f(basis*v.tangent,t.w),vec3f(select(f32(params.x),0.,params.x>=14u),vec2f(params.yz)/255.));
     }
     let offset=(vec2f(f32((id-1u)%3u),f32((id-1u)/3u))-1.)*period;
@@ -780,9 +790,12 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             arm*=surface_maps.arm;
         }
         let water=select(f.rainfall.w,wetness(v.world.xz),is_ship || bandit);
-        let soaked=select(0.,water*smoothstep(-.55,.3,n.y),finish<=2. || is_ship);
+        let player_skin=!is_ship && !bandit && (finish==1. || finish==2.) && f.impact.y==0.;
+        var soaked=select(0.,water*smoothstep(-.55,.3,n.y),finish<=2. || is_ship);
+        if(player_skin){soaked=water*(.24+.76*smoothstep(-.55,.3,n.y));}
         var pool=.6;
-        var drops=vec4f(0.);
+        var runoff=0.;
+        var rim=0.;
         if(soaked>0.){
             let smooth_normal=faceForward(normalize(v.normal),-view,normalize(v.normal));
             var tilt=vec3f(0.);
@@ -791,15 +804,21 @@ fn shade(v:Varyings,dist:f32)->vec3f{
                 pool=smoothstep(.95-.55*water,1.12-.55*water,.72*noise(at*.12)+.42*noise(at*.57));
                 let rippled=ripples(v.world.xz,footprint);
                 tilt=vec3f(rippled.x,0.,rippled.y);
-            }else if(!is_ship && !bandit && finish>=0.){
+            }else if(player_skin){
                 let pixel=min(length(px),length(py));
-                drops=airframe_water(p,smooth_normal,pixel);
-                let across=select(f.model[0].xyz,f.model[1].xyz,abs(dot(smooth_normal,f.model[0].xyz))>.66);
-                tilt=(across*drops.x+f.model[2].xyz*drops.y)*.61;
-                let run=noise(vec2f(p.x*21.+p.y*7.,p.z*1.6));
-                pool=saturate(.13+.51*run+drops.z);
+                let basis=mat3x3f(f.model[0].xyz,f.model[1].xyz,f.model[2].xyz);
+                let local_n=transpose(basis)*smooth_normal;
+                let drops=airframe_water(p,local_n,pixel);
+                let gradient=basis*drops.xyz;
+                tilt=gradient-smooth_normal*dot(gradient,smooth_normal);
+                runoff=drops.w;
+                rim=saturate(.25*length(tilt)+dot(tilt,vec3f(0.,.72,0.)+.55*f.key.xyz)-.3*dot(tilt,view));
+                let shear=smoothstep(15.,135.,water_tracks[0].w);
+                let sheet=vec2f(p.x+.4*p.y,p.z);
+                let run=mix(noise(sheet*9.),noise(sheet*vec2f(42.,1.6)),shear);
+                pool=saturate(.16+.58*run+.65*runoff);
             }
-            paint*=1.-soaked*(.29*(1.-arm.b)+.34*drops.z);
+            paint*=1.-soaked*(.29*(1.-arm.b)+.34*runoff);
             n=normalize(mix(n,smooth_normal,soaked*(.3+.65*pool))+soaked*tilt);
             arm.g=mix(arm.g,mix(.36,.08,pool),soaked);
         }
@@ -834,9 +853,11 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             if(!bandit){col+=cabin_light(p)*(.35+.65*saturate(1.-dot(n,view)));}
             col+=warm*f.light.rgb*beam*(6.*polish*pow(spec,900.*polish)+.21*pow(spec,26.));
         }
-        if(drops.z>0.){
-            let glint=skylight(h)*vec3f(.74,.87,1.)+environment*.52;
-            col=col*(1.-.45*soaked*drops.z)+glint*soaked*drops.w*.79;
+        if(runoff>0.){
+            let coat=.02+.98*edge;
+            let reflection=mix(environment,skylight(h)*vec3f(.58,.69,.84),.7);
+            let highlight=coat+(1.-coat)*(.104+.66*rim);
+            col=mix(col*(1.-.32*runoff*soaked),reflection,soaked*runoff*highlight);
         }
         if(finish==5.){
             let nav=select(vec3f(1.,.008,.002),vec3f(.003,1.,.036),p.x>0.);

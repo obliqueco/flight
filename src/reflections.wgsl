@@ -15,7 +15,7 @@ fn prefilter(@builtin(global_invocation_id) id:vec3u){
     textureStore(coarser,id.xy,rgb*.25);
 }
 
-fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32)->vec3f{
+fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32,travel:f32)->vec3f{
     let ends=(vec2f(base,base+column_height)-origin.y)/select(d.y,.0001,abs(d.y)<.0001);
     let start=max(0.,min(ends.x,ends.y));
     let stop=min(limit,max(ends.x,ends.y));
@@ -30,7 +30,7 @@ fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32)->vec
         let t=start+(f32(i)+.5)*step;
         let p=eye+t*d;
         let h=(p.y-base)/thickness;
-        let density=cloud_lod(p,h,t);
+        let density=cloud_lod(p,h,t+travel);
         if(density<.0001){continue;}
         let opacity=1.-exp(-cloud_extinction*density*step);
         let visibility=illumination(p);
@@ -55,7 +55,7 @@ fn reflect_clouds(@builtin(global_invocation_id) id:vec3u){
         let steps=ceil(f.reflection_steps*mix(1.,.35,smoothstep(600.,7200.,distance_m)));
         color=clear;
         if(distance_m<10000.){
-            color=reflected_air(water,d,far_air,clear,steps);
+            color=reflected_air(water,d,far_air,clear,steps,distance_m);
         }
     }
     textureStore(sky_out,id.xy,vec4f(color,0.));
@@ -106,7 +106,7 @@ fn capture_environment(@builtin(global_invocation_id) id:vec3u){
         }
         distance_m+=clamp(clearance*.45,9.,310.);
     }
-    let radiance=reflected_air(origin,d,limit,background,f.reflection_steps);
+    let radiance=reflected_air(origin,d,limit,background,f.reflection_steps,0.);
     textureStore(probe_out,id.xy,vec4f(radiance,1.));
 }
 

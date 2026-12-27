@@ -13,10 +13,11 @@ export interface Camera extends Angles {
 }
 
 export interface Fighter extends Angles {
-  slot: number;
+  slot: number | null;
   position: Point;
   start: number;
   firing: boolean;
+  clearance: number;
   floor: (x: number, z: number) => number;
 }
 
@@ -91,6 +92,23 @@ export function flightCamera(frame: Float32Array): Camera {
   return { eye, heading, pitch, bank, fov, distance: clamp(distance, 10, 350) };
 }
 
+export function playerJet(
+  frame: Float32Array,
+  floor: Fighter["floor"],
+): Fighter {
+  return {
+    slot: null,
+    position: [0, 0, 0],
+    heading: frame[7],
+    pitch: frame[8],
+    bank: frame[9],
+    start: 0,
+    firing: false,
+    clearance: Math.min(3, -floor(0, 0)),
+    floor,
+  };
+}
+
 export function frameSubject(
   subject: Point,
   course: number,
@@ -106,12 +124,26 @@ export function frameSubject(
   };
 }
 
-export function orbit(camera: Camera, dx: number, dy: number, look = false) {
-  const radius = look ? 0 : camera.distance;
-  const pivot = offset(camera.eye, basis(camera).forward, radius);
+export function orbit(
+  camera: Camera,
+  dx: number,
+  dy: number,
+  look = false,
+  subject?: Point,
+) {
+  const anchor = subject && project(camera, subject);
+  const forward = basis(camera).forward;
   camera.heading += dx * 150;
   camera.pitch = clamp(camera.pitch - dy * 150, -89.9, 89.9);
-  camera.eye = offset(pivot, basis(camera).forward, -radius);
+  if (look) return;
+  let pivot: Point;
+  if (subject && anchor && anchor.depth > 0) {
+    camera.distance = anchor.depth;
+    pivot = shift(camera, subject, anchor.depth, -anchor.x, -anchor.y);
+  } else {
+    pivot = offset(camera.eye, forward, camera.distance);
+  }
+  camera.eye = offset(pivot, basis(camera).forward, -camera.distance);
 }
 
 export function fly(camera: Camera, keys: ReadonlySet<string>, dt: number) {
@@ -151,6 +183,62 @@ export function project(camera: Camera, point: Point) {
   return { x: dot(ray, right) / span, y: -dot(ray, vertical) / span, depth };
 }
 
+export function pickJet(
+  camera: Camera,
+  jets: Fighter[],
+  time: number,
+  x: number,
+  y: number,
+  padding: number,
+) {
+  let nearest = Infinity;
+  let index = -1;
+  const span = 2 * Math.tan((camera.fov * rad) / 2);
+  for (const [i, jet] of jets.entries()) {
+    const at = position(jet, time);
+    const { depth } = project(camera, at);
+    if (depth <= 0 || depth >= nearest) continue;
+    const { forward, right, vertical } = basis(jet);
+    const near = (from: Point, to: Point, radius: number) => {
+      const a = project(camera, from);
+      const b = project(camera, to);
+      if (a.depth <= 0 || b.depth <= 0) return false;
+      const dx = b.x - a.x,
+        dy = b.y - a.y;
+      const t = clamp(
+        ((x - a.x) * dx + (y - a.y) * dy) / Math.max(1e-9, dx * dx + dy * dy),
+        0,
+        1,
+      );
+      return (
+        Math.hypot(x - a.x - t * dx, y - a.y - t * dy) <=
+        padding + radius / (depth * span)
+      );
+    };
+    const cockpit = offset(at, forward, 5);
+    const wing = offset(at, forward, -2.3);
+    const tail = offset(at, forward, -6.5);
+    const fin = offset(offset(at, forward, -5.3), vertical, 3.2);
+    if (
+      near(offset(at, forward, 9.5), cockpit, 1) ||
+      near(cockpit, tail, 1.6) ||
+      near(offset(wing, right, -6.6), offset(wing, right, 6.6), 1.4) ||
+      near(offset(tail, right, -4), offset(tail, right, 4), 1) ||
+      [-1, 1].some((side) =>
+        near(
+          offset(wing, right, side * 1.5),
+          offset(fin, right, side * 2.6),
+          1,
+        ),
+      )
+    ) {
+      index = i;
+      nearest = depth;
+    }
+  }
+  return index;
+}
+
 const formation = [
   [0.22, -0.235, 56, -25],
   [-0.135, -0.28, 76, 28],
@@ -184,17 +272,17 @@ export function spawn(
     bank,
     start: time,
     firing: false,
+    clearance: 3,
   };
 }
 
-export function position(jet: Fighter | undefined, time: number) {
-  if (!jet) return origin;
+export function position(jet: Fighter, time: number) {
   const point = offset(
     jet.position,
     basis(jet).forward,
-    (time - jet.start) * 0.065,
+    jet.slot === null ? 0 : (time - jet.start) * 0.065,
   );
-  point[1] = Math.max(point[1], jet.floor(point[0], point[2]) + 3);
+  point[1] = Math.max(point[1], jet.floor(point[0], point[2]) + jet.clearance);
   return point;
 }
 
@@ -225,16 +313,32 @@ export function photoLens(camera: Camera) {
   );
 }
 
-export function photoActors(jets: Fighter[], time: number, firing: boolean) {
+function rotation(jet: Fighter) {
+  return [jet.heading * rad, jet.pitch * rad, jet.bank * rad];
+}
+
+export function photoActors(
+  jets: Fighter[],
+  time: number,
+  firing: boolean,
+  anchor = origin,
+) {
   return Float32Array.of(
     time / 1000,
     +firing,
     ...jets.flatMap((jet) => [
-      ...position(jet, time),
-      jet.heading * rad,
-      jet.pitch * rad,
-      jet.bank * rad,
+      ...offset(position(jet, time), anchor, -1),
+      ...rotation(jet),
       +jet.firing,
     ]),
+  );
+}
+
+export function photoScene([player, ...fighters]: Fighter[], time: number) {
+  const anchor = position(player, time);
+  return Float32Array.of(
+    ...anchor,
+    ...rotation(player),
+    ...photoActors(fighters, time, player.firing, anchor),
   );
 }

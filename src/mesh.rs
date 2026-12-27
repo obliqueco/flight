@@ -223,7 +223,7 @@ fn append(
 }
 
 impl Mesh {
-    pub fn create(device: &wgpu::Device, terrain: &Terrain) -> Self {
+    pub fn create(device: &wgpu::Device, terrain: &Terrain) -> (Self, crate::runoff::Runoff) {
         let asset = gltf::Gltf::from_slice(JET).expect("embedded jet");
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
@@ -394,6 +394,12 @@ impl Mesh {
             indices.append(&mut fittings[i]);
             [basic, first..indices.len() as u32]
         });
+        let runoff =
+            crate::runoff::Runoff::new(indices.as_chunks::<3>().0.iter().filter_map(|triangle| {
+                let finish = vertices[triangle[0] as usize].material[0];
+                matches!(finish, 1 | 2)
+                    .then(|| triangle.map(|i| Vec3::from(vertices[i as usize].pos)))
+            }));
         let start = indices.len() as u32;
         let mut fighter_doors = start;
         for (i, part) in jet[..GEAR].iter().enumerate() {
@@ -587,7 +593,7 @@ impl Mesh {
                 usage,
             })
         };
-        Self {
+        let mesh = Self {
             vertex: buffer(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
             index: buffer(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
             jet,
@@ -599,7 +605,8 @@ impl Mesh {
             carrier,
             tiles,
             lod,
-        }
+        };
+        (mesh, runoff)
     }
     fn bind(&self, pass: &mut wgpu::RenderPass) {
         pass.set_vertex_buffer(0, self.vertex.slice(..));

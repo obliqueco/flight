@@ -207,7 +207,7 @@ impl Wake {
     }
 
     pub fn particles(&self, fraction: f32, eye: Vec3, look: Vec3, output: &mut Vec<Billboard>) {
-        self.visible_particles(fraction, eye, look, None, output);
+        self.visible_particles(fraction, eye, look, None, None, output);
     }
 
     pub fn visible_particles(
@@ -216,6 +216,7 @@ impl Wake {
         eye: Vec3,
         look: Vec3,
         frustum: Option<&Frustum>,
+        rotation: Option<Quat>,
         output: &mut Vec<Billboard>,
     ) {
         output.clear();
@@ -243,9 +244,13 @@ impl Wake {
                 + self.velocity * lag
                 + pair.drift * (18. * (1. - (-age / 18.).exp()));
             let axis = pair.segment * 1.15;
+            let (center, right, axis) = match rotation {
+                Some(q) => (q * center, q * pair.right, q * axis),
+                None => (center, pair.right, axis),
+            };
             let bound = (axis.length_squared() + 2. * radius * radius).sqrt() + 0.46 * radius;
             for side in [-1., 1.] {
-                let pos = center + pair.right * side * offset;
+                let pos = center + right * side * offset;
                 let distance = (pos - eye).dot(look);
                 if !(0.5..=18000.).contains(&distance)
                     || frustum.is_some_and(|f| !f.sphere(pos, bound))

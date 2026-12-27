@@ -1,18 +1,17 @@
 //! Live weather as the renderer sees it: cloud cover, rain, wet surfaces and
 //! lightning. `src/weather.ts` decides what the weather does.
-use crate::{terrain::Terrain, world::PERIOD};
+use crate::{
+    ecology::smoothstep,
+    terrain::Terrain,
+    world::{PERIOD, noise},
+};
 use glam::{Vec2, Vec3};
 
-const SPAN: f32 = 40960.;
+const SPAN: f32 = 5. * PERIOD;
 const ORIGIN_RANGE: f32 = 1500.;
-const CELLS: [[f32; 4]; 5] = [
-    [-450., -12300., 3920., 4760.],
-    [15100., -3200., 3700., 6250.],
-    [-16600., 1200., 3950., 6750.],
-    [6900., 16300., 3560., 5750.],
-    [-14800., -16400., 3650., 4800.],
-];
-pub const UNIFORMS: usize = 24 + 4 * CELLS.len();
+const CELLS: usize = 3;
+pub const SIZE: usize = 512;
+pub const UNIFORMS: usize = 24 + 8 * CELLS;
 /// Cloud base and top in metres, as in `weather.wgsl`.
 const BASE: f32 = 670.;
 const TOP: f32 = 2680.;
@@ -24,6 +23,99 @@ const FLASH: f32 = 0.8;
 /// Rows of eight texels in the cached sunlight volume.
 pub const ROWS: u32 = 32;
 
+fn wrapped(p: Vec2) -> Vec2 {
+    p - (p / SPAN).round() * SPAN
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    center: Vec2,
+    radius: f32,
+    top: f32,
+    axis: Vec2,
+    aspect: f32,
+    maturity: f32,
+}
+
+fn systems(seed: Vec2) -> [Cell; CELLS] {
+    let mut state = seed.x.to_bits() ^ seed.y.to_bits().rotate_left(16);
+    let mut random = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (state >> 8) as f32 / 16777216.
+    };
+    let mut cells = [Cell::default(); CELLS];
+    for i in 0..CELLS {
+        let center = if i == 0 {
+            Vec2::new(450. * (seed.y - 0.5), -11900. - 650. * seed.x)
+        } else {
+            loop {
+                let p = (Vec2::new(random(), random()) - 0.5) * SPAN;
+                if p.length() > 21000.
+                    && cells[..i]
+                        .iter()
+                        .all(|c| wrapped(p - c.center).length() > 26000.)
+                {
+                    break p;
+                }
+            }
+        };
+        let (radius, top, aspect, maturity) = match i {
+            0 => (
+                3900. + 750. * random(),
+                5400. + 1300. * random(),
+                0.87,
+                0.65 + 0.35 * random(),
+            ),
+            1 => (
+                2350. + 900. * random(),
+                3750. + 1400. * random(),
+                0.78,
+                0.04 + 0.2 * random(),
+            ),
+            _ => (
+                4850. + 1200. * random(),
+                4900. + 1900. * random(),
+                0.54,
+                0.28 + 0.32 * random(),
+            ),
+        };
+        cells[i] = Cell {
+            center,
+            radius,
+            top,
+            axis: Vec2::from_angle(random() * std::f32::consts::TAU),
+            aspect,
+            maturity,
+        };
+    }
+    cells
+}
+
+fn coverage(seed: Vec2, cells: &[Cell; CELLS]) -> Vec<u8> {
+    let mut map = Vec::with_capacity(SIZE * SIZE * 2);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let p = (Vec2::new(x as f32, y as f32) + 0.5) * (SPAN / SIZE as f32);
+            let q = p / 5. + seed * PERIOD;
+            let edge = 0.22 * noise(q, 39) + 0.13 * noise(q, 83) + 0.07 * noise(q, 173);
+            let banks = 0.57 + 0.73 * noise(q, 11) + 0.34 * noise(q, 21) + edge;
+            let channel = (wrapped(p) / Vec2::new(2200., 5400.)).length();
+            let deck = banks.max(1. - smoothstep(0.9, 1.65, channel + 0.5 * edge));
+            let mut core = 0_f32;
+            for c in cells {
+                let d = wrapped(p - c.center) / c.radius;
+                if d.length_squared() > 2.56 {
+                    continue;
+                }
+                let r = d.dot(c.axis).hypot(d.perp_dot(c.axis) / c.aspect);
+                core = core.max(1. - smoothstep(0.32, 1.18, r + edge * r));
+            }
+            map.extend([(deck * 255.) as u8, (core * 255.) as u8]);
+        }
+    }
+    map
+}
+
 struct Bolt {
     top: Vec3,
     ground: f32,
@@ -34,13 +126,16 @@ struct Bolt {
 #[derive(Default)]
 pub struct Storm {
     pub origin: Vec2,
+    cells: [Cell; CELLS],
+    pub coverage: Vec<u8>,
     pub cover: f32,
-    pub rain: f32,
+    rain: f32,
+    lens_rain: f32,
     wet: f32,
     pub convection: f32,
     pub peak_rain: f32,
     pub steering: Vec2,
-    skin: f32,
+    pub skin: f32,
     pub raindrops: u32,
     /// How far the clouds have drifted since the start of the flight.
     pub drift: Vec2,
@@ -50,6 +145,8 @@ pub struct Storm {
     beads: f32,
     row: u32,
     fresh: bool,
+    lighting: Option<(Vec3, f32, f32, f32)>,
+    pending_rows: u32,
 }
 
 /// One return stroke and one weaker flicker. More would risk a strobe.
@@ -66,15 +163,40 @@ fn flash(age: f32) -> f32 {
 
 impl Storm {
     pub fn new(seed: Vec2) -> Self {
+        let cells = systems(seed);
         Self {
             origin: (seed - 0.5) * ORIGIN_RANGE,
+            cells,
+            coverage: coverage(seed, &cells),
             ..Default::default()
         }
     }
 
+    pub fn precipitation(&self, position: Vec2) -> Vec2 {
+        let p = (position + self.origin - self.drift) * (SIZE as f32 / SPAN) - 0.5;
+        let [x, y] = p.floor().as_ivec2().to_array();
+        let t = p - p.floor();
+        let texel = |x: i32, y: i32| {
+            let wrap = |v: i32| v.rem_euclid(SIZE as i32) as usize;
+            let index = 2 * (wrap(y) * SIZE + wrap(x));
+            Vec2::new(self.coverage[index] as f32, self.coverage[index + 1] as f32) / 255.
+        };
+        let row = |y| texel(x, y).lerp(texel(x + 1, y), t.x);
+        row(y)
+            .lerp(row(y + 1), t.y)
+            .map(|v| smoothstep(0.3, 0.76, v))
+    }
+
+    pub fn focus(&mut self, position: Vec2) {
+        let local = self.precipitation(position);
+        self.lens_rain =
+            self.peak_rain * (local.x * (1. - self.convection) + local.y * self.convection);
+    }
+
     pub fn set(&mut self, cover: f32, rain: f32, wet: f32, cut: bool) {
-        self.fresh |= cut || self.raindrops == 0;
+        self.fresh |= cut;
         (self.cover, self.rain, self.wet) = (cover, rain, wet);
+        self.lens_rain = rain;
         if cut {
             self.bolt = None;
             self.beads = 0.;
@@ -82,7 +204,7 @@ impl Storm {
     }
 
     pub fn soak(&mut self, height: f32, speed: f32, dt: f32) {
-        let rain = self.rain_at(height);
+        let rain = self.airframe_rain(height);
         let target = (rain * 2.).min(1.);
         if dt == 0. {
             self.skin = target;
@@ -99,16 +221,19 @@ impl Storm {
         }
     }
 
+    pub fn airframe_rain(&self, height: f32) -> f32 {
+        Self::rain_at(self.rain, height)
+    }
+
     pub fn cell(&self, position: Vec2) -> [f32; 4] {
         let mut nearest = [0.; 4];
         let mut best = f32::MAX;
-        for [x, z, radius, top] in CELLS {
-            let d = Vec2::new(x, z) - position + self.drift - self.origin;
-            let delta = d - (d / SPAN).round() * SPAN;
-            let distance = delta.length_squared() / (radius * radius);
+        for c in &self.cells {
+            let delta = wrapped(c.center - position + self.drift - self.origin);
+            let distance = delta.length_squared() / (c.radius * c.radius);
             if distance < best {
                 best = distance;
-                nearest = [delta.x, -delta.y, radius, top];
+                nearest = [delta.x, -delta.y, c.radius, c.top];
             }
         }
         nearest
@@ -143,7 +268,7 @@ impl Storm {
 
     pub fn advance(&mut self, dt: f32, wind: Vec2) {
         self.drift += self.steering * dt;
-        self.drift -= (self.drift / SPAN).round() * SPAN;
+        self.drift = wrapped(self.drift);
         self.fallen += (Vec3::new(wind.x, 0., wind.y) - Vec3::Y * FALL) * dt;
         self.fallen = self.fallen.map(|v| v.rem_euclid(BOX));
         if let Some(bolt) = &mut self.bolt {
@@ -155,8 +280,8 @@ impl Storm {
     }
 
     /// Rain at this height. None falls above the clouds.
-    pub fn rain_at(&self, height: f32) -> f32 {
-        self.rain * (1. - (height - BASE) / (0.5 * (TOP - BASE))).clamp(0., 1.)
+    fn rain_at(rain: f32, height: f32) -> f32 {
+        rain * (1. - (height - BASE) / (0.5 * (TOP - BASE))).clamp(0., 1.)
     }
 
     pub fn striking(&self) -> bool {
@@ -169,21 +294,35 @@ impl Storm {
 
     /// Raindrops to draw around a camera at this height.
     pub fn drops(&self, height: f32) -> u32 {
-        (self.raindrops as f32 * self.rain_at(height).sqrt()) as u32
+        (self.raindrops as f32 * Self::rain_at(self.lens_rain, height).sqrt()) as u32
     }
 
     /// New drops to land on the lens this step.
     pub fn beads(&mut self, dt: f32, height: f32, airspeed: f32) -> usize {
-        let rate = self.rain_at(height) * (58. + 210. * (airspeed / 180.).min(1.));
+        let rate = Self::rain_at(self.lens_rain, height) * (58. + 210. * (airspeed / 180.).min(1.));
         self.beads += rate * dt;
         let count = self.beads as usize;
         self.beads -= count as f32;
         count
     }
 
+    pub fn light_rows(&mut self, key: Vec3) -> (u32, u32) {
+        let inputs = (key, self.cover, self.convection, self.peak_rain);
+        self.fresh |= self.lighting.is_none();
+        if self.lighting.replace(inputs) != Some(inputs) {
+            self.pending_rows = ROWS;
+        }
+        if !self.fresh && self.pending_rows == 0 {
+            return (0, 0);
+        }
+        let update = self.refresh();
+        self.pending_rows = self.pending_rows.saturating_sub(update.1);
+        update
+    }
+
     /// Rows of the sunlight volume to rebuild this frame, as (first, count).
     /// Slow changes spread over many frames. A cut rebuilds it all.
-    pub fn refresh(&mut self) -> (u32, u32) {
+    fn refresh(&mut self) -> (u32, u32) {
         if std::mem::take(&mut self.fresh) {
             self.row = 0;
             return (0, ROWS);
@@ -202,7 +341,7 @@ impl Storm {
         row: u32,
     ) {
         let deck = self.cover * (1. - self.convection);
-        data[..4].copy_from_slice(&[deck, self.rain, self.wet, row as f32]);
+        data[..4].copy_from_slice(&[deck, self.lens_rain, self.wet, row as f32]);
         data[5] = wind.length();
         if let Some(bolt) = &self.bolt {
             let delta = bolt.top - Vec3::new(region.x, 0., region.y) - eye;
@@ -222,7 +361,12 @@ impl Storm {
             self.steering.x,
             self.steering.y,
         ]);
-        data[24..UNIFORMS].copy_from_slice(CELLS.as_flattened());
+        let cells = self.cells.map(|c| {
+            [
+                c.center.x, c.center.y, c.radius, c.top, c.axis.x, c.axis.y, c.aspect, c.maturity,
+            ]
+        });
+        data[24..UNIFORMS].copy_from_slice(cells.as_flattened());
         data[11] = self.origin.x / ORIGIN_RANGE;
         data[15] = self.origin.y / ORIGIN_RANGE;
     }
@@ -231,6 +375,55 @@ impl Storm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storm_groups_vary_and_leave_most_of_the_world_dry() {
+        let storm = Storm::new(Vec2::new(0.25, 0.81));
+        let other = systems(Vec2::new(0.72, 0.46));
+        for (i, cell) in storm.cells.iter().enumerate() {
+            assert_ne!(cell.center, other[i].center);
+            assert_ne!(cell.axis, other[i].axis);
+            assert_eq!(storm.precipitation(cell.center - storm.origin).y, 1.);
+            for neighbor in &storm.cells[..i] {
+                assert!(wrapped(cell.center - neighbor.center).length() > 26000.);
+                assert_ne!(cell.aspect, neighbor.aspect);
+            }
+        }
+        let wet = storm
+            .coverage
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .filter(|&&v| v > 76)
+            .count();
+        assert!(wet > 0 && wet < SIZE * SIZE / 20);
+    }
+
+    #[test]
+    fn clear_breaks_stop_streaks_and_beads_and_move_with_the_clouds() {
+        let mut storm = Storm::new(Vec2::new(0.25, 0.81));
+        storm.raindrops = 1000;
+        storm.peak_rain = 0.5;
+        storm.set(0.86, 0.5, 1., true);
+        for p in crate::carrier::SITES {
+            storm.focus(p);
+            assert_eq!(storm.lens_rain, 0.5);
+            assert!(storm.drops(500.) > 0);
+        }
+        let gap = (1..160)
+            .map(|i| Vec2::NEG_Y * (i as f32 * 500.))
+            .find(|&p| storm.precipitation(p).x == 0.)
+            .unwrap();
+        storm.focus(gap);
+        assert_eq!(storm.drops(500.), 0);
+        assert_eq!(storm.beads(1., 500., 210.), 0);
+        storm.steering = Vec2::new(4., 13.);
+        storm.advance(200., Vec2::ZERO);
+        storm.focus(gap + storm.drift + Vec2::splat(SPAN));
+        assert_eq!(storm.drops(500.), 0);
+        storm.focus(storm.drift);
+        assert!(storm.beads(1., 500., 210.) > 0);
+    }
 
     #[test]
     fn the_northbound_route_crosses_one_drifting_cell_through_the_map_seam() {
@@ -324,6 +517,31 @@ mod tests {
         storm.restart();
         assert!(!storm.striking());
         assert_eq!(storm.drift, Vec2::ZERO);
+    }
+
+    #[test]
+    fn cloud_light_reuses_stationary_weather_and_finishes_partial_sweeps() {
+        let mut storm = Storm::default();
+        let key = Vec3::Y;
+        assert_eq!(storm.light_rows(key), (0, ROWS));
+        storm.steering = Vec2::new(4., 12.);
+        storm.advance(60., Vec2::ZERO);
+        storm.set(0., 0.5, 1., false);
+        assert_eq!(storm.light_rows(key), (0, 0));
+        storm.convection = 0.5;
+        assert_eq!(storm.light_rows(key).1, 1);
+        storm.peak_rain = 0.8;
+        assert_eq!(storm.light_rows(key).1, 1);
+        storm.cover = 0.84;
+        for _ in 0..ROWS {
+            assert_eq!(storm.light_rows(key).1, 1);
+        }
+        assert_eq!(storm.light_rows(key).1, 0);
+        let sunset = Vec3::new(0.95, 0.25, 0.);
+        assert_eq!(storm.light_rows(sunset).1, 1);
+        storm.redraw();
+        assert_eq!(storm.light_rows(sunset), (0, ROWS));
+        assert_eq!(storm.light_rows(sunset).1, 0);
     }
 
     #[test]

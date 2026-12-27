@@ -5,7 +5,7 @@ use crate::{
 use glam::{DVec2, Quat, Vec2, Vec3, Vec3Swizzles};
 
 pub const PERIOD: f32 = 16384.;
-fn noise(p: Vec2, frequency: i32) -> f32 {
+pub(crate) fn noise(p: Vec2, frequency: i32) -> f32 {
     let q = p * (frequency as f32 / PERIOD);
     let a = q
         .floor()

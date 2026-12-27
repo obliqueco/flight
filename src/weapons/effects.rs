@@ -133,7 +133,10 @@ impl Effects<'_> {
 
     fn combat(&mut self, weapons: &Weapons, fraction: f32) {
         let combat = &weapons.combat;
-        self.muzzle(combat.player, combat.gun.flash);
+        let mut player = combat.player;
+        player.position = self.view.position + self.origin;
+        player.pose.body = self.view.body;
+        self.muzzle(player, combat.gun.flash);
         for battery in &combat.fleet.batteries {
             if let Some(mount) = battery.mount {
                 self.muzzle(mount, battery.gun.flash);

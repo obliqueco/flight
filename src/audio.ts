@@ -738,7 +738,7 @@ async function weaponSounds(ctx: AudioContext, output: GainNode) {
 const speedOfSound = 340;
 
 // Thunder rolls in under the engines, and hardly carries above the clouds.
-const thunderLevel = { base: 0.24, falloff: 2600, crack: 0.12, above: 0.12 };
+const thunderLevel = { base: 0.31, falloff: 4300, crack: 0.24, above: 0.12 };
 
 /** Thunder lags the flash and loses its sharp crack with distance. */
 export function thunderMix(across: number, altitude = 0) {
@@ -749,16 +749,17 @@ export function thunderMix(across: number, altitude = 0) {
     delay: distance / speedOfSound,
     gain: (cover * base) / (1 + distance / falloff),
     crack: cover * crack * Math.exp(-distance / 1300),
-    cutoff: 145 + 3800 * Math.exp(-distance / 1700),
+    cutoff: 280 + 4500 * Math.exp(-distance / 2600),
   };
 }
 
 async function weatherSounds(ctx: AudioContext, output: GainNode) {
-  const [steady, patter, windClip, thunder] = await Promise.all(
-    ["rain", "rain-glass", "wind", "thunder"].map((name) =>
-      loadClip(ctx, name),
+  const [steady, patter, windClip, ...rolls] = await Promise.all(
+    ["rain", "rain-glass", "wind", "thunder-1", "thunder-2", "thunder-3"].map(
+      (name) => loadClip(ctx, name),
     ),
   );
+  let roll = Math.floor(Math.random() * rolls.length);
   const muffle = new BiquadFilterNode(ctx, { type: "lowpass", Q: -3 });
   muffle.connect(output);
   const rain = sampleLoop(ctx, steady, 15, muffle);
@@ -802,9 +803,14 @@ async function weatherSounds(ctx: AudioContext, output: GainNode) {
       if (gain < 0.006) return;
       const pan = new StereoPannerNode(ctx, { pan: 0.7 * Math.sin(offset) });
       const source = new AudioBufferSourceNode(ctx, {
-        buffer: thunder,
-        playbackRate: 0.8 + 0.26 * Math.random(),
+        buffer: rolls[roll],
+        playbackRate: 0.92 + 0.12 * Math.random(),
       });
+      roll = (roll + 1 + Math.floor(Math.random() * (rolls.length - 1))) % rolls.length;
+      const start = ctx.currentTime + delay;
+      const level = new GainNode(ctx, { gain });
+      level.gain.setValueAtTime(gain + sharp, start);
+      level.gain.setTargetAtTime(gain, start + 0.25, 0.45);
       source
         .connect(
           new BiquadFilterNode(ctx, {
@@ -813,12 +819,12 @@ async function weatherSounds(ctx: AudioContext, output: GainNode) {
             Q: -3,
           }),
         )
-        .connect(new GainNode(ctx, { gain: gain + sharp * 0.4 }))
+        .connect(level)
         .connect(pan)
         .connect(muffle);
       active.add(source);
       source.onended = () => active.delete(source);
-      source.start(ctx.currentTime + delay);
+      source.start(start);
     },
     silence() {
       const now = ctx.currentTime;

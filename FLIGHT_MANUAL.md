@@ -58,8 +58,9 @@ Both left and right Shift and Ctrl work. Holding both keeps the throttle fixed. 
 
 Choose **Photo mode** from the main menu for an airborne shot over the coast. During a flight, press **Shift + P** or **F8**, click the aperture icon, or use the pause menu. Your flight, weather and combat freeze. **Esc** backs out to the same flight or menu. Staged fighters, shots and edits never affect your ammo, score or settings.
 
-- **Compose:** Drag to orbit, right-drag or Shift-drag to pan, Alt-drag to look around, and scroll to zoom. Move with **WASD**, descend or climb with **Q / E**, and hold **Shift** for speed. **G** toggles thirds guides and **U** hides the controls.
-- **Stage:** **Add fighter** (**N**) adds up to four aircraft. Drag one into place and adjust its distance, heading, pitch and bank. Select a number or **My jet**, then press **C** to frame it or **F** to toggle cannon fire. **Delete** removes a staged jet.
+- **Move a jet:** Drag your own jet or any fighter you add. Use the arrow keys for small adjustments or hold **Shift** for bigger steps. In **Scene**, change distance, heading, pitch and bank. **Reset jet** (**R**) restores just the selected jet’s pose.
+- **Compose:** Drag the sky to orbit the selected jet without moving it in the frame. Right-drag or Shift-drag to pan, Alt-drag to look around, and scroll to zoom. Move the camera with **WASD**, descend or climb with **Q / E**, and hold **Shift** for speed. **G** toggles thirds guides and **U** hides the controls.
+- **Stage:** **Add fighter** (**N**) adds up to four more aircraft. Select a number or **My jet**, then press **C** to frame it or **F** to toggle cannon fire. **Delete** removes an added fighter, never your own jet.
 - **Time the shot:** A burst is visible even when paused. **Space** plays or pauses the staged action at one-tenth speed. Scrub the 400 ms timeline to place the tracers exactly where you want them.
 - **Develop:** In **Camera**, set roll, field of view, lighting and depth blur. Focus follows the selected jet. In **Effects**, pick a look or tune exposure, contrast, saturation, warmth, bloom, vignette and grain.
 - **Save:** Choose **Render photo** (**Enter**), then **Save PNG** or **Edit**. The renderer uses Ultra at full scale, with a fresh frame and eight subpixel samples. It preserves the viewport shape within a 4K pixel budget (3840 × 2160 at 16:9). The PNG contains no HUD, menus or guides.
@@ -81,14 +82,14 @@ Choose **Free roam**, set **Enemies** to **On** or **Off**, then **Start**. The 
 
 ## Weather
 
-Set **Weather** on the Free roam page or in Settings. The choice is saved and applies to every flight. **Changing** starts clear and runs through overcast, rain and storm and back in about seven and a half minutes. **Clear** and **Overcast** stay dry. **Rain** gives you steady rain below the clouds, even on the carrier. **Storm** puts moving thunderstorms in otherwise open sky.
+Set **Weather** on the Free roam page or in Settings. The choice is saved and applies to every flight. **Changing** starts clear and runs through overcast, rain and storm and back in about seven and a half minutes. **Clear** and **Overcast** stay dry. **Rain** starts wet on the carrier, with dry breaks between showers. **Storm** puts a few moving thunderstorms in otherwise open sky.
 
 - **Find a storm.** Select **Storm** and **Day**, start, then press **O** for a flying start. Look north along the channel for a tall cloud with a broad top and a dark curtain of rain underneath. Fly toward the curtain to enter the storm, or turn around its edge to stay dry.
 - **Find a rainbow.** Select **Rain** and **Day**, press **O**, then press **C** three times for Wake view. Look for sunlight breaking through onto the rain. In Chase, look southwest (about 220°) with the sun behind you. You can also see a bow from dry air looking into the sunlit edge of a **Storm**.
-- **Climb out of the rain.** The rain thins above 2,200 ft and stops around 5,500 ft. The strongest gusts reach well above that inside the storm towers, whose tops range from about 16,000 to 22,000 ft.
+- **Leave the rain.** Fly into an opening in the low cloud or climb out. The rain thins above 2,200 ft and stops around 5,500 ft. Beads already on the glass take a few seconds to clear. Strong gusts reach well above the rain inside the storm towers, whose tops range from about 12,000 to 23,000 ft.
 - **Expect a rough ride.** Gusts build as you approach a storm and ease off as you leave. The wind comes from near the bow, so landings in rain have a strong headwind and some crosswind.
 - **Count the thunder.** It lags the flash by about three seconds per kilometre. Lightning never hits the jet.
-- **Wet surfaces** reflect the sky. The jet sheds water faster at speed, while puddles linger behind a moving shower.
+- **Wet surfaces** reflect the sky. Watch water bead and run down the canopy on deck. At speed it streams aft and sheds from the edges, while puddles linger behind a moving shower.
 
 `weatherConfig` in `src/weather.ts` holds the strength of each sky, the order and length of the cycle, and the lightning. `raindrops` in `src/settings.ts` sets the number of drops for each graphics quality.
 
@@ -326,9 +327,11 @@ The renderer deposits paired particles in unwrapped, wind-relative coordinates, 
 
 In **Storm**, press **O** and climb above the coastal hills to see the shape of the nearest cumulonimbus. Look for a low, dark base, billowing sides and a spreading anvil. There are also low banks of cumulus, a thicker rain deck in **Rain**, patches of mid-level cloud and high, thin wisps.
 
-`src/storm.rs` places five cells in a repeating 40.96 km field that drifts with the prevailing wind. The renderer and `src/weather.ts` use the same cell positions and radii, so the visible showers, rain on the jet, gusts and lightning stay together across terrain boundaries. The weather pauses with the flight.
+`src/storm.rs` places three storm groups across the 81.92 km square world. The world seed varies their positions, sizes, heights and directions. A compact growing tower, a cluster of rising turrets and a mature storm with a spreading anvil leave long stretches of open sky between them. See the [WMO aircraft observations](https://cloudatlas.wmo.int/en/observation-of-clouds-from-aircraft-descriptions-cumulonimbus.html) and [NASA photograph from above](https://science.nasa.gov/earth/earth-observatory/cumulonimbus-cloud-over-africa-8542/).
 
-`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. It refreshes one strip per frame during gradual changes and rebuilds the whole volume on a weather switch.
+One map drifts with the prevailing wind. Its two channels describe the broken rain deck and the storm bases. The renderer, jet and camera sample it at their own positions, so rain shafts, falling drops, sound and surface ripples stop in the same gaps, even as a flight crosses terrain boundaries. The weather pauses with the flight.
+
+`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. It reuses the volume as the clouds drift, refreshes one strip per frame until gradual changes in weather or lighting have reached every strip, and rebuilds the whole volume on a weather or time switch.
 
 Each frame, a WebGPU compute pass ray-marches the first 18 km for one cell in every 2 × 2 block and reprojects the rest from the previous frame. It stores accumulated light and transmittance at 16 distances along each ray in the selected cloud grid, with longer steps below the cloud base. Surfaces sample at their own distance, so a cloud behind a ridge cannot wash out that ridge. A coarser pass extends cloud visibility toward the curved horizon, from about 35 km at low altitude to 78 km at cruising height. The reduced resolution and approximate multiple scattering keep the cost down, at the expense of softer detail at cloud edges.
 
@@ -338,7 +341,9 @@ References: Guerrilla's [Nubis](https://advances.realtimerendering.com/s2017/Nub
 
 `src/storm.rs` passes the weather to `src/storm.wgsl`. Raindrops have no buffers: the vertex shader computes each one from its index inside two boxes that wrap around the camera, and stretches it along its motion relative to the camera. They are drawn after temporal reconstruction, which would erase thin streaks, and test the scene depth themselves. Nothing is drawn in dry air or above the clouds. Rain on the lens uses the marks described under [Lens effects](#lens-effects).
 
-The jet tracks its own wetness separately from the ground. Beads and streaks follow the aircraft skin, distorting its reflections and running aft at speed. Wet decks and runways get a smoother, darker surface. Puddles add ripples and an approximate reflection of your own jet, built from a few simple solids. Other aircraft and ships are not reflected in puddles. Lightning lights the cloud near the strike and flashes at most twice to avoid strobing.
+The jet tracks its own wetness separately from the ground. `src/runoff.rs` moves up to 2,048 beads over the paint and canopy triangles at the flight simulation rate. Gravity, acceleration and relative airflow act along the surface. Small drops cling, touching drops merge, and water leaving an edge falls as spray. The material adds finer stationary beads up close and bends reflections along the wet tracks. Moving the camera does not drive the water.
+
+Wet decks and runways get a smoother, darker surface. Puddles add ripples and an approximate reflection of your own jet, built from a few simple solids. Other aircraft and ships are not reflected in puddles. Lightning lights the cloud near the strike and flashes at most twice to avoid strobing.
 
 ### Rainbows
 

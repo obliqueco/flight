@@ -6,9 +6,11 @@
 @group(0) @binding(12) var air: texture_3d<f32>;
 @group(0) @binding(27) var air_history: texture_3d<f32>;
 @group(0) @binding(39) var<storage,read> drop_phase: array<vec4f>;
+@group(0) @binding(40) var rain_map: texture_2d<f32>;
 
 const period = 16384.;
-const weather_span = 40960.;
+const weather_span = 5.*period;
+const noise_span = .5*weather_span;
 const base = 670.;
 const thickness = 2010.;
 const column_height = 7040.;
@@ -67,25 +69,16 @@ fn moving(p:vec3f)->vec3f {
 }
 
 fn cloud_coords(p:vec3f)->vec3f {
-    return p/weather_span+vec3f(f.bolt.w,0.,f.fallen.w);
+    return p/noise_span+vec3f(f.bolt.w,0.,f.fallen.w);
 }
 
-fn storm_cell(p:vec2f)->vec4f {
-    var nearest=vec4f(0.,0.,1e8,0.);
-    for(var i=0;i<5;i++){
-        let cell=f.cells[i];
-        let delta=p-cell.xy;
-        let q=(delta-round(delta/weather_span)*weather_span)/cell.z;
-        let d=dot(q,q);
-        if(d<nearest.z){nearest=vec4f(q,d,cell.w);}
-    }
-    return nearest;
+fn rain_cover(p:vec2f)->vec2f {
+    return textureSampleLevel(rain_map,linear_repeat,p/weather_span,0.).rg;
 }
 
 fn rain_field(p:vec2f)->f32 {
-    if(f.front.x<=0.){return 1.;}
-    let d=sqrt(storm_cell(p).z);
-    return 1.-f.front.x*smoothstep(.42,1.,d);
+    let rain=smoothstep(vec2f(.3),vec2f(.76),rain_cover(p));
+    return mix(rain.x,rain.y,f.front.x);
 }
 
 fn low_cloud(p:vec3f,h:f32,dist:f32)->f32 {
@@ -100,10 +93,18 @@ fn low_cloud(p:vec3f,h:f32,dist:f32)->f32 {
     let bottom=.09+.135*(large.b-.5)+.08*(form.g-.5)+.12*(front.g-.5);
     let top=clamp(.61+.21*(large.g-.5)+.21*(form.a-.5)+.165*(large.a-.5)+.56*(front.g-.5),.32,.99);
     let profile=smoothstep(bottom,bottom+.147,h)*(1.-smoothstep(.32*top,top,h));
-    let breaks=smoothstep(0.,.5,f.front.y)*smoothstep(.46,.59,front.r);
-    let edge=shaped-.534+.417*f.sky.x*(1.-breaks)-.078*f.front.x-.225*(1.-profile);
+    let cover=rain_cover(p.xz);
+    let cloud=smoothstep(vec2f(.06),vec2f(.42),cover);
+    let showers=smoothstep(0.,.5,f.front.y);
+    let breaks=showers*(1.-cloud.x);
+    let bank=mix(cloud.x,cloud.y,f.front.x)*showers;
+    let floor_h=.15-.08*bank+.07*(form.g-.5);
+    let ceiling=max(.38+.21*bank,.45+.15*bank+.26*(large.r-.5)+.21*(form.g-.5));
+    let depth=smoothstep(floor_h,floor_h+.14,h)*(1.-smoothstep(.28,ceiling,h));
+    let base_mass=.6*bank*depth;
+    let edge=shaped-.534+.417*f.sky.x*(1.-breaks)-.063*f.front.x-.225*(1.-profile);
     let coverage=smoothstep(-.052,.05,edge);
-    if(coverage==0. || profile==0.){return 0.;}
+    if(coverage==0. || profile==0.){return base_mass;}
     let fine=textureSampleLevel(shapes,linear_repeat,q*vec3f(13.,15.,17.)+.035*form.brg,0.);
     var erosion=.145*(fine.r-.5)+.085*(fine.g-.52);
     let detail=1.-smoothstep(2600.,20600.,dist);
@@ -112,30 +113,58 @@ fn low_cloud(p:vec3f,h:f32,dist:f32)->f32 {
         erosion+=detail*(.14*(wisp.b-.5)+.095*(wisp.g-.5));
     }
     let density=smoothstep(-.008,.103,edge+erosion);
-    return density*profile*coverage;
+    return max(base_mass,density*profile*coverage*(1.-breaks*saturate(1.3*f.sky.x)));
+}
+
+fn turret(q:vec2f,h:f32,width:f32,top:f32)->f32 {
+    let cap=max(0.,(h-top)*1.85+width);
+    return width-length(vec3f(q,cap));
 }
 
 fn cumulonimbus(p:vec3f,dist:f32)->f32 {
-    let cell=storm_cell(p.xz);
-    let h=(p.y-base)/max(1.,cell.w-base);
-    if(cell.z>3.6 || h>1.12){return 0.;}
+    var nearest=9.;
+    var local=vec2f(0.);
+    var cell=f.cells[0];
+    for(var i=0;i<3;i++){
+        let bounds=f.cells[i].bounds;
+        let delta=p.xz-bounds.xy;
+        let q=(delta-round(delta/weather_span)*weather_span)/bounds.z;
+        let r=dot(q,q);
+        if(r<nearest){
+            nearest=r;
+            local=q;
+            cell=f.cells[i];
+        }
+    }
+    let h=(p.y-base)/(cell.bounds.w-base);
+    let floor_rise=.07*nearest;
+    if(nearest>=9. || h>1.18 || h<floor_rise-.05){return 0.;}
+    let axis=cell.profile.xy;
+    let maturity=cell.profile.w;
+    let aspect=cell.profile.z;
+    let along=vec2f(dot(local,axis),dot(local,vec2f(-axis.y,axis.x)));
     let uv=cloud_coords(p);
     let tower=textureSampleLevel(shapes,linear_repeat,uv*vec3f(4.,3.,4.)+.27,0.);
-    let mature=.62+.38*cos(cell.w*.0039);
-    let head=smoothstep(.64,.96,h)*mature;
-    let foot=1.-smoothstep(.075,.38,h);
-    let lean=vec2f(.2,-.09)*h+vec2f(.27,.09)*head;
-    let q=cell.xy-lean+.24*(tower.rb-.5);
-    let radius=length(q*vec2f(.94,1.1));
-    let width=.46+.51*foot+.54*head+.18*(1.-mature);
-    if(radius>width+.45){return 0.;}
+    let lean=h*vec2f(.13+.36*maturity,.26*axis.x);
+    let q=(along-lean+.34*(tower.rb-.5))/vec2f(1.,aspect);
+    let foot=1.-smoothstep(.08,.49,h);
+    let spread=.55+.46*(1.-aspect);
+    let main=turret(q+vec2f(.11,.02),h,.46+.24*foot,1.07);
+    let flank=turret(q-vec2f(spread,.14),h,.31+.21*foot,.46+.38*(1.-maturity));
+    let rear=turret(q+vec2f(spread,-.21),h,.33+.21*foot,.69+.19*axis.y);
+    let bud=turret(q+vec2f(.32,.49),h,.31+.11*foot,.59+.21*axis.x);
+    let towers=max(max(main,bud),max(flank,rear));
+    let blown=q-vec2f(.69*maturity,-.1);
+    let anvil=length(blown/vec2f(.8+1.03*maturity,.62+.47*maturity));
+    let lid=.96+.06*(tower.r-.5)-.05*anvil;
+    let ice=min(.56*(1.-anvil),min(lid-h,h-lid+.28-.22*anvil)*4.);
+    let shape=max(towers,ice-1.12*(1.-maturity)*(1.-maturity));
+    if(shape<-.48){return 0.;}
     let lobes=textureSampleLevel(shapes,linear_repeat,uv*vec3f(8.,7.,8.)+.036*tower.gbr,0.);
     let curl=textureSampleLevel(shapes,linear_repeat,uv*vec3f(19.,17.,19.)+.045*lobes.rgb,0.);
-    let shape=.63*(tower.g-.43)+.43*(lobes.g-.43)+.28*(lobes.r-.5)+.25*(curl.g-.46);
-    let edge=width-radius+shape;
-    let floor_h=.041+.092*(lobes.r-.5)+.061*(curl.g-.4)+.082*radius*radius;
-    let cap=1.014-(.056+.29*(1.-mature))*radius+.085*(tower.r-.5)+.095*(lobes.g-.43)+.05*(curl.r-.5);
-    let outline=min(edge,min((h-floor_h)*4.,(cap-h)*6.));
+    let billows=.57*(tower.g-.43)+.46*(lobes.g-.43)+.28*(lobes.r-.5)+.27*(curl.g-.46);
+    let floor_h=.041+.092*(lobes.r-.5)+.061*(curl.g-.4)+floor_rise;
+    let outline=min(shape+billows*(1.-.55*maturity*smoothstep(.68,.89,h)),(h-floor_h)*4.);
     if(outline<-.08){return 0.;}
     let detail=textureSampleLevel(shapes,linear_repeat,uv*vec3f(41.,37.,41.)+.037*curl.brg,0.);
     let erosion=(detail.g+.55*detail.b-.735)*mix(.17,.09,smoothstep(3000.,16000.,dist));
@@ -149,19 +178,20 @@ fn cloud_density(p:vec3f,h:f32,dist:f32)->f32 {
         mass=max(mass,cumulonimbus(p,dist)*f.front.x*f.front.x);
     }
     let uv=cloud_coords(p);
-    if(p.y>2750. && p.y<3850.){
+    if(mass<.28 && p.y>2750. && p.y<3850.){
         let layer=textureSampleLevel(shapes,linear_repeat,uv*vec3f(3.,9.,3.),0.);
         let tufts=textureSampleLevel(shapes,linear_repeat,uv*vec3f(13.,25.,15.)+layer.rbg*.047,0.);
         let profile=1.-abs(p.y-3300.+360.*(layer.g-.5))/550.;
         let cover=layer.r+.36*(tufts.g-.5)+.12*f.sky.x-.22*(1.-profile)-.085*f.front.x;
         mass=max(mass,.28*profile*smoothstep(.65,.81,cover));
     }
-    if(p.y>6250.){
+    if(mass<.024 && p.y>6250.){
         let high=textureSampleLevel(shapes,linear_repeat,uv*vec3f(2.,4.,3.)+.43,0.);
         let strands=vec3f(2.*uv.x+uv.z,24.*uv.y,39.*uv.z-13.*uv.x);
         let wisp=textureSampleLevel(shapes,linear_repeat,strands+.14*high.agr,0.);
         let profile=saturate(1.-abs(p.y-6950.+500.*(high.g-.5))/620.);
-        mass=max(mass,.024*profile*smoothstep(.52,.82,high.r+.69*(wisp.r-.5)));
+        let streak=high.r+.69*(wisp.r-.5)-.11*f.front.x;
+        mass=max(mass,(.024-.013*f.front.x)*profile*smoothstep(.52,.82,streak));
     }
     return mass;
 }
@@ -181,10 +211,11 @@ fn cloud_lod(p:vec3f,h:f32,dist:f32)->f32 {
     let uvw=vec3f(p.xz/weather_span,layer_uv(p.y));
     var mass=textureSampleLevel(sunlight,linear_repeat,uvw,0.).b;
     if(mass>0. && mass<.85 && dist<19500.){
-        let detail=textureSampleLevel(shapes,linear_repeat,p*(23./weather_span),0.);
-        let curl=textureSampleLevel(shapes,linear_repeat,p*(51./weather_span)+detail.grb*.037,0.);
-        let erosion=.57*(detail.g-.48)+.23*(detail.r-.5)+.35*(curl.g-.51);
-        mass*=mix(.42,1.36,smoothstep(-.035,.23,mass+erosion));
+        let detail=textureSampleLevel(shapes,linear_repeat,p*(23./noise_span),0.);
+        let curl=textureSampleLevel(shapes,linear_repeat,p*(51./noise_span)+detail.grb*.037,0.);
+        let erosion=.6*(detail.g-.5)+.3*(detail.r-.5)+.4*(curl.g-.51);
+        let displaced=p+270.*(detail.rbg-.5)+110.*(curl.brg-.5);
+        mass=mix(mass,cached_density(displaced),.72)*mix(.04,1.35,smoothstep(-.04,.3,mass+erosion));
     }
     if(dist>=5600.){return mass;}
     return mix(cloud_density(p,h,dist),mass,smoothstep(4000.,5600.,dist));
@@ -222,8 +253,13 @@ fn illumination(p:vec3f)->vec2f {
 }
 
 fn terrain_light(p:vec3f)->f32 {
-    let shadow=textureSampleLevel(relief,linear_repeat,p.xz/period+.50048828125,0.).g*2040.-subsidence(p.xz);
-    return mix(smoothstep(-24.,0.,p.y-shadow),1.,tile_fade(p.xz));
+    if(p.y>=2040.){return 1.;}
+    let fade=tile_fade(p.xz);
+    if(fade>=1.){return 1.;}
+    let height=textureSampleLevel(relief,linear_repeat,p.xz/period+.50048828125,0.).g*2040.;
+    if(p.y>=height){return 1.;}
+    let shadow=height-subsidence(p.xz);
+    return mix(smoothstep(-24.,0.,p.y-shadow),1.,fade);
 }
 
 fn direct_light(p:vec3f)->f32 {
@@ -270,9 +306,9 @@ fn cached_density(p:vec3f)->f32 {
 
 fn cloud_light(p:vec3f,h:f32,light:vec2f,sunlit:f32,forward:f32,mu:f32)->vec3f {
     let dull=max(f.sky.x*f.sky.x,f.front.x)*(1.-smoothstep(.08,.91,h));
-    let billow=textureSampleLevel(shapes,linear_repeat,p*(21./weather_span),0.);
-    let detail=textureSampleLevel(shapes,linear_repeat,p*(54./weather_span)+billow.bgr*.043,0.);
-    let relief_p=p+230.*(billow.gbr-.5)+118.*(detail.grb-.5);
+    let billow=textureSampleLevel(shapes,linear_repeat,p*(21./noise_span),0.);
+    let detail=textureSampleLevel(shapes,linear_repeat,p*(54./noise_span)+billow.bgr*.043,0.);
+    let relief_p=p+410.*(billow.gbr-.5)+188.*(detail.grb-.5);
     let shadow=cached_density(relief_p+vec3f(0.,275.,0.));
     let deep_shadow=cached_density(relief_p+vec3f(0.,730.,0.));
     let side=cached_density(relief_p+f.key.xyz*290.);
@@ -284,7 +320,8 @@ fn cloud_light(p:vec3f,h:f32,light:vec2f,sunlit:f32,forward:f32,mu:f32)->vec3f {
     let silver=.098*light.y*forward+.015*phase(mu,.83)*light.x;
     let bounce=.25*light.y*(1.-light.x)+.16*open*open*(1.-side);
     let deep=1.-.3*dull;
-    return ambient*f.ambient.rgb*mix(1.,deep,.7)+deep*vec3f(1.,.875,.698)*f.light.rgb*((1.02+.36*open)*sunlit+silver+bounce);
+    let relief_light=mix(1.,.68+.29*open+.4*texture,f.front.x*smoothstep(.42,1.3,h));
+    return relief_light*(ambient*f.ambient.rgb*mix(1.,deep,.7)+deep*vec3f(1.,.875,.698)*f.light.rgb*((1.02+.36*open)*sunlit+silver+bounce));
 }
 
 fn distant_clouds(eye:vec3f,d:vec3f,mu:f32,forward:f32,jitter:f32)->vec4f {
@@ -303,13 +340,23 @@ fn distant_clouds(eye:vec3f,d:vec3f,mu:f32,forward:f32,jitter:f32)->vec4f {
         if(result.a<.009){break;}
         let t=start+(i+.29+.42*fract(jitter+.618034*i))*step;
         let delta=t-far_air;
-        let warp=textureSampleLevel(shapes,linear_repeat,vec3f(d.xz*t*.000009,.63),0.).ra-.5;
-        let shift=(warp-vec2f(-d.z,d.x)*.28)*min(max(0.,t-33000.)*.68,19700.);
+        var shift=vec2f(0.);
+        if(t>33000.){
+            let warp=textureSampleLevel(shapes,linear_repeat,vec3f(d.xz*t*.000009,.63),0.).ra-.5;
+            shift=(warp-vec2f(-d.z,d.x)*.28)*min((t-33000.)*.68,19700.)*(1.-.65*f.front.x);
+        }
         let p=eye+t*d+vec3f(shift.x,(t*t-far_air*far_air)/12742000.,shift.y);
         let h=(p.y-base)/thickness;
         if(h<0. || p.y>base+column_height){continue;}
-        let mass=cached_density(p)*pow(1.-smoothstep(.58*reach,reach,t),3.);
+        var mass=cached_density(p);
         if(mass<=0.){continue;}
+        if(f.front.x>0. && h>.8){
+            let edge=textureSampleLevel(shapes,linear_repeat,p*(11./noise_span),0.);
+            let billow=cached_density(p+470.*(edge.rgb-.5));
+            let limit=1.-smoothstep(41000.,57000.,t);
+            mass=mix(mass,(.31*mass+.69*billow)*limit,f.front.x);
+        }
+        mass*=pow(1.-smoothstep(.58*reach,reach,t),3.);
         let light=illumination(p);
         let lit=cloud_light(p,h,light,dot(light,vec2f(.78,.22)),forward,mu);
         let source=mix(haze,lit,exp(-delta*mix(.00016,.000022,above)));
@@ -394,7 +441,7 @@ fn march_sky(id:vec2u) {
                 let field=rain_field(p.xz);
                 if(field>0.){
                     let fall=p.xz+f.front.zw*(p.y/42.);
-                    let bands=textureSampleLevel(shapes,linear_repeat,vec3f(fall.x,p.y*.11,fall.y)*vec3f(19.,8.,9.)/weather_span,0.);
+                    let bands=textureSampleLevel(shapes,linear_repeat,vec3f(fall.x,p.y*.11,fall.y)*vec3f(19.,8.,9.)/noise_span,0.);
                     let shaft=smoothstep(.28,.71,bands.r+.32*(bands.g-.48));
                     rain=field*f.front.y*(.00036+.00053*f.front.x)*(.48+1.1*shaft);
                     veil=rain*(1.-smoothstep(0.,.5,h));

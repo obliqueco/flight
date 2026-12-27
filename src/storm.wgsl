@@ -8,7 +8,8 @@ fn under_cloud(y:f32)->f32{
 // How much of the daylight the clouds overhead take away. Above them, none.
 fn gloom(y:f32)->f32{
     let cell=f.front.x*f.sky.y*(1.-smoothstep(950.,4800.,y));
-    return max(f.sky.x*f.sky.x*under_cloud(y),cell);
+    let opening=smoothstep(0.,.5,f.front.y)*(1.-smoothstep(0.,.32,f.sky.y));
+    return max(f.sky.x*f.sky.x*(1.-.85*opening)*under_cloud(y),cell);
 }
 
 // Scales every ambient light. Overcast light is dimmer and less blue.
@@ -22,10 +23,10 @@ fn mist_light()->vec3f{
 }
 
 fn wetness(p:vec2f)->f32{
-    if(f.sky.z<=0. || f.front.x<=0.){return f.sky.z;}
+    if(f.sky.z<=0.){return 0.;}
     let trail=f.front.zw*32.;
-    let d=sqrt(storm_cell(p-f.drift+trail).z);
-    return f.sky.z*(1.-f.front.x*smoothstep(.65,1.17,d));
+    let q=p-f.drift;
+    return f.sky.z*max(rain_field(q),.78*rain_field(q+trail));
 }
 
 // Expanding rings where drops land, as a surface gradient.
@@ -48,40 +49,54 @@ fn ripples(p:vec2f,footprint:f32)->vec2f{
     return slope*detail*.34*rain_field(p-f.drift);
 }
 
-fn surface_drops(uv:vec2f,wind:f32,pixel:f32)->vec4f{
-    let column=floor(uv.x);
-    let at_uv=uv+vec2f(0.,hash(vec2f(column,74.13)));
-    let tile=floor(at_uv);
-    let seed=hash(tile+13.4);
-    let clock=f.eye.w*(.29+.42*seed)+hash(tile.yx-21.)*37.;
-    let age=fract(clock);
-    let cycle=tile+floor(clock)*.71;
-    let x=hash(cycle)*.64+.18;
-    let size=.049+.128*hash(cycle+3.7);
-    let travel=(.082+.58*wind)*age;
-    let at=vec2f(x,.13+travel+(.61-.48*wind)*seed);
-    let d=fract(at_uv)-at;
-    let q=vec2f(d.x+.079*d.y*sin(6.*seed+13.*d.y),d.y*(2.8-1.9*wind));
-    let aa=clamp(.52*pixel,.025,.22);
+@group(0) @binding(41) var<storage,read> water_tracks:array<vec4f>;
+
+fn pinned_water(p:vec3f,n:vec3f,pixel:f32)->vec4f{
+    let side=abs(n.x)>abs(n.y);
+    let across=select(vec3f(1,0,0),vec3f(0,1,0),side);
+    let uv=vec2f(dot(p,across),p.z)*31.;
+    let cell=floor(uv);
+    let jitter=vec2f(hash(cell),hash(cell.yx+57.3));
+    let q=fract(uv)-mix(vec2f(.14),vec2f(.86),jitter);
+    let radius=.017+.097*pow(hash(cell+14.4),2.);
+    let aa=max(.004,17.*pixel);
     let r=length(q);
-    let drop=1.-smoothstep(size-aa,size+aa,r);
-    let taper=smoothstep(-travel-.01,0.,d.y);
-    let tail=(1.-smoothstep(.012,.085*taper+aa,abs(q.x)))*taper*step(d.y,0.);
-    let strength=.26+.74*hash(cycle.yx+9.5);
-    let amount=smoothstep(0.,.08,age)*(1.-smoothstep(.72,1.,age))*strength;
-    let normal=q/max(size,r);
-    let gleam=saturate(.52-.62*normal.x+.41*normal.y);
-    let light=drop*gleam*gleam*.82+.32*tail*gleam;
-    return vec4f(normal*drop+.21*tail*vec2f(sign(q.x),0.),max(drop,.65*tail),light)*amount;
+    let amount=(1.-smoothstep(radius-aa,radius+aa,r))*min(1.,radius*radius/(aa*aa));
+    let slope=(across*q.x+vec3f(0.,0.,q.y))/max(r,radius);
+    return vec4f(1.35*slope,1.)*amount;
 }
 
 fn airframe_water(p:vec3f,n:vec3f,pixel:f32)->vec4f{
-    let side=abs(dot(n,f.model[0].xyz))>.66;
-    let uv=vec2f(select(p.x,p.y,side),p.z+.15*p.y)+.054*vec2f(noise(p.xz*2.),noise(p.yz*3.));
-    let wind=smoothstep(8.,170.,length(f.rainfall.xyz));
-    let broad=surface_drops(uv*vec2f(5.5,1.8),wind,5.5*pixel);
-    let fine=surface_drops(uv*vec2f(13.7,5.)+18.,wind,14.*pixel);
-    return (broad+.72*fine*(1.-smoothstep(.023,.08,pixel)))*(1.-smoothstep(.058,.16,pixel));
+    if(pixel>=.065){return vec4f(0.);}
+    let tile=vec2u(clamp((p.xz+vec2f(8.,10.))*vec2f(4.,2.),vec2f(0.),vec2f(63.,39.)));
+    let span=vec2u(water_tracks[1u+tile.x+64u*tile.y].xy);
+    let shear=smoothstep(15.,135.,water_tracks[0].w);
+    let aa=max(.0002,.55*pixel);
+    var fine=vec4f(0.);
+    if(pixel<.009 && shear<1.){
+        fine=pinned_water(p,n,pixel)*(1.-smoothstep(.002,.009,pixel))*(1.-shear);
+    }
+    var slope=fine.xyz;
+    var cover=fine.w;
+    for(var i=span.x;i<span.y;i+=2u){
+        let head=water_tracks[i];
+        let tail=water_tracks[i+1u];
+        let path=tail.xyz-head.xyz;
+        let q=p-head.xyz;
+        let along=saturate(dot(q,path)/max(1e-8,dot(path,path)));
+        let offset=q-along*path;
+        let height=dot(offset,n);
+        let cross_section=offset-n*height;
+        let distance_m=length(cross_section);
+        let radius=head.w;
+        let width=radius*mix(.7,1.85,shear)*(1.-.59*along);
+        let fade=tail.w*(1.-smoothstep(.045,.065,pixel))*(1.-smoothstep(.005,.025,abs(height)));
+        let bead=(1.-smoothstep(radius-aa,radius+aa,length(q)))*min(1.,radius*radius/(aa*aa))*(1.-.7*shear);
+        let trail=(1.-smoothstep(width-aa,width+aa,distance_m))*min(1.,width/aa)*(1.-along*along)*smoothstep(.003,.031,length(path));
+        slope+=fade*(1.48*bead*q/max(radius,length(q))+.96*trail*cross_section/max(width,distance_m));
+        cover=max(cover,fade*max(bead,trail));
+    }
+    return vec4f(slope,cover);
 }
 
 // Cover the reflected sky with the jet standing on a wet deck. A few solids

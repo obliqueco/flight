@@ -10,6 +10,7 @@
     EyeOff,
     Focus,
     Grid3X3,
+    Move,
     Pause,
     Play,
     Plus,
@@ -30,10 +31,12 @@
     looks,
     maxFighters,
     orbit,
-    photoActors,
     photoLens,
+    photoScene,
     photoSize,
+    pickJet,
     place,
+    playerJet,
     position,
     project,
     setDepth,
@@ -78,18 +81,19 @@
   let light = $state("Flight");
   let grid = $state(false);
   let hidden = $state(false);
-  let jets = $state<Fighter[]>([]);
-  let selected = $state(-1);
+  let jets = $state([editable(playerJet(frame, floor))]);
+  let selected = $state(0);
   const jet = $derived(jets[selected]);
-  let playerFiring = $state(false);
-  const hasAction = $derived(jets.length > 0 || playerFiring);
+  const full = $derived(jets.length - 1 >= maxFighters);
+  const hasAction = $derived(jets.length > 1 || jets[0].firing);
   let playing = $state(false);
   let time = $state(200);
   let effects = $state([...looks.Original]);
   let blur = $state(0);
   const lens = $derived(photoLens(camera));
-  const actors = $derived(photoActors(jets, time, playerFiring));
-  const depth = $derived(project(camera, position(jet, time)).depth);
+  const scene = $derived(photoScene(jets, time));
+  const subject = $derived(position(jet, time));
+  const depth = $derived(project(camera, subject).depth);
   const grade = $derived(
     Float32Array.of(...effects, depth > 0 ? depth : camera.distance, blur),
   );
@@ -103,7 +107,7 @@
         mode: "pan" | "orbit" | "look" | "jet";
       }
     | undefined;
-  let hover = $state(false);
+  let hover = $state<{ index: number; x: number; y: number }>();
   let review = $state<{
     url: string;
     name: string;
@@ -117,7 +121,7 @@
 
   $effect(() => {
     lens;
-    actors;
+    scene;
     grade;
     settle = samples;
   });
@@ -127,30 +131,38 @@
     if (time >= 400) time = 0;
     playing = !playing;
   }
+  function editable(initial: Fighter) {
+    return { ...initial, initial };
+  }
+  function jetName(index: number) {
+    return index === 0 ? "My jet" : `Fighter ${index}`;
+  }
   function add() {
-    if (jets.length === maxFighters) return;
+    if (full) return;
     playing = false;
-    jets.push(spawn(camera, jets, width / height, course, time, floor));
+    jets.push(
+      editable(spawn(camera, jets, width / height, course, time, floor)),
+    );
     selected = jets.length - 1;
     tab = "Scene";
   }
   function remove() {
-    if (!jet) return;
+    if (selected === 0) return;
+    hover = undefined;
     jets.splice(selected, 1);
     selected = Math.min(selected, jets.length - 1);
     if (!hasAction) playing = false;
   }
+  function resetJet() {
+    playing = false;
+    Object.assign(jet, jet.initial, { firing: jet.firing });
+  }
   function fire() {
-    if (jet) jet.firing = !jet.firing;
-    else playerFiring = !playerFiring;
+    jet.firing = !jet.firing;
     if (!hasAction) playing = false;
   }
   function focus() {
-    camera = frameSubject(
-      position(jet, time),
-      jet?.heading ?? course,
-      width / height,
-    );
+    camera = frameSubject(subject, jet.heading, width / height);
   }
   function lighting(name: keyof typeof lights) {
     light = name;
@@ -160,22 +172,24 @@
   function hit(e: PointerEvent) {
     const x = (e.clientX - width / 2) / height;
     const y = e.clientY / height - 0.5;
-    let nearest = Infinity;
-    let index = -1;
-    for (const [i, subject] of jets.entries()) {
-      const p = project(camera, position(subject, time));
-      if (p.depth <= 0 || p.depth >= nearest) continue;
-      const radius = clamp(2.5 / (p.depth * lens[12]), 0.02, 0.16);
-      if (Math.hypot(x - p.x, y - p.y) < radius) {
-        index = i;
-        nearest = p.depth;
-      }
-    }
-    return index;
+    return pickJet(
+      camera,
+      jets,
+      time,
+      x,
+      y,
+      (e.pointerType === "touch" ? 20 : 10) / height,
+    );
+  }
+  function moveJet(dx: number, dy: number) {
+    if (depth <= 0) return;
+    playing = false;
+    place(jet, shift(camera, subject, depth, dx, dy), time);
   }
   function pointerDown(e: PointerEvent & { currentTarget: HTMLElement }) {
     if (drag) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    hover = undefined;
     const target = hit(e);
     const mode =
       e.button !== 0 || e.shiftKey
@@ -194,7 +208,11 @@
   }
   function pointerMove(e: PointerEvent) {
     if (!drag) {
-      hover = hit(e) >= 0;
+      const index = hit(e);
+      hover =
+        index < 0 || e.shiftKey || e.altKey
+          ? undefined
+          : { index, x: e.clientX, y: e.clientY };
       return;
     }
     if (drag.id !== e.pointerId) return;
@@ -204,20 +222,24 @@
     drag.x = e.clientX;
     drag.y = e.clientY;
     if (drag.mode === "jet") {
-      if (!jet) return;
-      const at = position(jet, time);
-      const { depth } = project(camera, at);
-      place(jet, shift(camera, at, depth, dx, dy), time);
+      moveJet(dx, dy);
     } else if (drag.mode === "pan") {
-      camera.eye = shift(camera, camera.eye, camera.distance, -dx, -dy);
+      camera.eye = shift(
+        camera,
+        camera.eye,
+        depth > 0 ? depth : camera.distance,
+        -dx,
+        -dy,
+      );
     } else {
-      orbit(camera, dx, dy, drag.mode === "look");
+      orbit(camera, dx, dy, drag.mode === "look", subject);
     }
   }
   function stop() {
     playing = false;
     keys.clear();
     drag = undefined;
+    hover = undefined;
   }
   function renderPhoto() {
     stop();
@@ -245,6 +267,7 @@
 
   function keyDown(e: KeyboardEvent) {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    hover = undefined;
     if (e.code === "Escape" || actionFor(e) === "photo") {
       e.preventDefault();
       if (!e.repeat) back();
@@ -253,6 +276,15 @@
     if (capture) return;
     if (e.code === "KeyU" && !e.repeat) hidden = !hidden;
     if (review) return;
+    if (e.code.startsWith("Arrow") && !(e.target instanceof HTMLInputElement)) {
+      e.preventDefault();
+      const step = (e.shiftKey ? 12 : 2) / height;
+      moveJet(
+        step * (+(e.code === "ArrowRight") - +(e.code === "ArrowLeft")),
+        step * (+(e.code === "ArrowDown") - +(e.code === "ArrowUp")),
+      );
+      return;
+    }
     if (
       [
         "KeyW",
@@ -288,6 +320,9 @@
       case "KeyC":
         focus();
         break;
+      case "KeyR":
+        resetJet();
+        break;
       case "KeyG":
         grid = !grid;
         break;
@@ -317,9 +352,7 @@
     }
     const eye = camera.eye;
     eye[1] = Math.max(eye[1], floor(eye[0], eye[2]) + 0.65);
-    if (
-      !sim.photoFrame(flight.surfaces, flight.fraction, lens, actors, grade)
-    ) {
+    if (!sim.photoFrame(flight.surfaces, flight.fraction, lens, scene, grade)) {
       if (capture) {
         capture = undefined;
         error = "Render interrupted. Try again.";
@@ -347,8 +380,11 @@
 <svelte:window
   onkeydown={keyDown}
   onmousedown={(e) => {
-    if (e.target instanceof Element && e.target.closest("button"))
+    if (e.target instanceof Element && e.target.closest("button")) {
+      if (document.activeElement instanceof HTMLInputElement)
+        document.activeElement.blur();
       e.preventDefault();
+    }
   }}
   onkeyup={(e) => keys.delete(e.code)}
   onblur={stop}
@@ -381,17 +417,28 @@
     role="presentation"
     onpointerdown={pointerDown}
     onpointermove={pointerMove}
+    onpointerleave={() => (hover = undefined)}
     onpointerup={(e) => {
       if (drag?.id === e.pointerId && !drag.moved) hidden = false;
     }}
     onlostpointercapture={() => (drag = undefined)}
     oncontextmenu={(e) => e.preventDefault()}
     onwheel={(e) => {
+      hover = undefined;
       camera.fov = clamp(camera.fov * Math.exp(e.deltaY * 0.0015), 10, 90);
     }}
   ></div>
   {#if !hidden}
     {#if grid}<div class="grid"></div>{/if}
+    {#if hover}
+      <div
+        class="grab-label glass"
+        style:left="{Math.min(hover.x + 16, width - 108)}px"
+        style:top="{Math.max(hover.y - 38, 6)}px"
+      >
+        <Move size={14} />{jetName(hover.index)}
+      </div>
+    {/if}
     <section class="studio glass" aria-label="Photo mode">
       <header>
         <Aperture />
@@ -428,7 +475,7 @@
             <h3>Aircraft</h3>
             <button
               class="add"
-              disabled={jets.length === maxFighters}
+              disabled={full}
               title="Add fighter (N)"
               onclick={add}
             >
@@ -436,20 +483,17 @@
             </button>
           </div>
           <div class="row roster" role="group" aria-label="Select aircraft">
-            <button aria-pressed={!jet} onclick={() => (selected = -1)}>
-              My jet
-            </button>
             {#each jets as fighter, i}
               <button
-                title="Fighter {i + 1}"
+                title={jetName(i)}
                 class={{ armed: fighter.firing }}
                 aria-pressed={i === selected}
                 onclick={() => (selected = i)}
               >
-                {i + 1}
+                {i || "My jet"}
               </button>
             {/each}
-            {#if jet}
+            {#if selected !== 0}
               <button
                 class="icon remove"
                 title="Remove fighter (Delete)"
@@ -459,60 +503,59 @@
               </button>
             {/if}
           </div>
+          <p class="move-note">Drag a jet to move it, or the sky to orbit.</p>
           <div class="row actions">
             <button title="Frame selected jet (C)" onclick={focus}>
               <Focus />Frame
             </button>
             <button
               title="Fire cannon (F)"
-              aria-pressed={jet?.firing ?? playerFiring}
+              aria-pressed={jet.firing}
               onclick={fire}
             >
               <Crosshair />Fire cannon
             </button>
           </div>
-          {#if jet}
+          <label>
+            Distance <output>
+              {depth > 0 ? Math.round(depth) + " m" : "Behind camera"}
+            </output>
+            <input
+              type="range"
+              min="10"
+              max={Math.max(180, Math.ceil(depth))}
+              value={Math.round(depth)}
+              disabled={depth <= 0}
+              oninput={(e) => {
+                playing = false;
+                setDepth(camera, jet, time, +e.currentTarget.value);
+              }}
+            />
+          </label>
+          {#each angles as angle}
+            {const limit = $derived(angle === "pitch" ? 90 : 180)}
             <label>
-              Distance <output>
-                {depth > 0 ? Math.round(depth) + " m" : "Behind camera"}
-              </output>
+              {angle[0].toUpperCase() + angle.slice(1)}
+              <output>{Math.round(jet[angle])}°</output>
               <input
                 type="range"
-                min="10"
-                max={Math.max(180, Math.ceil(depth))}
-                value={Math.round(depth)}
-                disabled={depth <= 0}
+                min={-limit}
+                max={limit}
+                value={jet[angle]}
                 oninput={(e) => {
                   playing = false;
-                  setDepth(camera, jet, time, +e.currentTarget.value);
+                  place(jet, subject, time);
+                  jet[angle] = +e.currentTarget.value;
                 }}
               />
             </label>
-            {#each angles as angle}
-              {const limit = $derived(angle === "pitch" ? 90 : 180)}
-              <label>
-                {angle[0].toUpperCase() + angle.slice(1)}
-                <output>{jet[angle]}°</output>
-                <input
-                  type="range"
-                  min={-limit}
-                  max={limit}
-                  value={jet[angle]}
-                  oninput={(e) => {
-                    playing = false;
-                    place(jet, position(jet, time), time);
-                    jet[angle] = +e.currentTarget.value;
-                  }}
-                />
-              </label>
-            {/each}
-            <p>Drag a fighter to move it in the frame.</p>
-          {:else}
-            <p>
-              Add fighters and drag them into position. Your flight stays
-              frozen.
-            </p>
-          {/if}
+          {/each}
+          <div class="row precision">
+            <p>Arrow keys to nudge</p>
+            <button title="Reset selected jet (R)" onclick={resetJet}>
+              <RotateCcw />Reset jet
+            </button>
+          </div>
         {:else if tab === "Camera"}
           <label>
             Field of view <output>{Math.round(camera.fov)}°</output>
@@ -528,7 +571,7 @@
           </label>
           {#if blur}
             <p class="focus">
-              Focus: {jet ? `Fighter ${selected + 1}` : "My jet"}
+              Focus: {jetName(selected)}
             </p>
           {/if}
           <h3>Lighting</h3>
@@ -602,7 +645,7 @@
       </footer>
     </section>
     <div class="tips">
-      <span><kbd>Drag</kbd> Orbit</span>
+      <span><kbd>Drag sky</kbd> Orbit</span>
       <span><kbd>Right drag</kbd> Pan</span>
       <span><kbd>Scroll</kbd> Zoom</span>
       <span><kbd>WASD</kbd> Move</span>
@@ -630,6 +673,17 @@
   }
   .finder.hover {
     cursor: move;
+  }
+  .grab-label {
+    position: fixed;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 9px;
+    font-size: 12px;
+    border-radius: 3px;
+    color: var(--accent);
+    pointer-events: none;
   }
   img {
     object-fit: contain;
@@ -772,6 +826,12 @@
   }
   .remove:hover {
     color: var(--danger);
+  }
+  .move-note {
+    margin-top: 9px;
+  }
+  .precision {
+    justify-content: space-between;
   }
   .actions {
     margin: 10px 0 14px;

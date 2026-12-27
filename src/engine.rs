@@ -11,6 +11,7 @@ use crate::{
     optics::{HDR, Optics},
     reflections::Reflections,
     rocks,
+    runoff::{self, Runoff},
     spray::{MAX_SPRAY, Spray},
     storm::{self, Storm},
     temporal::{Frame, History},
@@ -47,6 +48,7 @@ const UNIFORMS: usize = GRADING + 12;
 struct Photo<'a> {
     actors: &'a [f32],
     effects: &'a [f32],
+    wake_rotation: Quat,
 }
 
 struct Scenery {
@@ -178,6 +180,8 @@ pub struct Engine {
     weapons: Weapons,
     wake: Wake,
     spray: Spray,
+    runoff: Runoff,
+    water_tracks: Buffer,
     lens: Lens,
     storm: Storm,
     daylight: Daylight,
@@ -410,7 +414,23 @@ pub async fn start(
             .into(),
         ),
     });
-    let weather = Weather::new(&device, &queue, &module, &uniform, &sampler, &relief);
+    let storm = Storm::new(seed);
+    let coverage = map_texture(
+        &device,
+        &queue,
+        &storm.coverage,
+        (storm::SIZE as u32, storm::SIZE as u32),
+        1,
+        1,
+        TextureFormat::Rg8Unorm,
+    );
+    let weather = Weather::new(
+        &device, &queue, &module, &uniform, &sampler, &relief, &coverage,
+    );
+    let precipitation = BindGroupEntry {
+        binding: 40,
+        resource: BindingResource::TextureView(&coverage),
+    };
     let ripples = Water::new(&device, &module, &sampler, &relief);
     let optics = Optics::new(&device, &config, &module, &uniform, &weather.sunlight);
     let waves = device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -577,6 +597,16 @@ pub async fn start(
         binding: 24,
         resource: BindingResource::TextureView(&skin),
     };
+    let water_tracks = device.create_buffer(&BufferDescriptor {
+        label: Some("Airframe runoff"),
+        size: runoff::BUFFER_SIZE as u64,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let tracks = BindGroupEntry {
+        binding: 41,
+        resource: water_tracks.as_entire_binding(),
+    };
     let sites = device.create_buffer_init(&util::BufferInitDescriptor {
         label: Some("Carrier landing points"),
         contents: bytemuck::cast_slice(
@@ -702,6 +732,7 @@ pub async fn start(
             relief.clone(),
             field.clone(),
             sunlight.clone(),
+            precipitation.clone(),
             habitat.clone(),
             BindGroupEntry {
                 binding: 20,
@@ -713,6 +744,7 @@ pub async fn start(
             sample.clone(),
             field.clone(),
             sunlight.clone(),
+            precipitation.clone(),
         ],
     );
     let environment = BindGroupEntry {
@@ -762,6 +794,7 @@ pub async fn start(
             comparison.clone(),
             locations.clone(),
             ship_textures[0].clone(),
+            precipitation.clone(),
         ]
     });
     let water_bindings = sea_inputs.each_ref().map(|inputs| {
@@ -809,6 +842,8 @@ pub async fn start(
                     ship_textures[2].clone(),
                     ship_textures[3].clone(),
                     habitat.clone(),
+                    precipitation.clone(),
+                    tracks.clone(),
                 ],
             ),
             bind(
@@ -830,6 +865,8 @@ pub async fn start(
                     ship_textures[3].clone(),
                     clouds.clone(),
                     habitat.clone(),
+                    precipitation.clone(),
+                    tracks.clone(),
                 ],
             ),
             bind(
@@ -918,11 +955,11 @@ pub async fn start(
             "rocks",
             rocks::scatter(&terrain),
             rocks::density,
-            &[textures, shadow_map, comparison],
+            &[textures, shadow_map, comparison, precipitation],
         ),
     ];
     let outlines = Outlines::new(&device);
-    let mesh = Mesh::create(&device, &terrain);
+    let (mesh, runoff) = Mesh::create(&device, &terrain);
     let ship_bindings = device.create_bind_group(&BindGroupDescriptor {
         label: Some("Carrier shadow"),
         layout: &ship_shadow.get_bind_group_layout(0),
@@ -993,8 +1030,10 @@ pub async fn start(
         weapons: Weapons::default(),
         wake: Wake::default(),
         spray: Spray::default(),
+        runoff,
+        water_tracks,
         lens: Lens::default(),
-        storm: Storm::new(seed),
+        storm,
         view_mode: 0,
         particles: Vec::new(),
         instances,
@@ -1071,6 +1110,7 @@ impl Engine {
         self.weapons = Weapons::default();
         self.wake = Wake::default();
         self.spray = Spray::default();
+        self.runoff.clear();
         self.lens = Lens::default();
         self.storm.restart();
         self.view_mode = 0;
@@ -1082,7 +1122,9 @@ impl Engine {
     #[wasm_bindgen(js_name = stormCell)]
     pub fn storm_cell(&self) -> Vec<f32> {
         let position = self.track.pos.xz() + weapons::origin(&self.track).xz();
-        self.storm.cell(position).to_vec()
+        let [east, north, radius, top] = self.storm.cell(position);
+        let rain = self.storm.precipitation(position);
+        vec![east, north, radius, top, rain.x, rain.y]
     }
 
     #[wasm_bindgen(js_name = setFront)]
@@ -1111,6 +1153,7 @@ impl Engine {
         self.storm.set(cover, rain, wet, cut);
         self.wind = Vec2::new(wind_east, -wind_north);
         if cut {
+            self.runoff.clear();
             self.storm
                 .soak(self.track.pos.y, self.rig.pose().airspeed, 0.);
             self.history = History::default();
@@ -1382,6 +1425,7 @@ impl Engine {
             velocity,
             airspeed: pose[4],
         };
+        let previous = self.rig.pose().velocity;
         self.rig.sight = self.weapons.combat.sight.filter(|_| self.view_mode == 0);
         self.rig.advance(dt as f32, aircraft);
         self.track
@@ -1400,6 +1444,14 @@ impl Engine {
             self.engine = [0.; 4];
             self.history = History::default();
         } else {
+            self.runoff.advance(
+                dt as f32,
+                aircraft,
+                (velocity - previous) / (dt as f32).max(1e-6),
+                Vec3::new(self.wind.x, pose[12], self.wind.y),
+                self.storm.airframe_rain(altitude),
+                |offset, speed, radius| self.spray.drip(self.track.pos + offset, speed, radius),
+            );
             let pressure = self.ripples.field.flyby(
                 dt as f32,
                 self.track.pos,
@@ -1462,14 +1514,16 @@ impl Engine {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let camera = self.camera(aspect, 1.);
         let wind = Vec3::new(self.wind.x, 0., self.wind.y);
-        let height = camera.eye.y;
+        let eye = camera.eye;
         self.lens.advance(dt, camera, aspect, wind);
         self.storm.advance(dt, self.wind);
         if dt > 0. {
             self.storm
                 .soak(self.track.pos.y, self.rig.pose().airspeed, dt);
+            self.storm
+                .focus(eye.xz() + weapons::origin(&self.track).xz());
             let speed = self.lens.velocity.length();
-            for _ in 0..self.storm.beads(dt, height, speed) {
+            for _ in 0..self.storm.beads(dt, eye.y, speed) {
                 let [x, y, seed] = [(); 3].map(|()| self.spray.random());
                 self.lens.bead(x, y, seed);
             }
@@ -1530,7 +1584,7 @@ impl Engine {
         let offset = view.eye - view.position;
         let axes = Mat3::from_cols(view.right, view.up, -view.look);
         let (yaw, pitch, roll) = Quat::from_mat3(&axes).to_euler(EulerRot::YXZ);
-        let nose = view.body * Vec3::NEG_Z;
+        let (heading, elevation, bank) = view.body.to_euler(EulerRot::YXZ);
         vec![
             offset.x,
             offset.y,
@@ -1539,7 +1593,9 @@ impl Engine {
             pitch.to_degrees(),
             -roll.to_degrees(),
             2. * view.tan.atan().to_degrees(),
-            nose.x.atan2(-nose.z).to_degrees(),
+            -heading.to_degrees(),
+            elevation.to_degrees(),
+            -bank.to_degrees(),
         ]
     }
 
@@ -1557,7 +1613,7 @@ impl Engine {
         surfaces: &[f32],
         fraction: f32,
         lens: &[f32],
-        actors: &[f32],
+        scene: &[f32],
         effects: &[f32],
     ) -> bool {
         let aspect = self.config.width as f32 / self.config.height as f32;
@@ -1567,7 +1623,15 @@ impl Engine {
         view.right = Vec3::from_slice(&lens[6..]);
         view.up = Vec3::from_slice(&lens[9..]);
         view.tan = lens[12];
-        let photo = Photo { actors, effects };
+        let (player, actors) = scene.split_at(6);
+        let body = orientation(player[3], player[4], player[5]);
+        let photo = Photo {
+            actors,
+            effects,
+            wake_rotation: body * view.body.conjugate(),
+        };
+        view.position += Vec3::from_slice(player);
+        view.body = body;
         self.draw(view, surfaces, fraction, Some(photo))
     }
 }
@@ -1714,7 +1778,8 @@ impl Engine {
                 },
             );
         }
-        let (row, rows) = self.storm.refresh();
+        let (row, rows) = self.storm.light_rows(self.daylight.key);
+        self.storm.focus(eye.xz() + region);
         self.storm.uniforms(
             &mut data[WEATHER..],
             eye,
@@ -1747,6 +1812,7 @@ impl Engine {
                 eye - pos,
                 look,
                 Some(&Frustum::new(vp * Mat4::from_translation(pos))),
+                photo.as_ref().map(|shot| shot.wake_rotation),
                 &mut self.particles,
             );
         }
@@ -1812,6 +1878,13 @@ impl Engine {
             } else {
                 aircraft
             };
+        if flying && (aircraft || reflected_aircraft) && self.storm.skin > 0. {
+            self.queue.write_buffer(
+                &self.water_tracks,
+                0,
+                bytemuck::cast_slice(self.runoff.tracks()),
+            );
+        }
         if mirror {
             data[..16].copy_from_slice(&reflected_vp.to_cols_array());
             data[33] = -eye.y;
@@ -1835,7 +1908,9 @@ impl Engine {
                 timestamp_writes: self.timer.as_mut().and_then(Timer::begin),
             });
             self.ripples.integrate(&self.queue, &mut pass);
-            self.weather.rebuild(&mut pass, rows);
+            if rows > 0 {
+                self.weather.rebuild(&mut pass, rows);
+            }
             if water {
                 pass.set_pipeline(&self.waves);
                 pass.set_bind_group(0, &self.bindings[volume][0], &[]);

@@ -10,7 +10,7 @@ A browser flight simulator built with WebGPU and JSBSim. Launch from a carrier, 
 - Hold **Shift** to launch. **Shift / Ctrl** increase or decrease throttle.
 - Aim the amber cross at the blue lead circle. Hold **left click** when it turns green. **Right click** locks a target; **Enter** fires a missile.
 - **H** opens the controls. **Space** pauses.
-- **Shift + P** or **F8** opens [Photo mode](FLIGHT_MANUAL.md#photo-mode). Stage fighters, freeze their cannon fire and render a full-quality PNG.
+- **Shift + P** or **F8** opens [Photo mode](FLIGHT_MANUAL.md#photo-mode). Drag your jet or add fighters, freeze their cannon fire and render a full-quality PNG.
 
 ## Run locally
 
