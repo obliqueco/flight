@@ -19,10 +19,26 @@ fn landing_stripes(base:vec3f,uv:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let y=(cross_deck-select(1524.75,969.75,port))*side;
     let x=p.x-side*y*slope/(1.+slope*slope);
     let span=max(length(dx*size),length(dy*size));
-    if(span>2. || y< -15. || y>120. || x<120. || x>5643.){return base;}
+    if(span>2. || y< -62. || x<120. || x>5643.){return base;}
     let gap=select(min(abs(x-2490.),abs(x-4963.)),abs(x-2191.),port);
     let fade=smoothstep(61.,66.,gap)*(1.-smoothstep(.45,2.,span));
     if(fade<=0.){return base;}
+    let aa=max(.055,.55*span);
+    if(y< -34.){
+        let phase=abs(fract((p.x-119.)/75.35)-.5);
+        let red=1.-smoothstep(.25-aa/75.35,.25+aa/75.35,phase);
+        let stripe=1.-smoothstep(4.-aa,4.+aa,abs(y+43.5));
+        let pin=1.-smoothstep(1.45-aa,1.45+aa,abs(y+54.5));
+        let enamel=mix(vec3f(.62,.62,.56),vec3f(.46,.047,.029),red);
+        let painted=mix(mix(vec3f(.069,.083,.099),enamel,stripe),vec3f(.57,.58,.53),pin);
+        return mix(base,painted,fade*smoothstep(-62.,-58.,y)*(1.-smoothstep(-38.,-34.,y)));
+    }
+    if(y>120.){
+        let d=abs(cross_deck-1247.2);
+        let line=1.-smoothstep(12.3-aa,12.3+aa,d);
+        let gold=mix(vec3f(.012,.015,.018),max(base,vec3f(.24,.125,.021)),line);
+        return mix(base,gold,fade*(1.-smoothstep(1.,3.5,abs(d-12.3))));
+    }
     let along=x-select(82.,0.,port);
     let short_ticks=abs(along-clamp(round((along-340.)/119.),0.,2.)*119.-340.);
     let aft_ticks=min(abs(along-1078.),abs(along-1697.));
@@ -34,7 +50,6 @@ fn landing_stripes(base:vec3f,uv:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let bars=min(max(tick-9.1,abs(y-54.)-54.),max(narrow-4.,abs(y-28.)-28.));
     let edge=min(abs(y)-6.1,bars);
     if(edge>8.){return base;}
-    let aa=max(.055,.55*span);
     let coverage=1.-smoothstep(-aa,aa,edge);
     let border=1.-smoothstep(4.-aa,4.+aa,edge);
     let pigment=mix(vec3f(.62,.63,.56),base,smoothstep(1.,3.5,-edge));
@@ -44,9 +59,59 @@ fn landing_stripes(base:vec3f,uv:vec2f,dx:vec2f,dy:vec2f)->vec3f{
 
 fn deck_surface(uv:vec2f,dx:vec2f,dy:vec2f)->Material{
     let color=textureSampleGrad(deck_paint,linear_repeat,uv,dx,dy).rgb;
-    let base=landing_stripes(color,uv,dx,dy);
-    let normal=textureSampleGrad(deck_maps,linear_repeat,uv,0,dx,dy).rgb*2.-1.;
-    let arm=textureSampleGrad(deck_maps,linear_repeat,uv,1,dx,dy).rgb;
+    var base=landing_stripes(color,uv,dx,dy);
+    var normal=textureSampleGrad(deck_maps,linear_repeat,uv,0,dx,dy).rgb*2.-1.;
+    var arm=textureSampleGrad(deck_maps,linear_repeat,uv,1,dx,dy).rgb;
+    let size=vec2f(8192.,2048.);
+    let span=max(length(dx*size),length(dy*size));
+    if(span<2.){
+        let p=uv*size;
+        let aa=max(.05,.5*span);
+        let fade=1.-smoothstep(.45,2.,span);
+        let lane=p.y+.15104*p.x;
+        let station=clamp(round((p.x-238.35)/76.205),0.,69.);
+        let lamp_x=238.35+station*76.205;
+        let lamp=vec2f(p.x-lamp_x,p.y+.15104*lamp_x-select(950.15,1544.15,lane>1247.));
+        let stud=p-vec2f(4072.19,1053.7);
+        let row=round(stud.y/50.0093);
+        let stagger=stud-vec2f(25.005*abs(row-2.*round(.5*row)),0.);
+        let socket=stagger-round(stagger/50.0093)*50.0093;
+        let lit=dot(lamp,lamp)<30.25;
+        let q=select(socket,lamp,lit);
+        let r=length(q);
+        let plates=p-vec2f(4060.,1071.63);
+        let seams=abs(plates-vec2f(200.,100.)*round(plates/vec2f(200.,100.)));
+        let joint=1.-smoothstep(.06,.26+aa,min(seams.x,seams.y));
+        base*=1.-.38*joint*fade;
+        if(r<5.5){
+            let ring=1.-smoothstep(2.8-aa,2.8+aa,r);
+            let inner=1.-smoothstep(2.05-aa,2.05+aa,r);
+            let rim=1.-smoothstep(.08,.27+aa,abs(r-2.42));
+            let spoke=min(abs(q.x+q.y),abs(q.x-q.y))*.7071;
+            let bar=1.-smoothstep(.15,.35+aa,spoke);
+            let steel=vec3f(.18,.19,.20);
+            let recess=mix(vec3f(.006,.008,.011),steel,bar);
+            let lens=vec3f(.89,.63,.18)*(.92+.08*cos(8.*q.x));
+            let core=select(recess,lens,lit);
+            let hardware=mix(vec3f(.021,.024,.028)+steel*rim,core,inner);
+            let mask=fade*(1.-smoothstep(3.,5.5,r));
+            let bed=select(base,vec3f(.069,.083,.099),lit || (base.g<.05 && abs(lane-1247.)>24.));
+            base=mix(base,mix(bed,hardware,ring),mask);
+            arm=mix(arm,vec3f(.86,select(.39,.21,lit),.8*(1.-inner)),ring*fade);
+            normal=normalize(normal+vec3f(q.x,-q.y,0.)*(.26*rim*fade));
+        }
+        if(p.x>1760. && p.x<2070. && p.y>725. && p.y<835.){
+            let i=clamp(round((p.x-1797.)/118.),0.,2.);
+            let offset=p-vec2f(1815.+118.*i,792.-16.*i);
+            let axis=normalize(vec2f(1.,-.136));
+            let arrow=vec2f(dot(offset,axis),abs(dot(offset,vec2f(-axis.y,axis.x))));
+            let leg=vec2f(-32.,28.);
+            let d=length(arrow-leg*saturate(dot(arrow,leg)/dot(leg,leg)));
+            let gold=1.-smoothstep(2.5-aa,2.5+aa,d);
+            let marking=mix(vec3f(.068,.081,.097),vec3f(.77,.425,.045),gold);
+            base=mix(base,marking,fade*(1.-smoothstep(5.,8.,d)));
+        }
+    }
     return Material(base,normal,arm);
 }
 

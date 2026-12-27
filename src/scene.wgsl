@@ -796,9 +796,11 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             n=normalize(mat3x3f(t,cross(n,t)*v.tangent.w,n)*surface_maps.normal);
             arm*=surface_maps.arm;
             if(finish==10. && n.y>.65){
-                let coat=micro_surface(14,p.xz*.5,px.xz*.5,py.xz*.5);
+                let grit=micro_surface(14,p.xz*.5,px.xz*.5,py.xz*.5);
+                let flecks=micro_surface(14,p.zx*1.85,px.zx*1.85,py.zx*1.85);
+                let coat=grit+.48*flecks.yxz;
                 n=normalize(n+vec3f(coat.x,0.,coat.y)*.75);
-                paint*=1.+.32*coat.z;
+                paint*=1.+.44*coat.z;
                 arm.g=clamp(arm.g+.15*coat.z,.18,1.);
             }else{
                 let repeats=select(8.,32.,finish==11.);
