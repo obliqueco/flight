@@ -16,7 +16,7 @@ fn prefilter(@builtin(global_invocation_id) id:vec3u){
 }
 
 fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32)->vec3f{
-    let ends=(vec2f(base,base+thickness)-origin.y)/select(d.y,.0001,abs(d.y)<.0001);
+    let ends=(vec2f(base,base+column_height)-origin.y)/select(d.y,.0001,abs(d.y)<.0001);
     let start=max(0.,min(ends.x,ends.y));
     let stop=min(limit,max(ends.x,ends.y));
     if(start>=stop || steps==0.){return background;}
@@ -34,7 +34,7 @@ fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32)->vec
         if(density<.0001){continue;}
         let opacity=1.-exp(-cloud_extinction*density*step);
         let visibility=illumination(p);
-        let lit=cloud_light(h,visibility,dot(visibility,vec2f(.78,.22)),forward,mu);
+        let lit=cloud_light(p,h,visibility,dot(visibility,vec2f(.78,.22)),forward,mu);
         light+=trans*opacity*mix(lit,mist_light(),smoothstep(6000.,26000.,t)*.64);
         trans*=1.-opacity;
         if(trans<.015){break;}

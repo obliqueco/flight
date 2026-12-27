@@ -70,6 +70,7 @@
       "View & sound",
       [
         ["camera", "Cycle camera"],
+        ["photo", "Photo mode", "Shift + P"],
         ["telemetry", "Telemetry"],
         ["interface", "Hide HUD"],
         ["sound", "Mute sound"],

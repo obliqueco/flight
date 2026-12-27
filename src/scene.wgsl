@@ -11,15 +11,17 @@ struct Flight {
     pendant:vec4f, region:vec2f, shot_count:f32, damage:f32,
     rockets:array<mat4x4f,4>, flares:array<vec4f,4>, motors:vec4f,
     fire_groups:vec4f, wind:vec2f,
-    fighters:array<mat4x4f,3>, hostile:array<mat4x4f,3>,
+    fighters:array<mat4x4f,7>, hostile:array<mat4x4f,3>,
     // Hostile fleet at sea, launching ship, shuttle travel, launching fighter.
     catapult:vec4f,
     // Cover, rain, wetness, volume row. Flash, wind, bolt seed, bolt ground.
-    // The w of bolt and fallen hold the region, to keep puddles in place.
     sky:vec4f, storm:vec4f, bolt:vec4f, fallen:vec4f, rainfall:vec4f,
+    front:vec4f, cells:array<vec4f,5>,
     // The key light is the sun by day and the moon by night. Its color and the
     // ambient color are relative to a low morning sun. `light.w` is night.
-    key:vec4f, light:vec4f, ambient:vec4f, solar:vec4f
+    key:vec4f, light:vec4f, ambient:vec4f, solar:vec4f,
+    exposure:f32, contrast:f32, saturation:f32, warmth:f32,
+    bloom_strength:f32, vignette:f32, grain:f32, focus:f32, blur:f32
 }
 @group(0) @binding(0) var<uniform> f: Flight;
 @group(0) @binding(1) var wave_out: texture_storage_2d<rgba8unorm,write>;
@@ -90,7 +92,8 @@ fn biomes(p:vec3f,n:vec3f)->Biomes{
     let turf=max(woodland,smoothstep(.51,.82,up)*(1.-alpine)*smoothstep(1.,11.,p.y));
     let snow=smoothstep(790.,1140.,height+90.*n.z+130.*(.5-region.a))*smoothstep(.42,.83,up);
     let damp=1.-smoothstep(10.,23.,-shore+streak*3.);
-    let wet=max(max(max(damp*beach,1.-smoothstep(.15,1.9,p.y)),.57*marsh*(1.-beach)),.6*f.sky.z*(1.-snow));
+    let point=p.xz-round((p.xz-f.eye.xz)/period)*period;
+    let wet=max(max(max(damp*beach,1.-smoothstep(.15,1.9,p.y)),.57*marsh*(1.-beach)),.6*wetness(point)*(1.-snow));
     let gravel=mix(vec3f(.158,.137,.113),vec3f(.214,.217,.211),alpine*smoothstep(.39,.85,up));
     let stone=mix(gravel*(1.+.45*streak),vec3f(.71,.795,.85),snow);
     let grass=mix(vec3f(.206,.138,.045),vec3f(.064,.147,.034),smoothstep(.22,.66,moisture));
@@ -321,7 +324,7 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
     var w=vec2f(0.);
     var c=vec2f(0.);
     var slope=state.xy+ripples(p,footprint)*.5;
-    let sea=smoothstep(6.,22.,f.storm.y);
+    let sea=mix(smoothstep(6.,22.,f.storm.y),rain_field(p-f.drift),f.front.x);
     if(broad>0.){
         warp=(vec2f(noise(p/86.),noise(p.yx/117.))-.5)*broad;
         w=textureSampleLevel(ocean,linear_repeat,(p+warp*24.)/839.,0.).xy-.5;
@@ -776,23 +779,28 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             n=normalize(mat3x3f(t,cross(n,t)*v.tangent.w,n)*surface_maps.normal);
             arm*=surface_maps.arm;
         }
-        let soaked=select(0.,f.sky.z*smoothstep(-.45,.3,n.y),finish<=2. || is_ship);
+        let water=select(f.rainfall.w,wetness(v.world.xz),is_ship || bandit);
+        let soaked=select(0.,water*smoothstep(-.55,.3,n.y),finish<=2. || is_ship);
         var pool=.6;
+        var drops=vec4f(0.);
         if(soaked>0.){
             let smooth_normal=faceForward(normalize(v.normal),-view,normalize(v.normal));
-            var beads:vec2f;
+            var tilt=vec3f(0.);
             if(finish==10.){
-                let at=v.world.xz+vec2f(f.bolt.w,f.fallen.w);
-                pool=smoothstep(.95-.55*f.sky.z,1.12-.55*f.sky.z,.72*noise(at*.12)+.42*noise(at*.57));
-                beads=ripples(at,footprint);
-            }else{
-                // Drops creep aft along the skin and break up its reflections.
-                let at=p.xz*vec2f(13.,6.)+vec2f(p.y*7.,-f.eye.w*2.4*f.sky.y);
-                let detail=1.-smoothstep(.02,.09,footprint);
-                beads=.2*detail*(vec2f(noise(at),noise(at.yx+19.))-.5);
+                let at=v.world.xz+f.region;
+                pool=smoothstep(.95-.55*water,1.12-.55*water,.72*noise(at*.12)+.42*noise(at*.57));
+                let rippled=ripples(v.world.xz,footprint);
+                tilt=vec3f(rippled.x,0.,rippled.y);
+            }else if(!is_ship && !bandit && finish>=0.){
+                let pixel=min(length(px),length(py));
+                drops=airframe_water(p,smooth_normal,pixel);
+                let across=select(f.model[0].xyz,f.model[1].xyz,abs(dot(smooth_normal,f.model[0].xyz))>.66);
+                tilt=(across*drops.x+f.model[2].xyz*drops.y)*.61;
+                let run=noise(vec2f(p.x*21.+p.y*7.,p.z*1.6));
+                pool=saturate(.13+.51*run+drops.z);
             }
-            paint*=1.-.42*soaked*(1.-arm.b);
-            n=normalize(mix(n,smooth_normal,soaked*(.3+.65*pool))+soaked*vec3f(beads.x,0.,beads.y));
+            paint*=1.-soaked*(.29*(1.-arm.b)+.34*drops.z);
+            n=normalize(mix(n,smooth_normal,soaked*(.3+.65*pool))+soaked*tilt);
             arm.g=mix(arm.g,mix(.36,.08,pool),soaked);
         }
         let r=reflect(-view,n);
@@ -825,6 +833,10 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             col=mix(vec3f(.008,.022,.035),environment*vec3f(.74,.94,1.),glass);
             if(!bandit){col+=cabin_light(p)*(.35+.65*saturate(1.-dot(n,view)));}
             col+=warm*f.light.rgb*beam*(6.*polish*pow(spec,900.*polish)+.21*pow(spec,26.));
+        }
+        if(drops.z>0.){
+            let glint=skylight(h)*vec3f(.74,.87,1.)+environment*.52;
+            col=col*(1.-.45*soaked*drops.z)+glint*soaked*drops.w*.79;
         }
         if(finish==5.){
             let nav=select(vec3f(1.,.008,.002),vec3f(.003,1.,.036),p.x>0.);

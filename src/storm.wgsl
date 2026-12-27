@@ -7,22 +7,30 @@ fn under_cloud(y:f32)->f32{
 
 // How much of the daylight the clouds overhead take away. Above them, none.
 fn gloom(y:f32)->f32{
-    return f.sky.x*f.sky.x*under_cloud(y);
+    let cell=f.front.x*f.sky.y*(1.-smoothstep(950.,4800.,y));
+    return max(f.sky.x*f.sky.x*under_cloud(y),cell);
 }
 
 // Scales every ambient light. Overcast light is dimmer and less blue.
 fn skylight(y:f32)->vec3f{
     return f.ambient.rgb*mix(vec3f(1.),mix(vec3f(.36,.335,.31),vec3f(.8),f.light.w),gloom(y))
-        +vec3f(1.5,1.75,2.2)*f.storm.x*(.2+.8*under_cloud(y));
+        +vec3f(1.5,1.75,2.2)*f.storm.x*(.04+.96*f.sky.y)*(.2+.8*under_cloud(y));
 }
 
 fn mist_light()->vec3f{
     return mist*skylight(f.eye.y);
 }
 
+fn wetness(p:vec2f)->f32{
+    if(f.sky.z<=0. || f.front.x<=0.){return f.sky.z;}
+    let trail=f.front.zw*32.;
+    let d=sqrt(storm_cell(p-f.drift+trail).z);
+    return f.sky.z*(1.-f.front.x*smoothstep(.65,1.17,d));
+}
+
 // Expanding rings where drops land, as a surface gradient.
 fn ripples(p:vec2f,footprint:f32)->vec2f{
-    let detail=f.sky.y*(1.-smoothstep(.02,.16,footprint));
+    let detail=f.front.y*(1.-smoothstep(.02,.16,footprint));
     if(detail<=0.){return vec2f(0.);}
     var slope=vec2f(0.);
     for(var i=0;i<3;i++){
@@ -37,7 +45,43 @@ fn ripples(p:vec2f,footprint:f32)->vec2f{
         let ring=(r-age*.42)*34.;
         slope+=d/max(.001,r)*sin(ring)*exp(-.22*ring*ring)*(1.-age)*step(r,.48);
     }
-    return slope*detail*.34;
+    return slope*detail*.34*rain_field(p-f.drift);
+}
+
+fn surface_drops(uv:vec2f,wind:f32,pixel:f32)->vec4f{
+    let column=floor(uv.x);
+    let at_uv=uv+vec2f(0.,hash(vec2f(column,74.13)));
+    let tile=floor(at_uv);
+    let seed=hash(tile+13.4);
+    let clock=f.eye.w*(.29+.42*seed)+hash(tile.yx-21.)*37.;
+    let age=fract(clock);
+    let cycle=tile+floor(clock)*.71;
+    let x=hash(cycle)*.64+.18;
+    let size=.049+.128*hash(cycle+3.7);
+    let travel=(.082+.58*wind)*age;
+    let at=vec2f(x,.13+travel+(.61-.48*wind)*seed);
+    let d=fract(at_uv)-at;
+    let q=vec2f(d.x+.079*d.y*sin(6.*seed+13.*d.y),d.y*(2.8-1.9*wind));
+    let aa=clamp(.52*pixel,.025,.22);
+    let r=length(q);
+    let drop=1.-smoothstep(size-aa,size+aa,r);
+    let taper=smoothstep(-travel-.01,0.,d.y);
+    let tail=(1.-smoothstep(.012,.085*taper+aa,abs(q.x)))*taper*step(d.y,0.);
+    let strength=.26+.74*hash(cycle.yx+9.5);
+    let amount=smoothstep(0.,.08,age)*(1.-smoothstep(.72,1.,age))*strength;
+    let normal=q/max(size,r);
+    let gleam=saturate(.52-.62*normal.x+.41*normal.y);
+    let light=drop*gleam*gleam*.82+.32*tail*gleam;
+    return vec4f(normal*drop+.21*tail*vec2f(sign(q.x),0.),max(drop,.65*tail),light)*amount;
+}
+
+fn airframe_water(p:vec3f,n:vec3f,pixel:f32)->vec4f{
+    let side=abs(dot(n,f.model[0].xyz))>.66;
+    let uv=vec2f(select(p.x,p.y,side),p.z+.15*p.y)+.054*vec2f(noise(p.xz*2.),noise(p.yz*3.));
+    let wind=smoothstep(8.,170.,length(f.rainfall.xyz));
+    let broad=surface_drops(uv*vec2f(5.5,1.8),wind,5.5*pixel);
+    let fine=surface_drops(uv*vec2f(13.7,5.)+18.,wind,14.*pixel);
+    return (broad+.72*fine*(1.-smoothstep(.023,.08,pixel)))*(1.-smoothstep(.058,.16,pixel));
 }
 
 // Cover the reflected sky with the jet standing on a wet deck. A few solids
@@ -72,10 +116,12 @@ fn jet_mirror(p:vec3f,r:vec3f,sky_light:vec3f)->vec3f{
 // Rain darkens the ground as a film and gathers in shallow pools where it is
 // level. Only pavement and pools mirror much of the sky.
 fn wet_ground(color:vec3f,world:vec3f,n:vec3f,view:vec3f,footprint:f32,paved:f32)->vec3f{
+    let water=wetness(world.xz);
+    if(water<=0.){return color;}
     let level=smoothstep(.9,.99,n.y);
-    let film=f.sky.z*mix(.25,1.,paved)*mix(.4,1.,level);
-    let q=world.xz+vec2f(f.bolt.w,f.fallen.w);
-    let puddle=level*smoothstep(.95-.62*f.sky.z,1.12-.62*f.sky.z,.72*noise(q*.083)+.42*noise(q*.37));
+    let film=water*mix(.25,1.,paved)*mix(.4,1.,level);
+    let q=world.xz+f.region;
+    let puddle=level*smoothstep(.95-.62*water,1.12-.62*water,.72*noise(q*.083)+.42*noise(q*.37));
     let tilt=ripples(world.xz,footprint)*(.35+.65*puddle);
     let normal=normalize(mix(n,vec3f(0.,1.,0.),puddle)+vec3f(tilt.x,0.,tilt.y));
     let r=reflect(-view,normal);
@@ -98,12 +144,17 @@ struct Drop{
     var out:Drop;
     out.pos=vec4f(-2.,-2.,0.,1.);
     let large=id%5u>1u;
-    let size=select(32.,128.,large);
+    let size=select(32.,64.,large);
     let seed=lattice(vec3i(i32(id),7,3),1048576);
-    let p=(fract(seed+(f.fallen.xyz-f.eye.xyz)/size)-.5)*size;
-    let velocity=f.rainfall.xyz;
+    let drop=lattice(vec3i(i32(id),41,13),1048576);
+    let fall=select(.75,1.,large || drop.z>.55);
+    let gust=vec2f(sin(17.*seed.x+f.eye.w*2.1),cos(23.*seed.z+f.eye.w*1.8));
+    let offset=vec3f(.12*gust.x,f.fallen.y*(fall-1.),.12*gust.y);
+    let p=(fract(seed+(f.fallen.xyz+offset-f.eye.xyz)/size)-.5)*size;
+    let velocity=f.rainfall.xyz+vec3f(.25*gust.y,9.*(1.-fall),-.22*gust.x);
     let speed=length(velocity);
-    let streak=velocity/speed*clamp(speed/40.,.3,select(1.5,3.2,large));
+    let exposure=mix(.012,.004,smoothstep(20.,175.,speed))*(.64+.8*drop.y);
+    let streak=velocity*min(exposure,.058*length(p)/max(.1,speed));
     let a=f.vp*vec4f(f.eye.xyz+p-.5*streak,1.);
     let b=f.vp*vec4f(f.eye.xyz+p+.5*streak,1.);
     let near=min(a.w,b.w);
@@ -116,16 +167,16 @@ struct Drop{
     let q=corner(i);
     let end=select(a,b,q.x>0.);
     let distance_m=length(p);
-    let width=.0065*area.y/(length(f.up.xyz)*distance_m);
-    let half_px=clamp(width,1.,3.2);
+    let width=(.0024+.0055*drop.x*drop.x)*area.y/(length(f.up.xyz)*distance_m);
+    let half_px=clamp(width,1.45,3.5);
     out.pos=vec4f(end.xy/end.w+side*q.y*half_px/area,0.,1.);
     out.across=q;
     out.depth=.5*(a.w+b.w);
     let edge=1.-smoothstep(.36*size,.5*size,distance_m);
-    let alpha=edge*smoothstep(.6,2.5,distance_m)*clamp(width/half_px,.3,1.);
-    // Drops focus the whole sky, so they look brighter than the cloud behind.
-    let light=sqrt(skylight(f.eye.y+p.y)*vec3f(1.2,1.3,1.4))+.5*headlight(f.eye.xyz+p,-normalize(p));
-    out.color=vec4f(min(light,vec3f(1.)),.8*alpha*under_cloud(f.eye.y+p.y));
+    let alpha=edge*smoothstep(.9,3.8,distance_m)*clamp(width/half_px,.21,1.);
+    let light=sqrt(skylight(f.eye.y+p.y)*vec3f(1.12,1.29,1.48))+.34*headlight(f.eye.xyz+p,-normalize(p));
+    let intensity=(.34+.46*drop.z)*mix(1.,.78,smoothstep(18.,115.,speed));
+    out.color=vec4f(min(light,vec3f(1.)),intensity*alpha*under_cloud(f.eye.y+p.y));
     return out;
 }
 
@@ -134,7 +185,8 @@ struct Drop{
     let scale=vec2f(f.right.w,f.up.w)/vec2f(textureDimensions(motion));
     let solid=abs(textureLoad(motion,vec2i(v.pos.xy*scale),0).x);
     if(solid>0. && solid<v.depth){discard;}
-    let alpha=v.color.a*(1.-v.across.y*v.across.y)*(1.-v.across.x*v.across.x);
+    let tip=smoothstep(-1.,.54,v.across.x)*(1.-smoothstep(.5,1.,v.across.x));
+    let alpha=v.color.a*exp(-3.5*v.across.y*v.across.y)*(.45*(1.-v.across.x*v.across.x)+.75*tip);
     return vec4f(v.color.rgb*alpha,alpha);
 }
 

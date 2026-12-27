@@ -20,11 +20,13 @@ mod fleet;
 #[cfg(test)]
 mod fleet_tests;
 mod gun;
+#[cfg(test)]
+mod photo_tests;
 mod service;
 mod threat;
 use combat::Combat;
 pub use decoy::Kind;
-pub use effects::{MAX_EFFECTS, UNIFORMS};
+pub use effects::{MAX_EFFECTS, STAGED, STAGED_EFFECTS, UNIFORMS, stage};
 pub use fighter::BANDITS;
 pub use fleet::{CUES as FLEET_CUES, Session};
 use gun::Aircraft;

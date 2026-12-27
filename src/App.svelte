@@ -7,6 +7,7 @@
   } from "svelte/reactivity/window";
   import { SvelteSet } from "svelte/reactivity";
   import {
+    Aperture,
     Volume2,
     VolumeX,
     Maximize,
@@ -47,6 +48,7 @@
   import Loading from "./Loading.svelte";
   import MainMenu from "./MainMenu.svelte";
   import PauseMenu from "./PauseMenu.svelte";
+  import PhotoMode from "./PhotoMode.svelte";
   import Telemetry from "./Telemetry.svelte";
   import Settings from "./Settings.svelte";
   import { loadSettings, presets, renderSize, saveSettings } from "./settings";
@@ -74,6 +76,10 @@
       settings.quality,
     ),
   );
+  let photo = $state<"home" | "flight">();
+  let studio = $state<PhotoMode>();
+  let capture = $state.raw<{ width: number; height: number }>();
+  const output = $derived(capture ?? resolution);
   const cameras = ["Chase", "Nose", "Flyby", "Wake", "Gear", "Wide"];
   const wideCamera = cameras.indexOf("Wide");
   const keys = new SvelteSet<string>();
@@ -83,9 +89,9 @@
   const sky = new Sky();
   const clock = new Clock();
   let dark = $state(false);
-  let canvas: HTMLCanvasElement;
-  let sim: Engine | undefined;
-  let flight: Flight | undefined;
+  let canvas = $state<HTMLCanvasElement>()!;
+  let sim = $state.raw<Engine>();
+  let flight = $state.raw<Flight>();
   let dirty = true;
   let hidden = $state(false);
   let ready = $state(false),
@@ -150,7 +156,7 @@
       dirty = true;
     }
   }
-  let stopped = $derived(paused || help || settingsOpen || !!menu);
+  let stopped = $derived(paused || help || settingsOpen || !!menu || !!photo);
   const canSteer = $derived(
     ready && !stopped && !crashed && !following && airborne,
   );
@@ -222,26 +228,28 @@
   $effect(() => {
     if (!ready || !sim) return;
     const { cloudWidth, reflectionSteps, probeHz, raindrops } =
-      presets[settings.quality];
+      presets[capture ? "Ultra" : settings.quality];
     sim.setQuality(cloudWidth, reflectionSteps, probeHz, raindrops);
     dirty = true;
   });
   $effect(() => {
     if (!ready || !sim) return;
-    sim.resize(resolution.width, resolution.height);
-    sim.setRenderScale(pacing.scale);
+    sim.resize(output.width, output.height);
+    sim.setRenderScale(capture ? 1 : pacing.scale);
     pacing.restart();
     dirty = true;
   });
   function applyWeather(cut: boolean) {
-    const { cover, rain, wet } = sky;
+    const { cover, rain, wet, storm, peakRain, driftEast, driftNorth } = sky;
     const { east, north } = windAt(sky, flight?.altitude ?? 0);
+    sim?.setFront(storm, peakRain, driftEast, driftNorth);
     sim?.setWeather(cover, rain, wet, east, north, cut);
   }
   $effect(() => {
     if (!ready) return;
-    sky.choose(settings.weather);
+    sky.choose(settings.weather, sim?.stormCell());
     applyWeather(true);
+    audio.resetWeather();
     dirty = true;
   });
   $effect(() => {
@@ -295,7 +303,6 @@
       start === "northFinal" ||
       (start === "carrier" && !home && sim.nearNorthDeck());
     sim.reset(east, north);
-    applyWeather(true);
     if (roam) sim.freeRoam(settings.enemies);
     if (start === "dogfight") settings.armed = true;
     sim.setArmed(settings.armed);
@@ -311,10 +318,15 @@
     } else if (start === "runway" || start === "final") {
       const approach = start === "final";
       flight.startRunway(sim.startAirfield(approach), approach);
-    } else if (start === "dogfight") flight.startAt(1600, 408);
-    else if (start === "low") flight.startAt(16, 408, 105);
-    else flight.reset(start === "cruise");
+    } else {
+      sky.sample(sim.stormCell());
+      if (start === "dogfight") flight.startAt(1600, 408);
+      else if (start === "low") flight.startAt(16, 408, 105);
+      else flight.reset(start === "cruise");
+    }
     sim.track(0, flight.east, flight.north, flight.altitude, flight.pose);
+    sky.sample(sim.stormCell());
+    applyWeather(true);
     airborne = !flight.onGround && !flight.deck;
     if (start === "dogfight") {
       sim.scramble();
@@ -364,6 +376,19 @@
     reset("carrier", true);
     camera = wideCamera;
     menu = "home";
+  }
+  function openPhoto() {
+    if (crashed) return;
+    const home = !!menu;
+    if (home) reset("coast");
+    keys.clear();
+    photo = home ? "home" : "flight";
+  }
+  function closePhoto() {
+    if (photo === "home") openMenu();
+    photo = undefined;
+    keys.clear();
+    dirty = true;
   }
   function pause() {
     if (crashed) reset();
@@ -428,6 +453,7 @@
     help,
     settingsOpen,
     paused,
+    photo,
     hidden,
     !!telemetry,
     camera,
@@ -436,6 +462,7 @@
   // Shortcuts sound like the buttons they stand for, but only if they did
   // something. Flying controls stay silent.
   function keyDown(e: KeyboardEvent) {
+    if (photo || e.defaultPrevented) return;
     const before = panels();
     const sound = settings.sound;
     down(e);
@@ -465,6 +492,7 @@
     if (menu && !help) {
       if (e.repeat) return;
       if (e.code === "Escape") menu = "home";
+      else if (action === "photo") openPhoto();
       else if (action === "help") toggleHelp();
       else if (action === "settings") openSettings();
       else if (action === "sound") settings.sound = !settings.sound;
@@ -483,6 +511,8 @@
     if (action === "carrier") return lineUp();
     if (isStart(action)) return reset(action);
     switch (action) {
+      case "photo":
+        return openPhoto();
       case "settings":
         return openSettings();
       case "interface":
@@ -553,7 +583,7 @@
         }
       } else frames = 0;
       if (previous && !stopped) {
-        const strike = sky.step(dt, flight.altitude);
+        const strike = sky.step(dt, sim.stormCell(), flight.heading);
         applyWeather(false);
         clock.step(dt);
         sim.setTime(clock.phase, false);
@@ -564,7 +594,10 @@
         }
         audio.weather(sky, flight, camera);
       }
-      if (crashed) {
+      if (photo) {
+        studio?.tick(dt, dirty);
+        dirty = false;
+      } else if (crashed) {
         if (!stopped) settled = sim.advanceCrash(dt) >= 5.5;
         if (dirty || !stopped) {
           render(sim, flight, 1);
@@ -745,7 +778,7 @@
   onkeyup={(e) => keys.delete(e.code)}
   onblur={() => {
     keys.clear();
-    if (ready && !crashed && !menu) paused = true;
+    if (ready && !crashed && !menu && !photo) paused = true;
   }}
 />
 <svelte:document
@@ -753,16 +786,27 @@
 />
 <canvas
   bind:this={canvas}
-  width={resolution.width}
-  height={resolution.height}
+  width={output.width}
+  height={output.height}
   class={{ hidden, flyable: canSteer }}
   aria-label="Coastal jet flight simulator"
 ></canvas>
-{#if camera === 1 && !following && !menu && !crashed}
+{#if camera === 1 && !following && !menu && !crashed && !photo}
   <div class={["cabin", { dark }]}></div>
 {/if}
 {#if !ready}
   <Loading steps={loading} {error} />
+{:else if photo && sim && flight}
+  <PhotoMode
+    bind:this={studio}
+    bind:capture
+    {sim}
+    {canvas}
+    {flight}
+    phase={clock.phase}
+    portrait={photo === "home" || (camera === 1 && !following)}
+    onclose={closePhoto}
+  />
 {:else}
   {#if report && !help && !menu}
     <FlightReport {report} onstart={reset} onmenu={openMenu} />
@@ -999,6 +1043,13 @@
           </span>
         </button>
         <button
+          title="Photo mode (Shift + P or F8)"
+          aria-keyshortcuts="Shift+P F8"
+          onclick={openPhoto}
+        >
+          <Aperture />
+        </button>
+        <button
           title={settings.sound ? "Mute (M)" : "Enable sound (M)"}
           onclick={() => (settings.sound = !settings.sound)}
         >
@@ -1065,6 +1116,7 @@
       bind:time={settings.time}
       onroam={startRoam}
       onstart={startScenario}
+      onphoto={openPhoto}
       oncontrols={toggleHelp}
       onsettings={openSettings}
     />
@@ -1074,6 +1126,7 @@
       oncontrols={toggleHelp}
       onsettings={openSettings}
       onhide={toggleHud}
+      onphoto={openPhoto}
       onrestart={() => reset(current)}
       onmenu={openMenu}
       armed={settings.armed}

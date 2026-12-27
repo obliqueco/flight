@@ -2,7 +2,7 @@
 
 A mouse and keyboard browser flight prototype. The main menu opens over CV-82 Resolute. Choose **Free roam** to fly from its port catapult with or without enemies, or **Scenarios** for a set start. On deck the engine idles with the gear down; hold **Shift** to launch. Press **H** to try the controls while the simulation is paused.
 
-[Quick start](README.md) · [Free roam](#free-roam) · [Dogfighting](#dogfighting) · [Verify and build](#verify-and-build) · [Deployment](#deployment)
+[Quick start](README.md) · [Photo mode](#photo-mode) · [Free roam](#free-roam) · [Dogfighting](#dogfighting) · [Verify and build](#verify-and-build) · [Deployment](#deployment)
 
 ## Run locally
 
@@ -31,6 +31,7 @@ Open the localhost URL printed by Vite. WebGPU requires localhost or HTTPS. Vite
 | V | Toggle physics telemetry, including while paused |
 | U | Hide or restore the entire interface, including while paused. Click the scene to restore it. |
 | C | Cycle Chase, Nose, Flyby, Wake, Gear and Wide views |
+| Shift + P / F8 | Open photo mode |
 | Move mouse | Click the scene once to steer. Esc frees the pointer for the toolbar. |
 | Hold left click while captured / 5 | Fire the 20 mm cannon |
 | 6 / 7 | Drop flares against fighter missiles / chaff against ship missiles |
@@ -53,6 +54,16 @@ Open the localhost URL printed by Vite. WebGPU requires localhost or HTTPS. Vite
 
 Both left and right Shift and Ctrl work. Holding both keeps the throttle fixed. The arrow keys remain available for pitch (↑ / ↓) and roll (← / →). Invert pitch in Settings swaps W and S as well as the vertical arrows.
 
+## Photo mode
+
+Choose **Photo mode** from the main menu for an airborne shot over the coast. During a flight, press **Shift + P** or **F8**, click the aperture icon, or use the pause menu. Your flight, weather and combat freeze. **Esc** backs out to the same flight or menu. Staged fighters, shots and edits never affect your ammo, score or settings.
+
+- **Compose:** Drag to orbit, right-drag or Shift-drag to pan, Alt-drag to look around, and scroll to zoom. Move with **WASD**, descend or climb with **Q / E**, and hold **Shift** for speed. **G** toggles thirds guides and **U** hides the controls.
+- **Stage:** **Add fighter** (**N**) adds up to four aircraft. Drag one into place and adjust its distance, heading, pitch and bank. Select a number or **My jet**, then press **C** to frame it or **F** to toggle cannon fire. **Delete** removes a staged jet.
+- **Time the shot:** A burst is visible even when paused. **Space** plays or pauses the staged action at one-tenth speed. Scrub the 400 ms timeline to place the tracers exactly where you want them.
+- **Develop:** In **Camera**, set roll, field of view, lighting and depth blur. Focus follows the selected jet. In **Effects**, pick a look or tune exposure, contrast, saturation, warmth, bloom, vignette and grain.
+- **Save:** Choose **Render photo** (**Enter**), then **Save PNG** or **Edit**. The renderer uses Ultra at full scale, with a fresh frame and eight subpixel samples. It preserves the viewport shape within a 4K pixel budget (3840 × 2160 at 16:9). The PNG contains no HUD, menus or guides.
+
 ## Free roam
 
 Choose **Free roam**, set **Enemies** to **On** or **Off**, then **Start**. The choice is saved. You launch from CV-82 Resolute, with CV-83 Dauntless 5.6 km to the north. Pressing **1** in the air restarts free roam on the nearest friendly deck. After landing on a deck, it lines you up again and the fight carries on; any other start key leaves free roam for that scenario.
@@ -70,12 +81,14 @@ Choose **Free roam**, set **Enemies** to **On** or **Off**, then **Start**. The 
 
 ## Weather
 
-Set **Weather** on the Free roam page or in Settings. The choice is saved and applies to every flight. **Changing** starts clear and runs through overcast, rain and storm and back in about seven and a half minutes. **Clear**, **Overcast**, **Rain** and **Storm** hold one sky.
+Set **Weather** on the Free roam page or in Settings. The choice is saved and applies to every flight. **Changing** starts clear and runs through overcast, rain and storm and back in about seven and a half minutes. **Clear** and **Overcast** stay dry. **Rain** gives you steady rain below the clouds, even on the carrier. **Storm** puts moving thunderstorms in otherwise open sky.
 
-- **Climb out of it.** Rain stops inside the cloud layer. Above about 9,000 ft the sun is out and the air is calm, whatever the weather below.
-- **Expect a rough ride.** Storm gusts swing the load by about 1 g. The wind comes from near the bow, so landings have a strong headwind and some crosswind.
+- **Find a storm.** Select **Storm** and **Day**, start, then press **O** for a flying start. Look north along the channel for a tall cloud with a broad top and a dark curtain of rain underneath. Fly toward the curtain to enter the storm, or turn around its edge to stay dry.
+- **Find a rainbow.** Select **Rain** and **Day**, press **O**, then press **C** three times for Wake view. Look for sunlight breaking through onto the rain. In Chase, look southwest (about 220°) with the sun behind you. You can also see a bow from dry air looking into the sunlit edge of a **Storm**.
+- **Climb out of the rain.** The rain thins above 2,200 ft and stops around 5,500 ft. The strongest gusts reach well above that inside the storm towers, whose tops range from about 16,000 to 22,000 ft.
+- **Expect a rough ride.** Gusts build as you approach a storm and ease off as you leave. The wind comes from near the bow, so landings in rain have a strong headwind and some crosswind.
 - **Count the thunder.** It lags the flash by about three seconds per kilometre. Lightning never hits the jet.
-- **Wet surfaces** reflect the sky and take over a minute to dry.
+- **Wet surfaces** reflect the sky. The jet sheds water faster at speed, while puddles linger behind a moving shower.
 
 `weatherConfig` in `src/weather.ts` holds the strength of each sky, the order and length of the cycle, and the lightning. `raindrops` in `src/settings.ts` sets the number of drops for each graphics quality.
 
@@ -89,7 +102,7 @@ Nights are very dark, above the clouds too. The headlights and cabin light come 
 
 ## Dogfighting
 
-Press **4** or choose **Dogfight** under **Scenarios** to engage three Talon fighters. Other scenarios keep the sky clear for practice. The upper-left strip shows your airframe integrity, remaining rounds and fighters down.
+Press **4** or choose **Dogfight** under **Scenarios** to engage three Talon fighters. Other scenarios leave out the enemy fighters for practice. The upper-left strip shows your airframe integrity, remaining rounds and fighters down.
 
 - **Steer:** Move the white ring toward your target. The jet banks and pitches to follow it. Sweep sideways in Chase to turn past the edge of the screen, or hold **A / D** to keep turning. **W / S** moves the same ring down / up. WASD takes priority on the axis you hold, so you can turn with A/D and still pitch with the mouse. Tap the opposite key to cancel a distant target on that axis. Hold **Z** for fine corrections. Dogfight captures the mouse when the browser allows it. **Esc** frees the pointer and stops mouse steering. Click the scene to resume. If capture is unavailable, drag from the scene to steer and use **5** to fire.
 - **Shoot:** Red brackets show each fighter, its distance and health. Arrows point to contacts outside the view. Inside 1.55 km, bring the amber gun cross to the blue lead circle. When both the gun and ring are close, aim assist corrects the shot by less than 1° at the muzzle. Rounds never steer in flight. Green **Shoot** means a burst is likely to connect if the target holds its velocity. **Hit** confirms damage. Hold left click or **5** for short bursts. The cannon spins up to 100 rounds/s, with 510 rounds per sortie. Tracers show every fourth round.
@@ -294,9 +307,9 @@ The visual references were [Microsoft Flight Simulator 2024's discussion of sky,
 
 `src/lens.wgsl` clips those reflections against the pupils and iris and adds veiling glare and a [seven-blade sunstar](https://phillipreeve.net/blog/best-lenses-for-sunstars/). Just beyond the frame it estimates sunlight from cloud transmission and the nearest edge’s depth. Once the bloom pyramid is built, `src/optics.rs` reuses its quarter-resolution first level for the flare. The result is added in linear light before filmic tone mapping, so bright clouds wash out faint reflections.
 
-`src/spray.rs` advances up to 2,048 wind- and gravity-driven particles. `src/lens.rs` tests their paths against a moving plane one metre in front of the active camera. Only incoming crossings inside the frame leave marks. Water refracts the scene and runs with gravity and airflow; grit sticks and fades. Pausing freezes the marks. Changing cameras clears the glass but not the airborne particles; resetting clears both. `src/lens.wgsl` draws up to 240 marks and the wet tracks behind running drops after temporal reconstruction, outside its history and below the HUD.
+`src/spray.rs` advances up to 2,048 wind- and gravity-driven particles. `src/lens.rs` tests their paths against a moving plane one metre in front of the active camera. Only incoming crossings inside the frame leave marks. Water refracts the scene; grit sticks and fades. Pausing freezes the marks. Changing cameras clears the glass but not the airborne particles; resetting clears both. `src/lens.wgsl` draws up to 384 marks and the wet tracks behind running drops after temporal reconstruction, outside its history and below the HUD.
 
-Future weather can emit nearby rain with `Spray::emit(Material::Water, position, velocity)` in world metres and m/s. A weather solver that already tracks drops can instead pass each world-space segment to `Lens::intercept` after `Lens::advance` and retire the drop on a hit. For an already resolved hit, `Lens::deposit` accepts a material, top-left-origin viewport fractions, relative velocity in camera axes (right, down, forward) and a variation seed in [0, 1). Rain from the live weather lands on the glass with `Lens::bead`.
+Rain lands on the glass through `Lens::bead`. Fine beads cling to the glass. A drop landing on another bead merges with it, and larger drops run under gravity and airflow, leaving thin, broken tracks. Refraction bends the image behind each bead, and the highlights follow the sky brightness and light direction.
 
 ### Contrails and wing vapor
 
@@ -311,11 +324,13 @@ The renderer deposits paired particles in unwrapped, wind-relative coordinates, 
 
 ### Volumetric weather
 
-Press **O** and hold **Shift** for two seconds. About a second into that, pull **S** for 1.4 seconds, then release and climb straight ahead. Look for fog against the lower slopes, cloud bases around 3,000 ft and a brief loss of visibility as the jet passes through the cloud ahead.
+In **Storm**, press **O** and climb above the coastal hills to see the shape of the nearest cumulonimbus. Look for a low, dark base, billowing sides and a spreading anvil. There are also low banks of cumulus, a thicker rain deck in **Rain**, patches of mid-level cloud and high, thin wisps.
 
-`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. The clouds and fog drift with the wind and pause with the flight. Cloud cover follows the weather: the cached volume is rebuilt one strip per frame, so a change reaches the whole sky in about half a second.
+`src/storm.rs` places five cells in a repeating 40.96 km field that drifts with the prevailing wind. The renderer and `src/weather.ts` use the same cell positions and radii, so the visible showers, rain on the jet, gusts and lightning stay together across terrain boundaries. The weather pauses with the flight.
 
-Each frame, a WebGPU compute pass ray-marches the first 18 km for one cell in every 2 × 2 block and reprojects the rest from the previous frame. It stores accumulated light and transmittance at 16 distances along each ray in the selected cloud grid, with longer steps below the cloud base. Surfaces sample at their own distance, so a cloud behind a ridge cannot wash out that ridge. Above the cloud tops, a second, coarser integration extends the visible deck toward the curved horizon, up to 78 km. The reduced resolution and approximate multiple scattering keep the cost down, at the expense of softer detail at cloud edges.
+`src/weather.rs` and `src/weather.wgsl` build a repeating 3D noise field and cache how much sunlight reaches each height through the clouds. The same field shades the sea, hills and aircraft. Two spare channels of the sunlight volume store distant cloud and fog densities. The renderer blends from procedural detail to these samples over 4–5.6 km for clouds and 1.5–2.2 km for sea fog. It refreshes one strip per frame during gradual changes and rebuilds the whole volume on a weather switch.
+
+Each frame, a WebGPU compute pass ray-marches the first 18 km for one cell in every 2 × 2 block and reprojects the rest from the previous frame. It stores accumulated light and transmittance at 16 distances along each ray in the selected cloud grid, with longer steps below the cloud base. Surfaces sample at their own distance, so a cloud behind a ridge cannot wash out that ridge. A coarser pass extends cloud visibility toward the curved horizon, from about 35 km at low altitude to 78 km at cruising height. The reduced resolution and approximate multiple scattering keep the cost down, at the expense of softer detail at cloud edges.
 
 References: Guerrilla's [Nubis](https://advances.realtimerendering.com/s2017/Nubis%20-%20Authoring%20Realtime%20Volumetric%20Cloudscapes%20with%20the%20Decima%20Engine%20-%20Final%20.pdf) for cloud shaping, [Frostbite's sky and cloud rendering](https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/s2016_pbs_frostbite_sky_clouds.pdf) for light integration, and [Epic's volumetric cloud guide](https://dev.epicgames.com/documentation/unreal-engine/volumetric-cloud-component-in-unreal-engine?lang=en-US) for shadow caching.
 
@@ -323,7 +338,15 @@ References: Guerrilla's [Nubis](https://advances.realtimerendering.com/s2017/Nub
 
 `src/storm.rs` passes the weather to `src/storm.wgsl`. Raindrops have no buffers: the vertex shader computes each one from its index inside two boxes that wrap around the camera, and stretches it along its motion relative to the camera. They are drawn after temporal reconstruction, which would erase thin streaks, and test the scene depth themselves. Nothing is drawn in dry air or above the clouds. Rain on the lens uses the marks described under [Lens effects](#lens-effects).
 
-Wet decks, runways and skin get a smoother, darker surface that samples the environment probe. Puddles add ripples and an approximate reflection of your own jet, built from a few simple solids. Other aircraft and ships are not reflected in puddles. Lightning flashes at most twice per strike to avoid strobing.
+The jet tracks its own wetness separately from the ground. Beads and streaks follow the aircraft skin, distorting its reflections and running aft at speed. Wet decks and runways get a smoother, darker surface. Puddles add ripples and an approximate reflection of your own jet, built from a few simple solids. Other aircraft and ships are not reflected in puddles. Lightning lights the cloud near the strike and flashes at most twice to avoid strobing.
+
+### Rainbows
+
+The [primary and secondary bows](https://www.weather.gov/fgz/Rainbow) are centred opposite the sun. Red is on the outside of the primary (about 42° from the centre) and the inside of the fainter secondary (about 51°). More light returns inside the first bow and outside the second, leaving Alexander’s dark band between them. In flight you can see parts of the circle below the horizon.
+
+At startup `src/rainbow.rs` traces [one and two internal reflections](https://www.physics.harvard.edu/resource/sol81pdf) through spherical drops at 5 nm intervals from 380 to 740 nm. It uses Snell’s law with [Daimon and Masumura’s water dispersion at 20 °C](https://refractiveindex.info/?shelf=main&book=H2O&page=Daimon-20.0C), and [Fresnel transmission and reflection for both polarisations](https://www.europhysicsnews.org/articles/epn/pdf/2006/01/epn06103.pdf). Each ray represents a ring of the drop’s projected area. Its power is divided by the outgoing solid angle, weighted by a 5,772 K solar spectrum and [CIE colour matching functions](https://jcgt.org/published/0002/02/01/), then averaged over the sun’s 0.53° disc.
+
+`src/weather.wgsl` samples that table once per view ray. Each step through rain adds light in proportion to the local drop density and direct sunlight surviving cloud and terrain shadows. The incoming rain attenuation assumes the local shower’s vertical profile along the slant path. The view path uses the usual volume transmittance, so only drops in front of a surface contribute. This is single scattering in geometric optics, not a wave simulation: it does not resolve diffraction fringes or distorted drops.
 
 ### Sun, moon and lamps
 
@@ -331,7 +354,7 @@ Wet decks, runways and skin get a smoother, darker surface that samples the envi
 
 ## Flight audio
 
-Rain and thunder are synthesized in `src/audio.ts`; the gale reuses the wind recording.
+`src/audio.ts` mixes recordings of steady rain, drops striking glass, wind and thunder. Nose view brings out the patter on the canopy and muffles the outside air. Rain follows local precipitation and altitude, and the wind layer eases back at speed. Thunder comes from the direction of the flash and sounds softer and less sharp with distance.
 
 Press **M** to mute or unmute. With headphones, start on the carrier (**1**) and listen for machinery and water near the island. Hold **Shift** for the catapult release and shuttle run. On a carrier approach (**2** or **3**), the cable snaps taut and pays out only when the hook catches. Press **R** to compare the quieter airfield. Steer with **A / D** or brake with **X** to hear the tires scrub. As speed rises the taxi sound blends into runway rumble, with bumps spaced like the six-metre slabs on land, not on deck. The rolling sound follows strut compression and falls away as the wheels unload. **T** sets up a runway landing: listen for the main wheels chirping and the nose settling separately.
 
@@ -343,7 +366,7 @@ Menus, panels and toolbar controls click, tick or thump as you use them. `src/cl
 
 `src/acoustics.rs` traces the direct rays against the periodic collision surface and estimates fuselage shadow with an ellipsoid. For each aircraft emitter it mirrors the source across a local surface plane, checks both ray segments and sends the virtual source position, gain and filter cutoff to the mixer. Steel, pavement, earth and mean sea level have different responses. Sixteen outward rays pick a later scattered return on each side from features such as the carrier tower or a hillside. This is a single-bounce height-field approximation, not a full wave simulation: there is no diffraction, individual foliage, moving wave geometry or room reverb. Muting skips the ray pass.
 
-The 17 loops in `public/audio` have equal-power edits and 150 ms of wrapped audio at each end. At decode time the mixer blends the matching continuation back into the first 75 ms with complementary weights. This preserves the period and avoids doubling correlated samples. Impacts, tire chirps, latches, struts, slab joints, burner ignition, the shuttle and arresting cable are one-shots. The compressor crossfades with the idle turbine as RPM rises. The canopy layer combines glider airflow and engine-test vibration; the deck and catapult combine wave, landing gear and engine recordings with synthesized machinery and metal resonances.
+The loops in `public/audio` have 150 ms of wrapped audio at each end. At decode time the mixer blends the matching continuation back into the first 75 ms with complementary weights. This preserves the period and avoids doubling correlated samples. Thunder, impacts, tire chirps, latches, struts, slab joints, burner ignition, the shuttle and arresting cable are one-shots. The compressor crossfades with the idle turbine as RPM rises. The canopy layer combines glider airflow and engine-test vibration; the deck and catapult combine wave, landing gear and engine recordings with synthesized machinery and metal resonances.
 
 The missile sounds use recordings, not oscillators. The rail click precedes the ignition roar. The motor loop follows the strongest audible missile. The impact mix combines a sharp crack, low-frequency body, stereo reflections and delayed falling metal. Distance rolls off the highs and delays the report. A separate fire loop follows the location and intensity of the burn, so a salvo does not stack identical loops.
 
@@ -353,6 +376,9 @@ Recordings were excerpted, filtered, levelled and layered for the simulator. The
 
 | Audio | Recordings |
 | --- | --- |
+| Rain | [Steady rain in Zeist](https://freesound.org/people/hz37/sounds/393728/) by hz37 |
+| Canopy rain | [Soft Rain on Car Windshield](https://freesound.org/people/eRobb4/sounds/344463/) by eRobb4 |
+| Thunder | [Thunder Clap OWB KY](https://freesound.org/people/Dave%20Welsh/sounds/194364/) by Dave Welsh |
 | Ground proximity | [Pull up recording](https://commons.wikimedia.org/wiki/File:飛行機のPull_upの音声.wav) by Okomedayo-13, CC0. Split into terrain and pull-up clips, filtered and levelled. |
 | Lock and release | [Radio Roger](https://freesound.org/people/areniporgen/sounds/700160/) by areniporgen and [DSLR Camera Shots](https://freesound.org/people/qubodup/sounds/238958/) by qubodup |
 | Ignition and motor | [Missile launch at LC-33](https://www.dvidshub.net/video/795674/missile-launch-lc-33) by John Drew Hamilton, White Sands Missile Range Public Affairs, via DVIDS (public domain), [Rocket Launch](https://freesound.org/people/qubodup/sounds/840511/) by qubodup and [Firework Launch (2)](https://freesound.org/people/LukaCafuka/sounds/750685/) by LukaCafuka |

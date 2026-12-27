@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Aperture,
     ArrowLeft,
     Keyboard,
     Plane,
@@ -18,6 +19,7 @@
     time = $bindable(),
     onroam,
     onstart,
+    onphoto,
     oncontrols,
     onsettings,
   }: {
@@ -27,6 +29,7 @@
     time: TimeMode;
     onroam: () => void;
     onstart: (start: Start) => void;
+    onphoto: () => void;
     oncontrols: () => void;
     onsettings: () => void;
   } = $props();
@@ -43,6 +46,7 @@
         <button onclick={() => (page = "scenarios")}>
           <Target />Scenarios
         </button>
+        <button onclick={onphoto}><Aperture />Photo mode</button>
         <button onclick={oncontrols}><Keyboard />Controls</button>
         <button onclick={onsettings}><Gear />Settings</button>
       </nav>
@@ -87,6 +91,11 @@
             </button>
           {/each}
         </div>
+        {#if weather === "Storm"}
+          <p class="forecast">
+            Fly north from the carrier to reach the first storm.
+          </p>
+        {/if}
         <h3 id="time-label">Time of day</h3>
         <div class="choice sky" role="group" aria-labelledby="time-label">
           {#each timeModes as mode (mode)}
@@ -202,6 +211,11 @@
     min-height: 4.5em;
     margin: 16px 0;
     line-height: 1.5;
+  }
+  .forecast {
+    min-height: 0;
+    margin: -15px 0 20px;
+    font-size: 13px;
   }
   ul {
     display: flex;

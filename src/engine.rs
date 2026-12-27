@@ -23,7 +23,7 @@ use crate::{
     weather::{self, Weather},
     world::{Track, orientation},
 };
-use glam::{Mat4, Vec2, Vec3, Vec3Swizzles};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
 use wasm_bindgen::prelude::*;
 use web_sys::js_sys;
 use wgpu::{
@@ -36,11 +36,18 @@ const WHEELS: usize = 100 + crash::UNIFORMS;
 const STORES: usize = WHEELS + 28;
 const FIRES: usize = STORES + weapons::UNIFORMS;
 const FIGHTERS: usize = FIRES + 8;
-const HOSTILE: usize = FIGHTERS + weapons::BANDITS * 16;
+const STAGED: usize = FIGHTERS + weapons::BANDITS * 16;
+const HOSTILE: usize = STAGED + weapons::STAGED * 16;
 const CATAPULT: usize = HOSTILE + weapons::BANDITS * 16;
 const WEATHER: usize = CATAPULT + 4;
 const DAYLIGHT: usize = WEATHER + storm::UNIFORMS;
-const UNIFORMS: usize = DAYLIGHT + daylight::UNIFORMS;
+const GRADING: usize = DAYLIGHT + daylight::UNIFORMS;
+const UNIFORMS: usize = GRADING + 12;
+
+struct Photo<'a> {
+    actors: &'a [f32],
+    effects: &'a [f32],
+}
 
 struct Scenery {
     pipeline: RenderPipeline,
@@ -189,7 +196,6 @@ pub struct Engine {
     engine: [f32; 4],
     heat: Heat,
     wind: Vec2,
-    weather_origin: Vec2,
     time: f32,
     next_probe: f32,
 }
@@ -526,7 +532,8 @@ pub async fn start(
     );
     let instances = device.create_buffer(&BufferDescriptor {
         label: Some("Flight particles"),
-        size: ((MAX_PARTICLES + MAX_SPRAY + weapons::MAX_EFFECTS) * size_of::<Billboard>()) as u64,
+        size: ((MAX_PARTICLES + MAX_SPRAY + weapons::MAX_EFFECTS + weapons::STAGED_EFFECTS)
+            * size_of::<Billboard>()) as u64,
         usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -987,14 +994,13 @@ pub async fn start(
         wake: Wake::default(),
         spray: Spray::default(),
         lens: Lens::default(),
-        storm: Storm::default(),
+        storm: Storm::new(seed),
         view_mode: 0,
         particles: Vec::new(),
         instances,
         engine: [0.; 4],
         heat: Heat::default(),
         wind: Vec2::ZERO,
-        weather_origin: seed * 40960.,
         time: 0.,
         next_probe: 0.,
     })
@@ -1073,7 +1079,25 @@ impl Engine {
         self.time = 0.;
         self.next_probe = 0.;
     }
-    /// Change the weather. A cut skips the slow blend between skies.
+    #[wasm_bindgen(js_name = stormCell)]
+    pub fn storm_cell(&self) -> Vec<f32> {
+        let position = self.track.pos.xz() + weapons::origin(&self.track).xz();
+        self.storm.cell(position).to_vec()
+    }
+
+    #[wasm_bindgen(js_name = setFront)]
+    pub fn set_front(
+        &mut self,
+        convection: f32,
+        peak_rain: f32,
+        drift_east: f32,
+        drift_north: f32,
+    ) {
+        self.storm.convection = convection;
+        self.storm.peak_rain = peak_rain;
+        self.storm.steering = Vec2::new(drift_east, -drift_north);
+    }
+
     #[wasm_bindgen(js_name = setWeather)]
     pub fn set_weather(
         &mut self,
@@ -1087,6 +1111,8 @@ impl Engine {
         self.storm.set(cover, rain, wet, cut);
         self.wind = Vec2::new(wind_east, -wind_north);
         if cut {
+            self.storm
+                .soak(self.track.pos.y, self.rig.pose().airspeed, 0.);
             self.history = History::default();
             self.next_probe = 0.;
         }
@@ -1440,6 +1466,8 @@ impl Engine {
         self.lens.advance(dt, camera, aspect, wind);
         self.storm.advance(dt, self.wind);
         if dt > 0. {
+            self.storm
+                .soak(self.track.pos.y, self.rig.pose().airspeed, dt);
             let speed = self.lens.velocity.length();
             for _ in 0..self.storm.beads(dt, height, speed) {
                 let [x, y, seed] = [(); 3].map(|()| self.spray.random());
@@ -1457,29 +1485,6 @@ impl Engine {
         }
         let aspect = self.config.width as f32 / self.config.height as f32;
         let camera = self.camera(aspect, fraction);
-        let mut data = [0_f32; UNIFORMS];
-        let scale = self.rendered.1 as f32 / self.config.height as f32;
-        let blocks = ((self.cloud_width as f32 * scale / 16.).round() as u32).max(1);
-        let clouds = (blocks * 16, blocks * 9);
-        data[96] = clouds.0 as f32;
-        data[97] = clouds.1 as f32;
-        data[98] = (self.reflection_steps as f32 * scale).ceil();
-        data[99] = self.track.gear;
-        data[WHEELS..WHEELS + 7].copy_from_slice(&self.wheels);
-        data[WHEELS + 7] = self.deck_part;
-        data[WHEELS + 8] = crate::terrain::FIELD_X;
-        data[WHEELS + 9] = crate::terrain::RUNWAY_END;
-        self.sweep = (self.sweep + 1) % 4;
-        let (sweep_x, sweep_y) = [(0., 0.), (1., 1.), (1., 0.), (0., 1.)][self.sweep];
-        data[WHEELS + 10] = sweep_x;
-        data[WHEELS + 11] = sweep_y;
-        let volume = self.sweep & 1;
-        let (width, height) = (self.rendered.0 as f32, self.rendered.1 as f32);
-        if let Some(crash) = &self.crash {
-            crash.uniforms(&mut data[100..WHEELS]);
-        } else {
-            self.weapons.combat.wing_transforms(&mut data[108..156]);
-        }
         let origin = weapons::origin(&self.track);
         let stores = self.weapons.cues(&camera, aspect, origin);
         let mut cues = Vec::with_capacity(
@@ -1514,6 +1519,100 @@ impl Engine {
         );
         cues.extend(self.weapons.threat_cues());
         cues.extend(stores);
+        self.draw(camera, surfaces, fraction, None);
+        cues
+    }
+
+    #[wasm_bindgen(js_name = photoView)]
+    pub fn photo_view(&self, fraction: f32) -> Vec<f32> {
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let view = self.camera(aspect, fraction);
+        let offset = view.eye - view.position;
+        let axes = Mat3::from_cols(view.right, view.up, -view.look);
+        let (yaw, pitch, roll) = Quat::from_mat3(&axes).to_euler(EulerRot::YXZ);
+        let nose = view.body * Vec3::NEG_Z;
+        vec![
+            offset.x,
+            offset.y,
+            offset.z,
+            -yaw.to_degrees(),
+            pitch.to_degrees(),
+            -roll.to_degrees(),
+            2. * view.tan.atan().to_degrees(),
+            nose.x.atan2(-nose.z).to_degrees(),
+        ]
+    }
+
+    #[wasm_bindgen(js_name = photoFloor)]
+    pub fn photo_floor(&self, fraction: f32, x: f32, z: f32) -> f32 {
+        let pos = self.rig.position(self.track.pos, fraction);
+        self.terrain
+            .surface_in(pos.xz() + Vec2::new(x, z), self.track.sector)
+            - pos.y
+    }
+
+    #[wasm_bindgen(js_name = photoFrame)]
+    pub fn photo_frame(
+        &mut self,
+        surfaces: &[f32],
+        fraction: f32,
+        lens: &[f32],
+        actors: &[f32],
+        effects: &[f32],
+    ) -> bool {
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let mut view = self.camera(aspect, fraction);
+        view.eye = view.position + Vec3::from_slice(lens);
+        view.look = Vec3::from_slice(&lens[3..]);
+        view.right = Vec3::from_slice(&lens[6..]);
+        view.up = Vec3::from_slice(&lens[9..]);
+        view.tan = lens[12];
+        let photo = Photo { actors, effects };
+        self.draw(view, surfaces, fraction, Some(photo))
+    }
+}
+
+impl Engine {
+    fn draw(
+        &mut self,
+        camera: View,
+        surfaces: &[f32],
+        fraction: f32,
+        photo: Option<Photo<'_>>,
+    ) -> bool {
+        let view = if photo.is_some() {
+            u32::MAX
+        } else {
+            self.view_mode
+        };
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let mut data = [0_f32; UNIFORMS];
+        if let Some(shot) = &photo {
+            data[GRADING..GRADING + 9].copy_from_slice(shot.effects);
+        }
+        let scale = self.rendered.1 as f32 / self.config.height as f32;
+        let blocks = ((self.cloud_width as f32 * scale / 16.).round() as u32).max(1);
+        let clouds = (blocks * 16, blocks * 9);
+        data[96] = clouds.0 as f32;
+        data[97] = clouds.1 as f32;
+        data[98] = (self.reflection_steps as f32 * scale).ceil();
+        data[99] = self.track.gear;
+        data[WHEELS..WHEELS + 7].copy_from_slice(&self.wheels);
+        data[WHEELS + 7] = self.deck_part;
+        data[WHEELS + 8] = crate::terrain::FIELD_X;
+        data[WHEELS + 9] = crate::terrain::RUNWAY_END;
+        self.sweep = (self.sweep + 1) % 4;
+        let (sweep_x, sweep_y) = [(0., 0.), (1., 1.), (1., 0.), (0., 1.)][self.sweep];
+        data[WHEELS + 10] = sweep_x;
+        data[WHEELS + 11] = sweep_y;
+        let volume = self.sweep & 1;
+        let (width, height) = (self.rendered.0 as f32, self.rendered.1 as f32);
+        if let Some(crash) = &self.crash {
+            crash.uniforms(&mut data[100..WHEELS]);
+        } else {
+            self.weapons.combat.wing_transforms(&mut data[108..156]);
+        }
+        let origin = weapons::origin(&self.track);
         let View {
             body: rotation,
             position: pos,
@@ -1526,7 +1625,7 @@ impl Engine {
         } = camera;
         let Ok(frame) = self.surface.get_current_texture() else {
             self.surface.configure(&self.device, &self.config);
-            return cues;
+            return false;
         };
         let projection = Mat4::perspective_rh(2. * f32::atan(tan), aspect, 0.5, 19000.)
             * Mat4::look_to_rh(Vec3::ZERO, look, up);
@@ -1585,7 +1684,7 @@ impl Engine {
         let fighters = self
             .weapons
             .combat
-            .models(&mut data[FIGHTERS..HOSTILE], origin, fraction);
+            .models(&mut data[FIGHTERS..STAGED], origin, fraction);
         let hostile = self
             .weapons
             .hostile_models(&mut data[HOSTILE..CATAPULT], origin, fraction);
@@ -1627,16 +1726,6 @@ impl Engine {
         data[CATAPULT..WEATHER].copy_from_slice(&self.weapons.combat.catapult());
         let mounted = self.weapons.mounted();
         let hostiles = self.terrain.hostiles;
-        let models = |visible: bool| Models {
-            region,
-            hostiles,
-            aircraft: visible.then_some(pos),
-            gear: self.track.gear,
-            mounted,
-            missiles,
-            hostile,
-            fighters,
-        };
         data[WHEELS + 16..WHEELS + 20].copy_from_slice(&[
             area.0 as f32,
             area.1 as f32,
@@ -1666,13 +1755,29 @@ impl Engine {
         } else {
             0
         };
-        self.weapons.particles(
-            &camera,
-            origin,
-            fraction,
-            Vec3::new(self.wind.x, 0., self.wind.y),
-            &mut self.particles,
-        );
+        let wind = Vec3::new(self.wind.x, 0., self.wind.y);
+        self.weapons
+            .particles(&camera, origin, fraction, wind, &mut self.particles);
+        let staged = photo.map(|shot| {
+            weapons::stage(
+                shot.actors,
+                &camera,
+                wind,
+                &mut data[STAGED..HOSTILE],
+                &mut self.particles,
+            )
+        });
+        let models = |visible: bool| Models {
+            region,
+            hostiles,
+            aircraft: visible.then_some(pos),
+            gear: self.track.gear,
+            mounted,
+            missiles,
+            hostile,
+            fighters,
+            staged,
+        };
         let reflected_count = self.particles.len() as u32;
         self.spray
             .particles(&camera, self.lens.velocity, fraction, &mut self.particles);
@@ -1682,7 +1787,7 @@ impl Engine {
         }
         data[56..60].copy_from_slice(&self.engine);
         data[48..54].copy_from_slice(surfaces);
-        data[54..56].copy_from_slice(&(self.storm.drift - region - self.weather_origin).to_array());
+        data[54..56].copy_from_slice(&(self.storm.drift - region - self.storm.origin).to_array());
         data[..16].copy_from_slice(&vp.to_cols_array());
         data[16..32].copy_from_slice(&model.to_cols_array());
         data[32..48].copy_from_slice(bytemuck::cast_slice(
@@ -1741,7 +1846,7 @@ impl Engine {
             }
             self.weather.integrate(&mut pass, clouds, volume);
             if flying
-                && (aircraft || reflected_aircraft || self.storm.wet())
+                && (aircraft || reflected_aircraft || self.storm.wet() || staged.is_some())
                 && self.time >= self.next_probe
             {
                 self.reflections.capture(&mut pass);
@@ -1950,6 +2055,6 @@ impl Engine {
             timer.read();
         }
         frame.present();
-        cues
+        true
     }
 }

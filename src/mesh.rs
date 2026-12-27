@@ -2,7 +2,7 @@ use crate::{
     carrier,
     terrain::{SIZE, Terrain},
     visibility::{Frustum, STEPS, Tile, WIDTH, parent_edge},
-    weapons::{BANDITS, STATIONS},
+    weapons::{BANDITS, STAGED, STATIONS},
 };
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::ops::Range;
@@ -64,6 +64,7 @@ pub struct Models {
     pub hostiles: bool,
     /// Position and landing gear extension of each visible fighter.
     pub fighters: [Option<(Vec3, f32)>; BANDITS],
+    pub staged: Option<[Option<(Vec3, f32)>; STAGED]>,
 }
 
 pub struct Mesh {
@@ -651,12 +652,23 @@ impl Mesh {
         if models.hostile > 0 {
             pass.draw_indexed(self.missile.clone(), 0, 60..60 + models.hostile);
         }
-        for (i, position) in models.fighters.into_iter().enumerate() {
+        let fighters = models
+            .fighters
+            .into_iter()
+            .chain(models.staged.into_iter().flatten());
+        for (i, position) in fighters.enumerate() {
             let Some((p, gear)) = position else { continue };
             if eye.distance(p) > 7400. || !frustum.sphere(p, 12.) {
                 continue;
             }
             let id = 10 + 32 * (i as u32 + 1);
+            if models.staged.is_some() && eye.distance(p) < focal_pixels * 0.2 {
+                let end = if gear == 0. { GEAR } else { JET_PARTS };
+                for (part, [_, range]) in (id..).zip(&self.jet[..end]) {
+                    pass.draw_indexed(range.clone(), 0, part..part + 1);
+                }
+                continue;
+            }
             if gear == 0. {
                 pass.draw_indexed(self.fighter.clone(), 0, id..id + 1);
                 continue;

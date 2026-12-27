@@ -738,7 +738,7 @@ async function weaponSounds(ctx: AudioContext, output: GainNode) {
 const speedOfSound = 340;
 
 // Thunder rolls in under the engines, and hardly carries above the clouds.
-const thunderLevel = { base: 0.32, falloff: 2600, crack: 0.16, above: 0.12 };
+const thunderLevel = { base: 0.24, falloff: 2600, crack: 0.12, above: 0.12 };
 
 /** Thunder lags the flash and loses its sharp crack with distance. */
 export function thunderMix(across: number, altitude = 0) {
@@ -749,84 +749,44 @@ export function thunderMix(across: number, altitude = 0) {
     delay: distance / speedOfSound,
     gain: (cover * base) / (1 + distance / falloff),
     crack: cover * crack * Math.exp(-distance / 1300),
-    cutoff: 180 + 5200 * Math.exp(-distance / 1700),
+    cutoff: 145 + 3800 * Math.exp(-distance / 1700),
   };
-}
-
-function rainNoise(samples: Float32Array, rate: number) {
-  let low = 0;
-  let drop = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const noise = 2 * Math.random() - 1;
-    low += (noise - low) * 0.12;
-    if (Math.random() < 420 / rate) drop = 0.25 + 0.6 * Math.random();
-    drop *= 1 - 520 / rate;
-    samples[i] = 0.28 * (noise - low) + drop * noise;
-  }
-}
-
-function rumbleNoise(samples: Float32Array, rate: number) {
-  const claps = [0, 0.35, 0.9, 1.7, 2.6].map((at) => ({
-    at: at * (0.8 + 0.4 * Math.random()),
-    size: 0.5 + 0.5 * Math.random(),
-  }));
-  let low = 0;
-  let deep = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const t = i / rate;
-    low += (2 * Math.random() - 1 - low) * 0.09;
-    deep += (low - deep) * 0.05;
-    let level = 0.35 * Math.exp(-0.5 * t);
-    for (const { at, size } of claps)
-      if (t > at)
-        level += size * Math.min(1, (t - at) * 14) * Math.exp(-(t - at) * 1.9);
-    const fade = Math.min(1, (samples.length - i) / rate);
-    samples[i] = Math.tanh((low * 1.7 + deep * 7) * level) * fade;
-  }
 }
 
 async function weatherSounds(ctx: AudioContext, output: GainNode) {
-  const buffer = (
-    seconds: number,
-    fill: (samples: Float32Array, rate: number) => void,
-  ) => {
-    const result = ctx.createBuffer(
-      1,
-      Math.ceil(seconds * ctx.sampleRate),
-      ctx.sampleRate,
-    );
-    fill(result.getChannelData(0), ctx.sampleRate);
-    return result;
-  };
-  const muffle = new BiquadFilterNode(ctx, { type: "lowpass" });
+  const [steady, patter, windClip, thunder] = await Promise.all(
+    ["rain", "rain-glass", "wind", "thunder"].map((name) =>
+      loadClip(ctx, name),
+    ),
+  );
+  const muffle = new BiquadFilterNode(ctx, { type: "lowpass", Q: -3 });
   muffle.connect(output);
-  const rain = sampleLoop(ctx, buffer(5.5, rainNoise), 5, muffle);
-  const gale = sampleLoop(ctx, await loadClip(ctx, "wind"), 17, output);
-  const rumbles = [0, 1, 2].map(() => buffer(7, rumbleNoise));
-  const crack = buffer(0.5, (samples, rate) => {
-    for (let i = 0; i < samples.length; i++)
-      samples[i] = (2 * Math.random() - 1) * Math.exp((-11 * i) / rate);
-  });
+  const rain = sampleLoop(ctx, steady, 15, muffle);
+  const glass = sampleLoop(ctx, patter, 11, muffle);
+  const gale = sampleLoop(ctx, windClip, 17, muffle);
   const active = new Set<AudioBufferSourceNode>();
-  let next = 0;
 
   return {
     update(sky: Sky, altitude: number, speed: number, inside: boolean) {
       const now = ctx.currentTime;
-      const falling = rainAt(sky.rain, altitude);
-      // Drops hit harder, and more often, the faster the jet meets them.
+      const falling = Math.sqrt(rainAt(sky.rain, altitude));
       const rush = unit(speed / 300);
-      muffle.frequency.setTargetAtTime(inside ? 1900 : 9000, now, 0.1);
+      muffle.frequency.setTargetAtTime(inside ? 2400 : 5400, now, 0.15);
       rain.level.gain.setTargetAtTime(
-        Math.sqrt(falling) * (0.2 + 0.18 * rush),
+        falling * (inside ? 0.072 : 0.22) * (1 - 0.28 * rush),
         now,
         0.4,
       );
-      rain.source.playbackRate.setTargetAtTime(0.85 + 0.4 * rush, now, 0.4);
+      glass.level.gain.setTargetAtTime(
+        falling * (inside ? 0.215 : 0.1) * (0.7 + 0.3 * rush),
+        now,
+        0.24,
+      );
+      glass.source.playbackRate.setTargetAtTime(0.92 + 0.21 * rush, now, 0.4);
       const air = windAt(sky, altitude);
       const wind = Math.hypot(air.north, air.east);
       gale.level.gain.setTargetAtTime(
-        (inside ? 0.12 : 0.3) * unit((wind - 6) / 16) * (1 - 0.7 * rush),
+        (inside ? 0.024 : 0.063) * unit((wind - 6) / 16) * (1 - 0.7 * rush),
         now,
         0.6,
       );
@@ -839,27 +799,31 @@ async function weatherSounds(ctx: AudioContext, output: GainNode) {
         crack: sharp,
         cutoff,
       } = thunderMix(distance, altitude);
+      if (gain < 0.006) return;
       const pan = new StereoPannerNode(ctx, { pan: 0.7 * Math.sin(offset) });
-      pan.connect(output);
-      const play = (clip: AudioBuffer, level: number, frequency: number) => {
-        const source = new AudioBufferSourceNode(ctx, {
-          buffer: clip,
-          playbackRate: 0.85 + 0.3 * Math.random(),
-        });
-        source
-          .connect(new BiquadFilterNode(ctx, { type: "lowpass", frequency }))
-          .connect(new GainNode(ctx, { gain: level }))
-          .connect(pan);
-        active.add(source);
-        source.onended = () => active.delete(source);
-        source.start(ctx.currentTime + delay);
-      };
-      play(rumbles[next++ % rumbles.length], gain, cutoff);
-      if (sharp > 0.03) play(crack, sharp, 9000);
+      const source = new AudioBufferSourceNode(ctx, {
+        buffer: thunder,
+        playbackRate: 0.8 + 0.26 * Math.random(),
+      });
+      source
+        .connect(
+          new BiquadFilterNode(ctx, {
+            type: "lowpass",
+            frequency: cutoff,
+            Q: -3,
+          }),
+        )
+        .connect(new GainNode(ctx, { gain: gain + sharp * 0.4 }))
+        .connect(pan)
+        .connect(muffle);
+      active.add(source);
+      source.onended = () => active.delete(source);
+      source.start(ctx.currentTime + delay);
     },
     silence() {
       const now = ctx.currentTime;
       rain.level.gain.setTargetAtTime(0, now, 0.012);
+      glass.level.gain.setTargetAtTime(0, now, 0.012);
       gale.level.gain.setTargetAtTime(0, now, 0.012);
     },
     reset() {
@@ -1041,6 +1005,10 @@ export class EngineAudio {
 
   thunder(strike: Strike, altitude: number) {
     if (this.active) this.weatherMix?.thunder(strike, altitude);
+  }
+
+  resetWeather() {
+    this.weatherMix?.reset();
   }
 
   get active() {

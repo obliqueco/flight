@@ -45,7 +45,7 @@ struct RockLeaf {
         normal=normalize(normal+detail*.53*vec3f(stone.normal.x,0.,-stone.normal.y));
         rough=mix(rough,stone.arm.g,detail);
     }
-    let wet=max(1.-smoothstep(1.,6.,v.world.y),.7*f.sky.z);
+    let wet=max(1.-smoothstep(1.,6.,v.world.y),.7*wetness(v.world.xz));
     color*=1.-.47*wet;
     let beam=direct_light(v.world)*aircraft_shadow(v.world+.03*normal);
     let fill=vec3f(.29,.4,.56)*(.57+.43*normal.y)*skylight(v.world.y);

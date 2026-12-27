@@ -184,7 +184,7 @@ impl Optics {
         let develop = bind(
             develop,
             &scene,
-            &[(16, &light.create_view(&Default::default()))],
+            &[(16, &light.create_view(&Default::default())), (17, &motion)],
         );
         let temporal = std::array::from_fn(|i| {
             bind(

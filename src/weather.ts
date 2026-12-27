@@ -1,4 +1,3 @@
-// The sky over the whole map. Speeds are m/s and times are seconds.
 export const weatherConfig = {
   skies: {
     // Cloud cover, rainfall, mean wind, gust strength, lightning per minute.
@@ -28,16 +27,9 @@ export const weatherConfig = {
   windTop: 2900,
   soak: 10,
   dry: 80,
-  // Most lightning lands ahead, where it can be seen. From above the clouds it
-  // has to be farther away to stay in view, so its distance grows with height.
   strikes: {
     gap: 2.5,
     near: 1800,
-    far: 7500,
-    ahead: 0.85,
-    spread: 0.55,
-    above: 2000,
-    reach: 1.1,
     limit: 17000,
   },
 };
@@ -62,14 +54,27 @@ export interface Wind {
   north: number;
   east: number;
   gust: number;
+  summit?: number;
 }
+
+function falloff(inner: number, outer: number, distance: number) {
+  const t = Math.max(0, Math.min(1, (distance - inner) / (outer - inner)));
+  return 1 - t * t * (3 - 2 * t);
+}
+
+const core: Float32Array = Float32Array.of(0, 0, 4600, weatherConfig.windTop);
 
 export class Sky implements Wind {
   cover = 0;
   rain = 0;
+  peakRain = 0;
+  storm = 0;
+  summit = weatherConfig.windTop;
   wet = 0;
   north = 0;
   east = 0;
+  driftEast = 0;
+  driftNorth = 0;
   gust = 0;
   name: SkyName = "clear";
   private lightning = 0;
@@ -82,20 +87,21 @@ export class Sky implements Wind {
 
   constructor(random: () => number = Math.random) {
     this.random = random;
-    this.blend();
+    this.sample();
   }
 
   /** Switch at once. "Changing" begins with clear skies. */
-  choose(mode: WeatherMode) {
+  choose(mode: WeatherMode, cell = core) {
     this.mode = mode;
     this.stage = 0;
     this.elapsed = weatherConfig.blend;
-    this.blend();
-    this.wet = Math.min(1, this.rain * 2);
+    this.quiet = 0;
+    this.sample(cell);
+    this.wet = Math.min(1, this.peakRain * 2);
   }
 
   /** Advance the weather and report any lightning. */
-  step(seconds: number, altitude = 0): Strike | undefined {
+  step(seconds: number, cell = core, heading = 0): Strike | undefined {
     const c = weatherConfig;
     this.clock += seconds;
     this.elapsed += seconds;
@@ -103,8 +109,9 @@ export class Sky implements Wind {
       this.elapsed -= c.cycle[this.stage][1];
       this.stage = (this.stage + 1) % c.cycle.length;
     }
-    this.blend();
-    const change = this.rain > 0.02 ? (this.rain * 2) / c.soak : -1 / c.dry;
+    this.sample(cell);
+    const change =
+      this.peakRain > 0.02 ? (this.peakRain * 2) / c.soak : -1 / c.dry;
     this.wet = Math.max(0, Math.min(1, this.wet + change * seconds));
     this.quiet += seconds;
     if (
@@ -113,16 +120,21 @@ export class Sky implements Wind {
     )
       return;
     this.quiet = 0;
-    const { near, far, ahead, spread, above, reach: rise, limit } = c.strikes;
-    const lift = rise * Math.max(0, altitude - above);
-    const reach = this.random() < ahead ? spread : Math.PI;
+    const [east, north, radius] = cell;
+    const angle = 2 * Math.PI * this.random();
+    const reach = radius * 0.58 * Math.sqrt(this.random());
+    const x = east + reach * Math.sin(angle);
+    const y = north + reach * Math.cos(angle);
+    const distance = Math.hypot(x, y);
+    if (distance > c.strikes.limit) return;
+    const bearing = Math.atan2(x, y) - heading;
     return {
-      offset: (2 * this.random() - 1) * reach,
-      distance: Math.min(limit, near + (far - near) * this.random() + lift),
+      offset: Math.atan2(Math.sin(bearing), Math.cos(bearing)),
+      distance: Math.max(c.strikes.near, distance),
     };
   }
 
-  private blend() {
+  sample([east, north, radius, top] = core) {
     const c = weatherConfig;
     const stages = c.cycle.length;
     const name =
@@ -139,14 +151,27 @@ export class Sky implements Wind {
     const mix = (key: keyof typeof to) => from[key] + (to[key] - from[key]) * t;
     this.name = t < 0.5 ? before : name;
     this.cover = mix("cover");
-    this.rain = mix("rain");
-    this.gust = mix("gust");
+    this.peakRain = mix("rain");
     this.lightning = mix("lightning");
+    this.storm =
+      Number(before === "storm") * (1 - t) + Number(name === "storm") * t;
+    const d = Math.hypot(east, north) / radius;
+    const rain = falloff(0.42, 1, d);
+    const gust = falloff(0.48, 1.36, d);
+    const shelter = this.storm * (1 - gust);
+    this.rain = this.peakRain * (1 - this.storm * (1 - rain));
+    this.summit =
+      c.windTop + (top - c.windTop) * this.storm * falloff(0.2, 0.75, d);
+    this.gust = mix("gust") * (1 - shelter) + c.skies.clear.gust * shelter;
     const bearing =
       c.windFrom +
       c.wander * Math.sin((2 * Math.PI * this.clock) / c.wanderPeriod);
-    this.north = -mix("wind") * Math.cos(bearing);
-    this.east = -mix("wind") * Math.sin(bearing);
+    const wind = mix("wind");
+    const speed = wind + (c.skies.clear.wind - wind) * shelter;
+    this.north = -speed * Math.cos(bearing);
+    this.east = -speed * Math.sin(bearing);
+    this.driftNorth = -wind * Math.cos(bearing);
+    this.driftEast = -wind * Math.sin(bearing);
   }
 }
 
@@ -158,16 +183,19 @@ export function rainAt(rain: number, altitude: number) {
 }
 
 /** How far above the storm this altitude is, from 0 in it to 1 clear of it. */
-export function aboveStorm(altitude: number) {
+export function aboveStorm(altitude: number, summit = weatherConfig.windTop) {
   const { windBase, windTop } = weatherConfig;
-  const x = (altitude - windBase) / (windTop - windBase);
+  const x = 1 + (altitude - summit) / (windTop - windBase);
   return Math.max(0, Math.min(1, x));
 }
 
 /** Wind at this altitude. Above the clouds it is as calm as on a clear day. */
-export function windAt({ north, east, gust }: Wind, altitude: number): Wind {
+export function windAt(
+  { north, east, gust, summit }: Wind,
+  altitude: number,
+): Wind {
   const { skies } = weatherConfig;
-  const above = aboveStorm(altitude);
+  const above = aboveStorm(altitude, summit);
   const speed = Math.hypot(north, east);
   const calm = Math.min(1, skies.clear.wind / Math.max(speed, 0.001));
   const scale = 1 + (calm - 1) * above;

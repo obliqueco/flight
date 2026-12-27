@@ -2,10 +2,10 @@ use crate::{view::View, world::wrap};
 use glam::{Vec2, Vec3};
 use std::collections::VecDeque;
 
-pub const MAX_MARKS: usize = 240;
+pub const MAX_MARKS: usize = 384;
 pub type Instance = [f32; 8];
 const GLASS: f32 = 1.;
-const TRACK_DRYING: f32 = 1.5;
+const TRACK_DRYING: f32 = 2.4;
 const SHORTEST_TRACK: f32 = 0.006;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,8 +66,11 @@ impl Lens {
                 let mut flow = Vec2::ZERO;
                 if wet {
                     let lift = (mark.uv - 0.5) * scale * (-air.z).max(0.);
-                    let mobility = (mark.radius * 65.).min(1.) * (0.45 + mark.seed);
-                    flow = (gravity * 0.054 + (air.truncate() + lift) * 0.0019) * mobility;
+                    let mobility = ((mark.radius - 0.0018) * 138.).clamp(0., 1.);
+                    let runoff =
+                        gravity * (0.044 + 0.038 * mark.seed) + (air.truncate() + lift) * 0.0035;
+                    let wobble = (mark.age * 13. + mark.seed * 61.).sin();
+                    flow = (runoff + runoff.perp() * 0.14 * wobble) * mobility;
                 }
                 mark.velocity = mark.velocity.lerp(flow, drag);
                 mark.uv += mark.velocity * dt / scale;
@@ -138,13 +141,35 @@ impl Lens {
 
     /// Land a raindrop somewhere on the glass.
     pub fn bead(&mut self, x: f32, y: f32, seed: f32) {
-        // Mostly fine beads, with a few drops heavy enough to run.
-        self.deposit(
-            Material::Water,
-            Vec2::new(x, y),
-            Vec3::NEG_Z * 20.,
-            seed * seed,
-        );
+        if self.aspect <= 0. {
+            return;
+        }
+        let uv = Vec2::new(x, y);
+        let scale = Vec2::new(self.aspect, 1.);
+        let radius = 0.00135 + 0.0088 * seed.powi(3);
+        for mark in &mut self.marks {
+            if mark.material == Material::Water
+                && ((mark.uv - uv) * scale).length_squared() < (mark.radius + radius).powi(2)
+            {
+                mark.radius = mark.radius.hypot(radius).min(mark.radius.max(0.014));
+                mark.age *= 0.45;
+                return;
+            }
+        }
+        if self.marks.len() == MAX_MARKS {
+            self.marks.pop_front();
+        }
+        let variation = (seed * 73.61).fract();
+        self.marks.push_back(Mark {
+            material: Material::Water,
+            uv,
+            velocity: Vec2::ZERO,
+            tail: uv,
+            radius,
+            age: 0.,
+            lifetime: 2.2 + 2.6 * variation,
+            seed: variation,
+        });
     }
 
     /// Tracks left on the glass by drops that are running.
@@ -160,7 +185,7 @@ impl Lens {
             output[count] = [
                 mark.uv.x,
                 mark.uv.y,
-                mark.radius * 0.6,
+                mark.radius * 0.52,
                 fade,
                 track.x,
                 track.y,
@@ -223,6 +248,24 @@ mod tests {
         assert!(lens.intercept(drop, drop, Material::Water, 0.2));
         assert_eq!(lens.marks.len(), 1);
         assert!(lens.marks[0].uv.abs_diff_eq(Vec2::new(0.75, 0.25), 1e-5));
+    }
+
+    #[test]
+    fn fine_beads_stick_until_another_drop_lands_on_them() {
+        let mut lens = Lens::default();
+        let advance = |lens: &mut Lens| lens.advance(0.1, camera(Vec3::ZERO), 2., Vec3::ZERO);
+        advance(&mut lens);
+        lens.bead(0.5, 0.5, 0.1);
+        advance(&mut lens);
+        assert_eq!(lens.marks[0].uv, Vec2::splat(0.5));
+        let radius = lens.marks[0].radius;
+        lens.bead(0.501, 0.5, 0.9);
+        assert_eq!(lens.marks.len(), 1);
+        assert!(lens.marks[0].radius > radius);
+        advance(&mut lens);
+        assert!(lens.marks[0].uv.y > 0.5);
+        lens.bead(0.7, 0.5, 0.1);
+        assert_eq!(lens.marks.len(), 2);
     }
 
     #[test]

@@ -64,6 +64,30 @@ fn to_srgb(rgb:vec3f)->vec3f {
     return select(12.92*rgb,1.055*pow(rgb,vec3f(1./2.4))-.055,rgb>vec3f(.0031308));
 }
 
+fn defocus(depth:f32)->f32 {
+    let z=abs(depth);
+    return select(saturate((abs(z-f.focus)-5.)/max(.1,z)),1.,z==0.);
+}
+
+fn bokeh(rgb:vec3f,point:vec2f,size:vec2f)->vec3f {
+    let radius=defocus(foreground_depth(vec2i(point)))*f.blur*.00012*size.y;
+    if(radius<.5){return rgb;}
+    let angle=6.2831853*hash(point+f.sweep*113.);
+    var axis=vec2f(cos(angle),sin(angle));
+    var color=rgb;
+    var weight=1.;
+    for(var i=0;i<24;i++){
+        let disk=axis*sqrt((f32(i)+.5)/24.);
+        let tap=clamp(point+radius*disk,vec2f(.5),size-.5);
+        let other=defocus(textureLoad(motion,vec2i(tap),0).x);
+        let contribution=smoothstep(0.,.12,other);
+        color+=contribution*textureLoad(hdr,vec2i(tap),0).rgb;
+        weight+=contribution;
+        axis=vec2f(-.737369*axis.x-.67549*axis.y,.67549*axis.x-.737369*axis.y);
+    }
+    return color/weight;
+}
+
 @fragment fn develop(v:Ray)->@location(0) vec4f {
     let size=vec2f(f.right.w,f.up.w);
     let uv=v.pos.xy/size;
@@ -76,10 +100,18 @@ fn to_srgb(rgb:vec3f)->vec3f {
         let offset=(warp+.51*shimmer)*sample.a*.0075*size.y/size;
         rgb=filtered(rendered(uv+offset));
     }
+    if(f.blur>0.){rgb=bokeh(rgb,v.pos.xy,size);}
     let inset=.5/vec2f(textureDimensions(bloom));
-    rgb+=scatter(clamp(uv,inset,1.-inset),0.);
-    rgb+=.18*scatter(uv,1.)+.14*scatter(uv,2.)+.15*scatter(uv,3.)+.16*scatter(uv,4.);
-    let color=to_srgb(grade(filmic(rgb*1.22)));
+    let glow=scatter(clamp(uv,inset,1.-inset),0.)+.18*scatter(uv,1.)+.14*scatter(uv,2.)+.15*scatter(uv,3.)+.16*scatter(uv,4.);
+    rgb+=glow*select(1.,f.bloom_strength*.01,f.focus>0.);
+    var color=to_srgb(grade(filmic(rgb*(1.22*exp2(f.exposure)))));
+    if(f.focus>0.){
+        let balance=vec3f(.14,.018,-.19)*f.warmth*.01;
+        color+=balance*(4.*color*(1.-color));
+        let luma=dot(color,vec3f(.2126,.7152,.0722));
+        color=mix(vec3f(luma),color,f.saturation*.01);
+        color=saturate((color-.5)*(f.contrast*.01)+.5);
+    }
     let dither=(hash(floor(v.pos.xy))-.5)/255.;
     return vec4f(color+dither,saturate(2.*sample.a));
 }
@@ -117,7 +149,16 @@ fn reconstruction_weights(shift:f32)->vec3f{
 
 fn vignette(uv:vec2f)->f32{
     let edge=2.*uv-1.;
-    return 1.-.13*smoothstep(.1,1.92,dot(edge,edge));
+    return 1.-select(.13,f.vignette*.01,f.focus>0.)*smoothstep(.1,1.92,dot(edge,edge));
+}
+
+fn print_color(rgb:vec3f,point:vec2f)->vec4f{
+    var color=rgb;
+    if(f.grain>0.){
+        let grain=hash(floor(point))+hash(floor(point)+37.1)-1.;
+        color+=grain*f.grain*.0016;
+    }
+    return vec4f(color,1.);
 }
 
 // A Catmull-Rom history filter in five bilinear taps. Plain bilinear sampling
@@ -174,7 +215,7 @@ fn filtered_history(uv:vec2f)->vec3f{
     }
     if(f.temporal.x==0.){
         let rgb=saturate(rgb_from_ycocg(centered));
-        return Resolved(vec4f(rgb*lens,1.),vec4f(rgb,depth));
+        return Resolved(print_color(rgb*lens,v.pos.xy),vec4f(rgb,depth));
     }
     let mean=sum/9.;
     let sigma=sqrt(max(square/9.-mean*mean,vec3f(0.)));
@@ -208,7 +249,7 @@ fn filtered_history(uv:vec2f)->vec3f{
     var display=saturate(color+detail);
     let velocity=uv*size-v.pos.xy;
     let speed=length(velocity);
-    if(prev.w>0. && speed>2. && speed<.3*size.x){
+    if(f.focus==0. && prev.w>0. && speed>2. && speed<.3*size.x){
         let stride=velocity*min(.12,3./speed)*scale;
         var sum_color=display;
         var weight=1.;
@@ -223,5 +264,5 @@ fn filtered_history(uv:vec2f)->vec3f{
         }
         display=mix(display,sum_color/weight,smoothstep(2.,9.,speed));
     }
-    return Resolved(vec4f(display*lens,1.),vec4f(color,depth));
+    return Resolved(print_color(display*lens,v.pos.xy),vec4f(color,depth));
 }

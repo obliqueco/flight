@@ -130,6 +130,10 @@ impl Rig {
         }
     }
 
+    pub fn position(&self, pos: Vec3, fraction: f32) -> Vec3 {
+        pos - self.current.pose.velocity * (self.step * (1. - fraction.clamp(0., 1.)))
+    }
+
     pub fn view(&self, pos: Vec3, aspect: f32, mode: u32, fraction: f32) -> View {
         // Use the same substep time for the airframe, horizon and camera.
         let t = fraction.clamp(0., 1.);
@@ -137,7 +141,7 @@ impl Rig {
         let b = self.current;
         let body = a.pose.body.slerp(b.pose.body, t);
         let velocity = a.pose.velocity.lerp(b.pose.velocity, t);
-        let position = pos - b.pose.velocity * (self.step * (1. - t));
+        let position = self.position(pos, t);
         let nose = body * Vec3::NEG_Z;
         let boom = a.boom.slerp(b.boom, t);
         let trail = boom * Vec3::NEG_Z;

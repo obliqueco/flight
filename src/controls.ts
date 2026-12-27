@@ -20,6 +20,7 @@ export const bindings = {
   fire: ["Enter"],
   missileCamera: ["KeyI"],
   camera: ["KeyC"],
+  photo: ["F8"],
   telemetry: ["KeyV"],
   interface: ["KeyU"],
   sound: ["KeyM"],
@@ -92,6 +93,7 @@ const flightKeys = new Set<Action>([
 
 export function actionFor(event: KeyboardEvent) {
   if (event.isComposing || event.metaKey || event.altKey) return;
+  if (event.code === "KeyP" && event.shiftKey && !event.ctrlKey) return "photo";
   const action = actions.get(event.code);
   if (action && (!event.ctrlKey || flightKeys.has(action))) return action;
 }

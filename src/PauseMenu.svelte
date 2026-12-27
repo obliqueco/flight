@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Aperture,
     EyeOff,
     House,
     Keyboard,
@@ -13,6 +14,7 @@
     oncontrols,
     onsettings,
     onhide,
+    onphoto,
     onrestart,
     onmenu,
     armed,
@@ -22,6 +24,7 @@
     oncontrols: () => void;
     onsettings: () => void;
     onhide: () => void;
+    onphoto: () => void;
     onrestart: () => void;
     onmenu: () => void;
     armed: boolean;
@@ -36,6 +39,7 @@
       <button class="primary" onclick={onresume}>
         <Play fill="currentColor" />Resume <kbd>Space</kbd>
       </button>
+      <button onclick={onphoto}><Aperture />Photo mode <kbd>F8</kbd></button>
       <button onclick={oncontrols}><Keyboard />Controls <kbd>H</kbd></button>
       <button onclick={onsettings}><Gear />Settings <kbd>G</kbd></button>
       <button onclick={onhide}><EyeOff />Hide HUD <kbd>U</kbd></button>
@@ -84,7 +88,10 @@
     gap: 8px;
   }
   .actions {
-    grid-template-columns: 1.35fr 1fr 1fr 1.1fr;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .primary {
+    grid-column: span 2;
   }
   .leave {
     display: grid;

@@ -5,11 +5,13 @@
 @group(0) @binding(11) var air_out: texture_storage_3d<rgba16float,write>;
 @group(0) @binding(12) var air: texture_3d<f32>;
 @group(0) @binding(27) var air_history: texture_3d<f32>;
+@group(0) @binding(39) var<storage,read> drop_phase: array<vec4f>;
 
 const period = 16384.;
 const weather_span = 40960.;
 const base = 670.;
 const thickness = 2010.;
+const column_height = 7040.;
 const cloud_extinction = .017;
 const far_air = 18000.;
 
@@ -64,8 +66,30 @@ fn moving(p:vec3f)->vec3f {
     return p-vec3f(f.drift.x,0.,f.drift.y);
 }
 
-fn cloud_density(p:vec3f,h:f32,dist:f32)->f32 {
-    let uvw=p/weather_span+vec3f(.36,.53,.71);
+fn cloud_coords(p:vec3f)->vec3f {
+    return p/weather_span+vec3f(f.bolt.w,0.,f.fallen.w);
+}
+
+fn storm_cell(p:vec2f)->vec4f {
+    var nearest=vec4f(0.,0.,1e8,0.);
+    for(var i=0;i<5;i++){
+        let cell=f.cells[i];
+        let delta=p-cell.xy;
+        let q=(delta-round(delta/weather_span)*weather_span)/cell.z;
+        let d=dot(q,q);
+        if(d<nearest.z){nearest=vec4f(q,d,cell.w);}
+    }
+    return nearest;
+}
+
+fn rain_field(p:vec2f)->f32 {
+    if(f.front.x<=0.){return 1.;}
+    let d=sqrt(storm_cell(p).z);
+    return 1.-f.front.x*smoothstep(.42,1.,d);
+}
+
+fn low_cloud(p:vec3f,h:f32,dist:f32)->f32 {
+    let uvw=cloud_coords(p)+vec3f(.36,.53,.71);
     let front=textureSampleLevel(shapes,linear_repeat,vec3f(uvw.x,.37,uvw.z),0.);
     let warp=(front.rbg-.5)*vec3f(.11,.043,.075);
     let large=textureSampleLevel(shapes,linear_repeat,uvw*vec3f(3.,2.,2.)+warp,0.);
@@ -76,8 +100,8 @@ fn cloud_density(p:vec3f,h:f32,dist:f32)->f32 {
     let bottom=.09+.135*(large.b-.5)+.08*(form.g-.5)+.12*(front.g-.5);
     let top=clamp(.61+.21*(large.g-.5)+.21*(form.a-.5)+.165*(large.a-.5)+.56*(front.g-.5),.32,.99);
     let profile=smoothstep(bottom,bottom+.147,h)*(1.-smoothstep(.32*top,top,h));
-    // Cover fills the gaps between clouds until they join into one layer.
-    let edge=shaped-.464+.34*f.sky.x-.21*(1.-profile);
+    let breaks=smoothstep(0.,.5,f.front.y)*smoothstep(.46,.59,front.r);
+    let edge=shaped-.534+.417*f.sky.x*(1.-breaks)-.078*f.front.x-.225*(1.-profile);
     let coverage=smoothstep(-.052,.05,edge);
     if(coverage==0. || profile==0.){return 0.;}
     let fine=textureSampleLevel(shapes,linear_repeat,q*vec3f(13.,15.,17.)+.035*form.brg,0.);
@@ -91,11 +115,77 @@ fn cloud_density(p:vec3f,h:f32,dist:f32)->f32 {
     return density*profile*coverage;
 }
 
+fn cumulonimbus(p:vec3f,dist:f32)->f32 {
+    let cell=storm_cell(p.xz);
+    let h=(p.y-base)/max(1.,cell.w-base);
+    if(cell.z>3.6 || h>1.12){return 0.;}
+    let uv=cloud_coords(p);
+    let tower=textureSampleLevel(shapes,linear_repeat,uv*vec3f(4.,3.,4.)+.27,0.);
+    let mature=.62+.38*cos(cell.w*.0039);
+    let head=smoothstep(.64,.96,h)*mature;
+    let foot=1.-smoothstep(.075,.38,h);
+    let lean=vec2f(.2,-.09)*h+vec2f(.27,.09)*head;
+    let q=cell.xy-lean+.24*(tower.rb-.5);
+    let radius=length(q*vec2f(.94,1.1));
+    let width=.46+.51*foot+.54*head+.18*(1.-mature);
+    if(radius>width+.45){return 0.;}
+    let lobes=textureSampleLevel(shapes,linear_repeat,uv*vec3f(8.,7.,8.)+.036*tower.gbr,0.);
+    let curl=textureSampleLevel(shapes,linear_repeat,uv*vec3f(19.,17.,19.)+.045*lobes.rgb,0.);
+    let shape=.63*(tower.g-.43)+.43*(lobes.g-.43)+.28*(lobes.r-.5)+.25*(curl.g-.46);
+    let edge=width-radius+shape;
+    let floor_h=.041+.092*(lobes.r-.5)+.061*(curl.g-.4)+.082*radius*radius;
+    let cap=1.014-(.056+.29*(1.-mature))*radius+.085*(tower.r-.5)+.095*(lobes.g-.43)+.05*(curl.r-.5);
+    let outline=min(edge,min((h-floor_h)*4.,(cap-h)*6.));
+    if(outline<-.08){return 0.;}
+    let detail=textureSampleLevel(shapes,linear_repeat,uv*vec3f(41.,37.,41.)+.037*curl.brg,0.);
+    let erosion=(detail.g+.55*detail.b-.735)*mix(.17,.09,smoothstep(3000.,16000.,dist));
+    return smoothstep(-.036,.16,outline+erosion)*(.65+.35*lobes.r);
+}
+
+fn cloud_density(p:vec3f,h:f32,dist:f32)->f32 {
+    var mass=0.;
+    if(h<1.){mass=low_cloud(p,h,dist);}
+    if(f.front.x>0. && p.y<7450.){
+        mass=max(mass,cumulonimbus(p,dist)*f.front.x*f.front.x);
+    }
+    let uv=cloud_coords(p);
+    if(p.y>2750. && p.y<3850.){
+        let layer=textureSampleLevel(shapes,linear_repeat,uv*vec3f(3.,9.,3.),0.);
+        let tufts=textureSampleLevel(shapes,linear_repeat,uv*vec3f(13.,25.,15.)+layer.rbg*.047,0.);
+        let profile=1.-abs(p.y-3300.+360.*(layer.g-.5))/550.;
+        let cover=layer.r+.36*(tufts.g-.5)+.12*f.sky.x-.22*(1.-profile)-.085*f.front.x;
+        mass=max(mass,.28*profile*smoothstep(.65,.81,cover));
+    }
+    if(p.y>6250.){
+        let high=textureSampleLevel(shapes,linear_repeat,uv*vec3f(2.,4.,3.)+.43,0.);
+        let strands=vec3f(2.*uv.x+uv.z,24.*uv.y,39.*uv.z-13.*uv.x);
+        let wisp=textureSampleLevel(shapes,linear_repeat,strands+.14*high.agr,0.);
+        let profile=saturate(1.-abs(p.y-6950.+500.*(high.g-.5))/620.);
+        mass=max(mass,.024*profile*smoothstep(.52,.82,high.r+.69*(wisp.r-.5)));
+    }
+    return mass;
+}
+
+fn layer_height(u:f32)->f32 {
+    return column_height*u*(.32+.68*u);
+}
+
+fn layer_uv(y:f32)->f32 {
+    let inset=.5/f32(textureDimensions(sunlight).z);
+    let h=saturate((y-base)/column_height);
+    return clamp((sqrt(.1024+2.72*h)-.32)/1.36,inset,1.-inset);
+}
+
 fn cloud_lod(p:vec3f,h:f32,dist:f32)->f32 {
     if(dist<=4000.){return cloud_density(p,h,dist);}
-    let inset=.5/f32(textureDimensions(sunlight).z);
-    let uvw=vec3f(p.xz/weather_span,clamp(h,inset,1.-inset));
-    let mass=textureSampleLevel(sunlight,linear_repeat,uvw,0.).b;
+    let uvw=vec3f(p.xz/weather_span,layer_uv(p.y));
+    var mass=textureSampleLevel(sunlight,linear_repeat,uvw,0.).b;
+    if(mass>0. && mass<.85 && dist<19500.){
+        let detail=textureSampleLevel(shapes,linear_repeat,p*(23./weather_span),0.);
+        let curl=textureSampleLevel(shapes,linear_repeat,p*(51./weather_span)+detail.grb*.037,0.);
+        let erosion=.57*(detail.g-.48)+.23*(detail.r-.5)+.35*(curl.g-.51);
+        mass*=mix(.42,1.36,smoothstep(-.035,.23,mass+erosion));
+    }
     if(dist>=5600.){return mass;}
     return mix(cloud_density(p,h,dist),mass,smoothstep(4000.,5600.,dist));
 }
@@ -105,20 +195,21 @@ fn sunlight_volume(@builtin(global_invocation_id) invocation:vec3u) {
     let id=invocation+vec3u(0u,8u*u32(f.sky.w),0u);
     let size=textureDimensions(light_out);
     let ground=(vec2f(id.xy)+.5)*weather_span/vec2f(size.xy);
-    let dz=thickness/f32(size.z);
     var depth=0.;
     for(var i=i32(size.z)-1;i>=0;i--){
         var delta=0.;
-        for(var j=0;j<4;j++){
-            let h=(f32(i)+(f32(j)+.5)*.25)/f32(size.z);
-            let y=base+thickness*h;
+        let low=layer_height(f32(i)/f32(size.z));
+        let high=layer_height(f32(i+1)/f32(size.z));
+        let dz=(high-low)/3.;
+        for(var j=0;j<3;j++){
+            let y=base+low+(f32(j)+.5)*dz;
             let p=vec3f(ground.x,0.,ground.y)+f.key.xyz*(y/f.key.y);
-            delta+=cloud_density(p,h,0.)*cloud_extinction*dz*.25/f.key.y;
+            delta+=cloud_density(p,(y-base)/thickness,0.)*cloud_extinction*dz/f.key.y;
         }
         let t=depth+.5*delta;
         let h=(f32(i)+.5)/f32(size.z);
-        let point=vec3f(ground.x,base+h*thickness,ground.y);
-        let mass=cloud_density(point,h,11000.);
+        let point=vec3f(ground.x,base+layer_height(h),ground.y);
+        let mass=cloud_density(point,(point.y-base)/thickness,11000.);
         let fog=sea_fog(vec3f(ground.x,850.*h,ground.y));
         textureStore(light_out,vec3i(vec2i(id.xy),i),vec4f(exp(-t),exp(-.18*t),mass,sqrt(fog*700.)));
         depth+=delta;
@@ -127,9 +218,7 @@ fn sunlight_volume(@builtin(global_invocation_id) invocation:vec3u) {
 
 fn illumination(p:vec3f)->vec2f {
     let uv=(p.xz-f.key.xz*(p.y/f.key.y))/weather_span;
-    let inset=.5/f32(textureDimensions(sunlight).z);
-    let h=clamp((p.y-base)/thickness,inset,1.-inset);
-    return textureSampleLevel(sunlight,linear_repeat,vec3f(uv,h),0.).rg;
+    return textureSampleLevel(sunlight,linear_repeat,vec3f(uv,layer_uv(p.y)),0.).rg;
 }
 
 fn terrain_light(p:vec3f)->f32 {
@@ -148,11 +237,21 @@ fn phase(mu:f32,g:f32)->f32 {
     return (1.-g*g)/(denom*sqrt(denom));
 }
 
+fn rainbow(d:vec3f)->vec3f {
+    if(f.front.y<=0. || f.solar.y<=0.){return vec3f(0.);}
+    let radius=acos(clamp(dot(d,-f.solar.xyz),-1.,1.));
+    let bins=arrayLength(&drop_phase);
+    let x=clamp(radius*(f32(bins)/3.14159265)-.5,0.,f32(bins-1u));
+    let i=min(u32(x),bins-2u);
+    let spectrum=mix(drop_phase[i].rgb,drop_phase[i+1u].rgb,x-f32(i));
+    return .5*f.light.rgb*smoothstep(0.,.035,f.solar.y)*spectrum;
+}
+
 fn sea_fog(p:vec3f)->f32 {
     let banks=textureSampleLevel(shapes,linear_repeat,p*vec3f(2.,7.,2.)/period+.32,0.);
     let streak=textureSampleLevel(shapes,linear_repeat,p*vec3f(6.,15.,6.)/period,0.);
     let coverage=smoothstep(.39,.71,banks.r+.32*(streak.r-.5));
-    return (.00009+.0013*coverage)*exp(-max(p.y,0.)/(82.+150.*coverage));
+    return (.000042+.00074*coverage)*exp(-max(p.y,0.)/(68.+124.*coverage));
 }
 
 fn fog_lod(p:vec3f,dist:f32)->f32 {
@@ -165,25 +264,39 @@ fn fog_lod(p:vec3f,dist:f32)->f32 {
     return mix(sea_fog(p),density,smoothstep(1500.,2200.,dist));
 }
 
-fn cloud_light(h:f32,light:vec2f,sunlit:f32,forward:f32,mu:f32)->vec3f {
-    let dull=f.sky.x*f.sky.x*(1.-smoothstep(.2,.85,h));
-    let ambient=mix(mix(vec3f(.058,.105,.193),vec3f(.34,.49,.73),saturate(h*1.3)),vec3f(.074,.088,.102),dull);
+fn cached_density(p:vec3f)->f32 {
+    return textureSampleLevel(sunlight,linear_repeat,vec3f(p.xz/weather_span,layer_uv(p.y)),0.).b;
+}
+
+fn cloud_light(p:vec3f,h:f32,light:vec2f,sunlit:f32,forward:f32,mu:f32)->vec3f {
+    let dull=max(f.sky.x*f.sky.x,f.front.x)*(1.-smoothstep(.08,.91,h));
+    let billow=textureSampleLevel(shapes,linear_repeat,p*(21./weather_span),0.);
+    let detail=textureSampleLevel(shapes,linear_repeat,p*(54./weather_span)+billow.bgr*.043,0.);
+    let relief_p=p+230.*(billow.gbr-.5)+118.*(detail.grb-.5);
+    let shadow=cached_density(relief_p+vec3f(0.,275.,0.));
+    let deep_shadow=cached_density(relief_p+vec3f(0.,730.,0.));
+    let side=cached_density(relief_p+f.key.xyz*290.);
+    let texture=.35*(billow.g-.45)+.23*(detail.g-.45)+.15*(detail.b-.5);
+    let open=saturate(.93-.56*shadow-.34*deep_shadow-.41*side+texture);
+    let height=saturate(h*.43);
+    let scatter=mix(vec3f(.029,.049,.081),vec3f(.162,.225,.319),height);
+    let ambient=scatter+mix(vec3f(.124,.15,.185),vec3f(.36,.39,.435),height)*open;
     let silver=.098*light.y*forward+.015*phase(mu,.83)*light.x;
-    let bounce=.25*light.y*(1.-light.x);
-    // Thick storm cloud is a little darker, even where the sun reaches it.
-    let deep=1.-.3*f.sky.x*f.sky.x;
-    return ambient*f.ambient.rgb*mix(1.,deep,.7)+deep*vec3f(1.,.827,.607)*f.light.rgb*(1.42*sunlit+silver+bounce);
+    let bounce=.25*light.y*(1.-light.x)+.16*open*open*(1.-side);
+    let deep=1.-.3*dull;
+    return ambient*f.ambient.rgb*mix(1.,deep,.7)+deep*vec3f(1.,.875,.698)*f.light.rgb*((1.02+.36*open)*sunlit+silver+bounce);
 }
 
 fn distant_clouds(eye:vec3f,d:vec3f,mu:f32,forward:f32,jitter:f32)->vec4f {
-    let top=eye.y-base-thickness;
-    let slope=-d.y;
-    if(slope<.01 || top<=0.){return vec4f(0,0,0,1);}
-    let start=max(far_air,top/slope);
-    let stop=min(78000.,(top+thickness+490.)/slope);
+    let above=smoothstep(3300.,9700.,eye.y);
+    let reach=mix(34500.,78000.,above);
+    let slope=select(d.y,.00001,abs(d.y)<.00001);
+    let ends=(vec2f(base-490.,base+column_height)-eye.y)/slope;
+    let start=max(far_air,min(ends.x,ends.y));
+    let stop=min(reach,max(ends.x,ends.y));
     var result=vec4f(0,0,0,1);
     if(stop<=start){return result;}
-    let count=clamp(ceil((stop-start)/135.),10.,80.);
+    let count=clamp(ceil((stop-start)/mix(440.,215.,above)),4.,80.);
     let step=(stop-start)/count;
     let haze=mix(vec3f(.23,.4,.63)*f.ambient.rgb,vec3f(.85,.705,.56)*f.light.rgb,pow(saturate(mu),4.));
     for(var i=0.;i<count;i+=1.){
@@ -191,20 +304,19 @@ fn distant_clouds(eye:vec3f,d:vec3f,mu:f32,forward:f32,jitter:f32)->vec4f {
         let t=start+(i+.29+.42*fract(jitter+.618034*i))*step;
         let delta=t-far_air;
         let warp=textureSampleLevel(shapes,linear_repeat,vec3f(d.xz*t*.000009,.63),0.).ra-.5;
-        let shift=(warp-vec2f(-d.z,d.x)*.28)*min(delta*.68,19700.);
+        let shift=(warp-vec2f(-d.z,d.x)*.28)*min(max(0.,t-33000.)*.68,19700.);
         let p=eye+t*d+vec3f(shift.x,(t*t-far_air*far_air)/12742000.,shift.y);
         let h=(p.y-base)/thickness;
-        if(h<0. || h>1.){continue;}
-        let mass=cloud_lod(p,h,t);
+        if(h<0. || p.y>base+column_height){continue;}
+        let mass=cached_density(p)*pow(1.-smoothstep(.58*reach,reach,t),3.);
         if(mass<=0.){continue;}
         let light=illumination(p);
-        let lit=cloud_light(h,light,dot(light,vec2f(.78,.22)),forward,mu);
-        let source=mix(haze,lit*(.68+.34*smoothstep(.12,.58,h)),exp(-delta*.000022));
+        let lit=cloud_light(p,h,light,dot(light,vec2f(.78,.22)),forward,mu);
+        let source=mix(haze,lit,exp(-delta*mix(.00016,.000022,above)));
         let trans=exp(-cloud_extinction*step*mass);
         result=vec4f(result.rgb+result.a*(1.-trans)*source,result.a*trans);
     }
-    let blend=smoothstep(0.,2000.,top)*(1.-smoothstep(39000.,72000.,start));
-    return mix(vec4f(0,0,0,1),result,blend);
+    return result;
 }
 
 // Each frame marches one ray in every 2 x 2 block. The rest reproject the
@@ -252,7 +364,7 @@ fn march_sky(id:vec2u) {
     let forward=.80*phase(mu,.62)+.2*phase(mu,-.22);
     let haze_light=vec3f(.148,.285,.54)*f.ambient.rgb;
     let beam=warm*f.light.rgb*(.095+.085*phase(mu,.63));
-    let above=smoothstep(base+thickness,base+thickness+2000.,eye.y);
+    let bow=rainbow(d);
     let jitter=fract(52.982*fract(dot(vec2f(id),vec2f(.06711056,.00583715))));
     var result=vec4f(0,0,0,1);
     var near=0.;
@@ -260,9 +372,10 @@ fn march_sky(id:vec2u) {
     for(var i=1u;i<size.z;i++){
         let u=f32(i)/f32(size.z-1u);
         let far=far_air*u*u;
-        let clear=eye.y+min(near*d.y,far*d.y)>base+thickness;
+        let clear=eye.y+min(near*d.y,far*d.y)>base+column_height;
         let below=eye.y+max(near*d.y,far*d.y)<base;
-        let spacing=select(26.+.006*near,58.+.009*near,below);
+        let high=eye.y+min(near*d.y,far*d.y)>base+thickness;
+        let spacing=select(29.+.006*near,62.+.009*near,below||high);
         let count=select(clamp(ceil((far-near)/spacing),2.,24.),1.,clear);
         let step=(far-near)/count;
         for(var j=0.;j<count;j+=1.){
@@ -272,13 +385,24 @@ fn march_sky(id:vec2u) {
             if(p.y < -40.){break;}
             let h=(p.y-base)/thickness;
             var mass=0.;
-            if(h>0. && h<1.){mass=cloud_lod(p,h,t)*(1.-(1.-above)*smoothstep(12500.,far_air,t));}
+            if(h>0. && p.y<base+column_height){mass=cloud_lod(p,h,t);}
             var fog=0.;
             if(p.y<850.){fog=fog_lod(p,t)*(1.-smoothstep(580.,850.,p.y));}
-            // Rain hangs as a grey veil below the clouds.
-            let veil=f.sky.y*.00021*(1.-smoothstep(0.,.45,h));
+            var rain=0.;
+            var veil=0.;
+            if(h<.5 && f.front.y>0.){
+                let field=rain_field(p.xz);
+                if(field>0.){
+                    let fall=p.xz+f.front.zw*(p.y/42.);
+                    let bands=textureSampleLevel(shapes,linear_repeat,vec3f(fall.x,p.y*.11,fall.y)*vec3f(19.,8.,9.)/weather_span,0.);
+                    let shaft=smoothstep(.28,.71,bands.r+.32*(bands.g-.48));
+                    rain=field*f.front.y*(.00036+.00053*f.front.x)*(.48+1.1*shaft);
+                    veil=rain*(1.-smoothstep(0.,.5,h));
+                }
+            }
             let haze=.000048*exp(-max(0.,p.y)*.00055)+veil;
-            var source=(haze*haze_light+veil*vec3f(.24,.17,-.05)*f.ambient.rgb)*mix(vec3f(1.),vec3f(.37,.335,.30),gloom(p.y));
+            let shade=max(f.sky.x*f.sky.x*under_cloud(p.y),saturate(veil*3200.));
+            var source=(haze*haze_light+veil*vec3f(.17,.11,-.04)*f.ambient.rgb)*mix(vec3f(1.),vec3f(.34,.33,.32),shade);
             let extinction=haze+fog+cloud_extinction*mass;
             var visibility=1.;
             if(fog+mass>0. || p.y<base+thickness){
@@ -286,15 +410,23 @@ fn march_sky(id:vec2u) {
                 let ground=terrain_light(f.eye.xyz+t*d);
                 let sunlit=ground*(.78*light.x+.22*light.y);
                 visibility=sunlit;
-                let fog_light=vec3f(.125,.214,.318)*f.ambient.rgb*mix(1.,.36,gloom(p.y))+warm*f.light.rgb*sunlit*(.52+.116*forward);
-                let lit=cloud_light(h,light,sunlit,forward,mu);
-                source+=fog*fog_light+cloud_extinction*mass*lit;
+                if(veil>0. && light.x>0. && f.solar.y>0.){
+                    let depth=1.-saturate(2.*h);
+                    let column=max(0.,base-p.y)+.5*thickness*depth*depth*depth*(1.-.5*depth);
+                    let direct=ground*light.x*exp(-rain*column/f.solar.y);
+                    source+=veil*direct*bow;
+                }
+                let fog_light=vec3f(.125,.214,.318)*f.ambient.rgb*mix(1.,.36,shade)+warm*f.light.rgb*sunlit*(.52+.116*forward);
+                source+=fog*fog_light;
+                if(mass>0.){
+                    source+=cloud_extinction*mass*cloud_light(p,h,light,sunlit,forward,mu);
+                }
             }
-            source+=haze*beam*visibility;
+            source+=haze*beam*visibility*(1.-.88*shade);
             let trans=exp(-extinction*step);
             result=vec4f(result.rgb+result.a*(1.-trans)*source/extinction,result.a*trans);
         }
-        if(i==size.z-1u && result.a>.009 && above>0.){
+        if(i==size.z-1u && result.a>.009){
             let far_volume=distant_clouds(eye,d,mu,forward,jitter);
             result=vec4f(result.rgb+result.a*far_volume.rgb,result.a*far_volume.a);
         }
@@ -325,5 +457,5 @@ fn sheet_lightning(uv:vec2f)->vec3f{
     let d=normalize(f.look.xyz+clip.x*f.right.xyz+clip.y*f.up.xyz);
     let source=f.bolt.xyz+vec3f(0.,250.,0.)-f.eye.xyz;
     let near=1.-dot(d,normalize(source));
-    return vec3f(.75,.86,1.2)*f.storm.x*(1.-.3*f.light.w)*(.26+1.5*exp(-9.*near)+2.2*exp(-90.*near));
+    return vec3f(.75,.86,1.2)*f.storm.x*(1.-.3*f.light.w)*(.045*f.sky.y+1.5*exp(-24.*near)+2.2*exp(-140.*near));
 }

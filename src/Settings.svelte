@@ -133,6 +133,9 @@
         {#each weatherModes as mode (mode)}<option>{mode}</option>{/each}
       </select>
     </label>
+    {#if settings.weather === "Storm"}
+      <p>Rain falls under the tall storm clouds. Fly toward a dark base.</p>
+    {/if}
     <label class="option">
       <SunMoon />Time of day
       <select bind:value={settings.time}>

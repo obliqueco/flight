@@ -1,4 +1,4 @@
-use wgpu::*;
+use wgpu::{util::DeviceExt, *};
 
 const NOISE: u32 = 128;
 const LIGHT: u32 = 256;
@@ -112,6 +112,11 @@ impl Weather {
             pass.dispatch_workgroups(LIGHT / 8, LIGHT / 8, 1);
         }
         queue.submit([encoder.finish()]);
+        let rainbow = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Raindrop scattering phase"),
+            contents: bytemuck::cast_slice(&crate::rainbow::phase_table()),
+            usage: BufferUsages::STORAGE,
+        });
         let [march, reproject] = ["integrate_sky", "reproject_sky"].map(|name| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some(name),
@@ -133,6 +138,10 @@ impl Weather {
                 texture(8, &field),
                 texture(10, &sunlight),
                 texture(11, &scattering[i]),
+                BindGroupEntry {
+                    binding: 39,
+                    resource: rainbow.as_entire_binding(),
+                },
                 texture(27, &scattering[1 - i]),
             ];
             [&march, &reproject].map(|pipeline| {

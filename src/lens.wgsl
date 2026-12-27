@@ -131,7 +131,7 @@ struct Deposit {
     }
     let p=corner(i)*1.65;
     let uv=center.xy+p*center.z*size.y/size;
-    let key=vec2f(dot(f.key.xyz,normalize(f.right.xyz)),-dot(f.key.xyz,normalize(f.up.xyz))-.56);
+    let key=vec2f(dot(f.key.xyz,normalize(f.right.xyz)),-dot(f.key.xyz,normalize(f.up.xyz))-.9);
     return Deposit(vec4f((uv-.5)*vec2f(2.,-2.),0.,1.),p,center.zw,flow,key/max(.001,length(key)));
 }
 
@@ -142,20 +142,22 @@ struct Deposit {
     let flow=v.flow.xy;
     let dir=flow/max(.0001,length(flow));
     let along=dot(dir,v.local);
-    let stretch=min(.34,length(flow)*1.65);
+    let stretch=min(.33,length(flow)*1.7);
     let p=v.local-dir*along*stretch;
     let ripple=noise(p*2.6+seed*151.)-.5;
     let r=length(p);
     let fade=v.size.y;
     if(v.flow.w==2.){
         let taper=.5+.5*v.local.x;
-        let broken=smoothstep(.2,.5,noise(vec2f(taper*length(flow)*60.,seed*77.))+.35*taper);
-        let across=v.local.y/max(.15,.35+.65*taper);
+        let s=taper*length(flow);
+        let broken=smoothstep(.27,.68,noise(vec2f(s*129.,seed*77.))+.33*taper);
+        let bend=.5*(1.-taper)*sin(137.*s+seed*36.);
+        let across=(v.local.y+bend)/(.16+.46*taper+.19*broken);
         if(abs(across)>=1.){discard;}
-        let bent=filtered(rendered(uv-v.key*across*v.size.x*2.2*size.y/size));
-        let shine=.10*(1.-across*across)-.15*across*across;
-        let cover=(1.-pow(across,4.))*(.25+.75*taper)*broken*fade*.95;
-        return vec4f((bent+shine)*cover*vignette(uv),cover);
+        let bent=filtered(rendered(uv-v.key*across*v.size.x*1.65*size.y/size));
+        let shine=bent*(.93+.34*across)+.06*sqrt(skylight(f.eye.y))*(1.-across*across);
+        let cover=(1.-smoothstep(.44,1.,abs(across)))*taper*broken*fade*.68;
+        return vec4f(shine*cover*vignette(uv),cover);
     }
     if(v.flow.w==0.){
         let grain=noise(p*4.+seed*91.);
@@ -166,18 +168,24 @@ struct Deposit {
         let powder=vec3f(.32+.16*seed+.08*edge);
         return vec4f(powder*alpha,alpha);
     }
-    let d=r+.135*ripple+stretch*max(0.,-along)*length(p-dir*dot(p,dir));
-    if(d>1.07){discard;}
-    let normal=p/max(.001,r);
-    let bend=v.size.x*size.y/size*(p*(1.44+.94*d*d)+ripple*.095);
+    let warp=vec2f(ripple,noise(p*1.8+seed*87.)-.5);
+    let q=p*(1.+clamp(-along,-.8,.8)*stretch*.37)+warp*(.14+.12*seed);
+    let d=length(q);
+    let blur=clamp(.65/(v.size.x*size.y),.07,.47);
+    if(d>1.+blur){discard;}
+    let normal=q/max(.001,d);
+    let slope=q*inverseSqrt(max(.16,1.-.85*d*d));
+    let bend=v.size.x*size.y/size*(slope*(1.8+.55*seed)+.15*warp);
     let bg=filtered(rendered(uv-bend));
-    let rim=smoothstep(.59,.98,d);
-    let sky=pow(saturate(dot(normal,v.key)),6.);
-    let spec=p-v.key*.63;
-    let glint=exp(-91.*dot(spec,spec));
-    let arc=exp(-abs(d-.80)*14.)*(.18+.82*sky);
-    let caustic=smoothstep(.18,.81,-dot(p,v.key))*(1.-rim);
-    let color=bg*(.96-rim*.4)+vec3f(.83,.94,1.)*(.63*glint+.49*arc+.29*caustic);
-    let alpha=(1.-smoothstep(.86,1.06,d))*fade*.91;
+    let rim=smoothstep(.55,.96,d);
+    let sky=dot(normal,v.key);
+    let spec=q-v.key*(.52+.22*seed);
+    let glint=exp(-72.*dot(spec,spec));
+    let arc=exp(-abs(d-.83)*11.)*smoothstep(.2,.98,sky);
+    let caustic=exp(-10.*abs(d-.61))*smoothstep(.05,.92,-sky);
+    let reflection=sqrt(skylight(f.eye.y)*vec3f(.77,.93,1.1));
+    let color=bg*(.96-.45*rim-.18*saturate(sky))
+        +reflection*(.57*glint+.29*arc+.34*caustic+.04*d);
+    let alpha=(1.-smoothstep(.91-blur,1.+blur,d))*fade*.92;
     return vec4f(color*alpha*vignette(uv),alpha);
 }

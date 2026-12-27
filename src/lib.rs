@@ -22,6 +22,8 @@ mod lens;
 mod mesh;
 #[cfg(target_arch = "wasm32")]
 mod optics;
+#[cfg(any(target_arch = "wasm32", test))]
+mod rainbow;
 #[cfg(target_arch = "wasm32")]
 mod reflections;
 #[cfg(any(target_arch = "wasm32", test))]

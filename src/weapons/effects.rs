@@ -1,9 +1,16 @@
 use super::{BANDITS, Kind, Missile, STATIONS, Strike, TAIL, TRAIL_LIFE, Weapons, gun::Aircraft};
-use crate::{view::View, wake::Billboard};
+use crate::{
+    view::{Pose, View},
+    wake::Billboard,
+    world::orientation,
+};
 use glam::{Mat4, Vec2, Vec3};
 
 pub const MAX_EFFECTS: usize = (STATIONS + 1) * 704 + BANDITS * 384 + 1024 + 48 * 26;
 pub const UNIFORMS: usize = STATIONS * 21;
+pub const STAGED: usize = 4;
+const TRACERS: usize = 12;
+pub const STAGED_EFFECTS: usize = (STAGED + 1) * (TRACERS + 1) + STAGED * 2;
 
 fn radial(angle: f32) -> Vec3 {
     let (x, z) = angle.sin_cos();
@@ -94,6 +101,36 @@ impl Effects<'_> {
         }
     }
 
+    fn nozzles(&mut self, position: Vec3, jet: Aircraft, burner: bool) {
+        let (radius, length, glow) = if burner {
+            (0.8, 3.6, 0.75)
+        } else {
+            (0.57, 1.25, 0.27)
+        };
+        for x in [-1.04, 1.04] {
+            let nozzle = position + jet.pose.body * Vec3::new(x, 0., 7.1);
+            self.emit(nozzle, radius, -jet.nose() * length, glow, [0., 0., 9.]);
+        }
+    }
+
+    fn burst(&mut self, jet: Aircraft, time: f32) {
+        let mut gun = super::gun::Gun::default();
+        gun.spool = 1.;
+        self.muzzle(jet, 0.038 - time % 0.01);
+        for i in 0..TRACERS {
+            gun.fired = (time * 100.).floor() as u32 + (TRACERS - i) as u32;
+            let Some(mut round) = gun.step(0.01, true, jet, true) else {
+                break;
+            };
+            let age = (time % 0.01) + 0.006 + i as f32 * 0.01;
+            round.step(age, self.wind);
+            let axis = round.velocity * 0.0036;
+            let range = round.position.distance(self.view.eye);
+            let width = (range * 0.0015).clamp(0.064, 0.65);
+            self.emit(round.position, width, axis, 0.96, [0., age, 1.]);
+        }
+    }
+
     fn combat(&mut self, weapons: &Weapons, fraction: f32) {
         let combat = &weapons.combat;
         self.muzzle(combat.player, combat.gun.flash);
@@ -122,15 +159,7 @@ impl Effects<'_> {
             } else {
                 // Full afterburner from the holdback to the end of the climb.
                 let burner = bot.launch.as_ref().is_some_and(|launch| launch.cleared);
-                let (radius, length, glow) = if burner {
-                    (0.8, 3.6, 0.75)
-                } else {
-                    (0.57, 1.25, 0.27)
-                };
-                for x in [-1.04, 1.04] {
-                    let nozzle = position + bot.jet.pose.body * Vec3::new(x, 0., 7.1);
-                    self.emit(nozzle, radius, aft * length, glow, [0., 0., 9.]);
-                }
+                self.nozzles(position, bot.jet, burner);
             }
         }
         for round in combat.rounds.iter().filter(|r| r.tracer) {
@@ -381,6 +410,53 @@ impl Effects<'_> {
             self.emit(p, 0.085, velocity * 0.016, burn * (1. - u), [seed, u, 1.]);
         }
     }
+}
+
+pub fn stage(
+    actors: &[f32],
+    view: &View,
+    wind: Vec3,
+    models: &mut [f32],
+    output: &mut Vec<Billboard>,
+) -> [Option<(Vec3, f32)>; STAGED] {
+    let mut effects = Effects {
+        view,
+        origin: Vec3::ZERO,
+        wind,
+        output,
+    };
+    let actor = |position, body| Aircraft {
+        position,
+        pose: Pose {
+            body,
+            velocity: Vec3::ZERO,
+            airspeed: 0.,
+        },
+    };
+    let time = actors[0];
+    if actors[1] > 0. {
+        effects.burst(actor(view.position, view.body), time);
+    }
+    let mut positions = [None; STAGED];
+    for (i, values) in actors[2..]
+        .as_chunks::<7>()
+        .0
+        .iter()
+        .take(STAGED)
+        .enumerate()
+    {
+        let position = view.position + Vec3::from_slice(values);
+        let body = orientation(values[3], values[4], values[5]);
+        let jet = actor(position, body);
+        let model = Mat4::from_rotation_translation(body, position);
+        models[i * 16..i * 16 + 16].copy_from_slice(&model.to_cols_array());
+        positions[i] = Some((position, 0.));
+        effects.nozzles(position, jet, true);
+        if values[6] > 0. {
+            effects.burst(jet, time + 0.003 * (i + 1) as f32);
+        }
+    }
+    positions
 }
 
 impl Weapons {
