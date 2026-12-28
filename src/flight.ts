@@ -42,6 +42,7 @@ export const flightConfig = {
   rudder: 0.65,
   throttlePerSecond: 0.4,
   ratedThrustLbf: 29000,
+  speedLimitKts: 0,
 };
 
 interface Module {
@@ -563,7 +564,9 @@ export class Flight {
       let pitch = response(p) * c.pitch;
       let deckG = 0;
       const { from, to } = c.overspeed;
-      const overspeed = clamp((this.pressure - from) / (to - from), 0, 1);
+      const overspeed = c.speedLimitKts
+        ? clamp((this.knots / c.speedLimitKts - 0.95) * 20, 0, 1)
+        : clamp((this.pressure - from) / (to - from), 0, 1);
       if (this.deck && !ground && this.deck !== "launch") this.deck = undefined;
       if (this.deck === "ready" && throttle >= 0.95 && !axes[4])
         this.deck = "launch";
@@ -608,7 +611,7 @@ export class Flight {
           Math.min(
             throttle,
             c.enginePower[this.engineDamage],
-            1 - (1 - c.overspeed.throttle) * overspeed,
+            1 - (c.speedLimitKts ? 1 : 1 - c.overspeed.throttle) * overspeed,
           ),
           this.flapCommand,
           Number(this.brake),
@@ -671,5 +674,10 @@ export async function loadFlight() {
   // Emscripten module. It resolves fdm.wasm relative to its own URL.
   const url = new URL("./jsbsim/fdm.mjs", window.location.href).href;
   const { default: create } = await import(/* @vite-ignore */ url);
-  return new Flight(await create());
+  const module = await create();
+  if (import.meta.env?.DEV) {
+    const { configureModel } = await import("./jetSetup.ts");
+    await configureModel(module);
+  }
+  return new Flight(module);
 }
