@@ -82,6 +82,6 @@ for side, sign in [('L',-1), ('R',1)]:
         obj = bpy.data.objects.new(label+'.'+side,mesh)
         obj['wing_generator'] = True
         assembly.objects.link(obj)
-bpy.ops.export_scene.gltf(filepath=str(root/'src/structure.glb'),collection=assembly.name,
+bpy.ops.export_scene.gltf(filepath=str(root/'crates/vector/assets/structure.glb'),collection=assembly.name,
                           use_active_scene=True,export_tangents=True,export_animations=False)
 print([(o.name,len(o.data.polygons)) for o in assembly.objects])

@@ -6,6 +6,7 @@
     Crosshair,
     Gauge,
     Monitor,
+    Orbit,
     Pause,
     RotateCcw,
     SunMoon,
@@ -15,7 +16,7 @@
   } from "lucide-svelte";
   import { timeModes } from "./daytime";
   import { weatherModes } from "./weather";
-  import { defaults, presets, type Quality } from "./settings";
+  import { defaults, presets, supportsRays, type Quality } from "./settings";
 
   let {
     settings = $bindable(),
@@ -90,6 +91,18 @@
       {/each}
     </div>
     <p>{descriptions[settings.quality]}</p>
+    <label class="option rays">
+      <Orbit />Ray-traced reflections
+      {#if supportsRays(settings.quality)}
+        <input
+          type="checkbox"
+          role="switch"
+          bind:checked={settings.rayTracing}
+        />
+      {:else}
+        <span>Medium or higher</span>
+      {/if}
+    </label>
   </fieldset>
   <fieldset class="flight">
     <legend>Flight</legend>
@@ -282,8 +295,16 @@
     line-height: 18px;
   }
   .flight {
-    margin-top: 24px;
+    margin-top: 12px;
     padding-top: 6px;
+  }
+  .rays {
+    margin-top: 6px;
+  }
+  .rays span {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 12px;
   }
   .option {
     gap: 12px;

@@ -27,6 +27,9 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+      - run: npm run check:engine
+        env:
+          CARGO_NET_OFFLINE: "true"
       - name: Package static site
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

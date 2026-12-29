@@ -47,8 +47,13 @@ export const presets = {
 };
 
 export type Quality = keyof typeof presets;
+export function supportsRays(quality: Quality) {
+  return presets[quality].reflectionSteps >= 16;
+}
+
 export const defaults = {
   quality: "High" as Quality,
+  rayTracing: true,
   sound: true,
   volume: 100,
   markers: true,
@@ -81,6 +86,7 @@ export function loadSettings() {
     if (timeModes.includes(saved.time)) settings.time = saved.time;
     if (weatherModes.includes(saved.weather)) settings.weather = saved.weather;
     for (const key of [
+      "rayTracing",
       "sound",
       "markers",
       "invertPitch",

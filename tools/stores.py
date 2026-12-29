@@ -188,7 +188,7 @@ if not stores:
     stores = build()
 
 bpy.ops.export_scene.gltf(
-    filepath=str(root / "src" / "stores.glb"),
+    filepath=str(root / "crates/vector/assets" / "stores.glb"),
     collection=stores.name,
     use_active_scene=True,
     export_tangents=True,

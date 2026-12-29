@@ -58,4 +58,4 @@ with TemporaryDirectory(dir=root / "src") as folder:
         image = asset["images"][asset["textures"][slot["index"]]["source"]]
         if image["mimeType"] != "image/png" or "bufferView" not in image:
             raise ValueError("Embed all three airframe PNGs")
-    output.replace(root / "src" / "jet.glb")
+    output.replace(root / "crates/vector/assets" / "jet.glb")

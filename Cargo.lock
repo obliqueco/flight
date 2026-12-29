@@ -770,6 +770,68 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "strata-audio"
+version = "0.1.0"
+source = "git+https://github.com/obliqueco/strata.git?rev=a0e2416f0b96769c44943723563cbcbf5f741ebe#a0e2416f0b96769c44943723563cbcbf5f741ebe"
+dependencies = [
+ "strata-core",
+]
+
+[[package]]
+name = "strata-core"
+version = "0.1.0"
+source = "git+https://github.com/obliqueco/strata.git?rev=a0e2416f0b96769c44943723563cbcbf5f741ebe#a0e2416f0b96769c44943723563cbcbf5f741ebe"
+dependencies = [
+ "glam",
+]
+
+[[package]]
+name = "strata-engine"
+version = "0.1.0"
+source = "git+https://github.com/obliqueco/strata.git?rev=a0e2416f0b96769c44943723563cbcbf5f741ebe#a0e2416f0b96769c44943723563cbcbf5f741ebe"
+dependencies = [
+ "strata-audio",
+ "strata-core",
+ "strata-render",
+ "strata-trace",
+ "strata-world",
+]
+
+[[package]]
+name = "strata-render"
+version = "0.1.0"
+source = "git+https://github.com/obliqueco/strata.git?rev=a0e2416f0b96769c44943723563cbcbf5f741ebe#a0e2416f0b96769c44943723563cbcbf5f741ebe"
+dependencies = [
+ "bytemuck",
+ "gltf",
+ "naga",
+ "strata-core",
+ "strata-trace",
+ "strata-world",
+ "wasm-bindgen",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
+name = "strata-trace"
+version = "0.1.0"
+source = "git+https://github.com/obliqueco/strata.git?rev=a0e2416f0b96769c44943723563cbcbf5f741ebe#a0e2416f0b96769c44943723563cbcbf5f741ebe"
+dependencies = [
+ "bytemuck",
+ "strata-core",
+]
+
+[[package]]
+name = "strata-world"
+version = "0.1.0"
+source = "git+https://github.com/obliqueco/strata.git?rev=a0e2416f0b96769c44943723563cbcbf5f741ebe#a0e2416f0b96769c44943723563cbcbf5f741ebe"
+dependencies = [
+ "bytemuck",
+ "strata-core",
+]
+
+[[package]]
 name = "strum"
 version = "0.26.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -870,17 +932,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
-name = "vector"
+name = "vector-game"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
+ "strata-engine",
+]
+
+[[package]]
+name = "vector-web"
+version = "0.1.0"
+dependencies = [
  "console_error_panic_hook",
- "glam",
- "gltf",
+ "naga",
+ "strata-engine",
+ "vector-game",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "wgpu",
 ]
 
 [[package]]

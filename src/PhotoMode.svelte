@@ -18,7 +18,7 @@
     Trash2,
     X,
   } from "lucide-svelte";
-  import type { Engine } from "./pkg/vector";
+  import type { Simulation } from "./game";
   import type { Flight } from "./flight";
   import { daytimeConfig } from "./daytime";
   import { actionFor } from "./controls";
@@ -56,7 +56,7 @@
     capture = $bindable(),
     onclose,
   }: {
-    sim: Engine;
+    sim: Simulation;
     canvas: HTMLCanvasElement;
     flight: Flight;
     portrait: boolean;

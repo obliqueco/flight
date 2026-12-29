@@ -79,5 +79,5 @@ with TemporaryDirectory(dir=root / "src") as folder:
     if len(asset["images"]) != 9 or any("bufferView" not in i for i in asset["images"]):
         raise ValueError("Embed the base colour, normal and ORM maps for all three materials")
     (Path(folder) / "carrier.bin").write_bytes(heights)
-    (Path(folder) / "carrier.bin").replace(root / "src" / "carrier.bin")
-    output.replace(root / "src" / "carrier.glb")
+    (Path(folder) / "carrier.bin").replace(root / "crates/vector/assets" / "carrier.bin")
+    output.replace(root / "crates/vector/assets" / "carrier.glb")

@@ -9,7 +9,7 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 
 root = Path(__file__).resolve().parents[1]
-with (root / "src/carrier.glb").open("rb") as glb:
+with (root / "crates/vector/assets/carrier.glb").open("rb") as glb:
     glb.seek(12)
     length, = struct.unpack("<I", glb.read(4))
     glb.seek(20)

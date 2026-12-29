@@ -1,5 +1,5 @@
 // The time of day. A phase of 0 is sunrise, 0.25 noon, 0.5 sunset and 0.75
-// midnight. `src/daylight.rs` turns it into light.
+// midnight. Strata's world::daylight turns it into light.
 export const daytimeConfig = {
   // Seconds from sunrise to sunset, and from sunset to sunrise.
   day: 480,

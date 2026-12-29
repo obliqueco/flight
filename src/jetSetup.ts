@@ -1,4 +1,5 @@
 import type { flightConfig } from "./flight.ts";
+import type { ModelFS } from "@strata/engine";
 
 export const groups = {
   Propulsion: [
@@ -56,17 +57,6 @@ export function applySetup(
   try {
     sessionStorage.setItem(storageKey, JSON.stringify(values));
   } catch {}
-}
-
-interface ModelFS {
-  FS_unlink(path: string): void;
-  FS_createDataFile(
-    dir: string,
-    name: string,
-    data: Uint8Array,
-    read: boolean,
-    write: boolean,
-  ): void;
 }
 
 export async function configureModel(

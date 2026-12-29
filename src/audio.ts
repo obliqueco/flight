@@ -1,3 +1,4 @@
+import { spatialPath } from "@strata/engine";
 import type { Flight } from "./flight";
 import { listeningSpace } from "./listening-space.ts";
 import type { WeaponState } from "./weapons";
@@ -261,30 +262,12 @@ function spatialScene(context: AudioContext, output: GainNode) {
   const scatter = mono();
   const mountedScatter = mono();
   mountedScatter.connect(scatter);
-  const levels: AudioParam[] = [];
+  const paths: ReturnType<typeof spatialPath>[] = [];
   let camera = -1;
-  let resetAt = -Infinity;
 
   function path(input: AudioNode, bus: AudioNode, options: PannerOptions) {
-    const node = new PannerNode(context, {
-      panningModel: "HRTF",
-      distanceModel: "inverse",
-      rolloffFactor: 0.65,
-      ...options,
-    });
-    const delay = new DelayNode(context, {
-      maxDelayTime: options.maxDistance ? 7 : 2.5,
-    });
-    const filter = lowpass();
-    const level = new GainNode(context, { gain: 0 });
-    levels.push(level.gain);
-    input
-      .connect(delay)
-      .connect(filter)
-      .connect(node)
-      .connect(level)
-      .connect(bus);
-    let lastDelay = -1;
+    const route = spatialPath(context, input, bus, options);
+    paths.push(route);
 
     return (
       frame: Float32Array,
@@ -308,32 +291,9 @@ function spatialScene(context: AudioContext, output: GainNode) {
       const x = frame[offset],
         y = frame[offset + 1],
         z = frame[offset + 2];
-      const distance = Math.hypot(x, y, z);
       const traced = reflected || point !== undefined;
       const shadow = traced ? 0 : frame[shadows + source];
-      const edge = options.maxDistance
-        ? unit((node.maxDistance - distance) / 250)
-        : 1;
-      const gain = edge * (traced ? frame[offset + 3] : 1 - 0.9 * shadow);
-      if (!gain || distance >= node.maxDistance) {
-        if (lastDelay >= 0) level.gain.setTargetAtTime(0, now, 0.025);
-        lastDelay = -1;
-        return;
-      }
-      const seconds = Math.min(
-        delay.delayTime.maxValue,
-        Math.max(0, distance / speed - leadTime),
-      );
-      const jump = cut || Math.abs(seconds - lastDelay) > 0.055;
-      const at = jump && lastDelay >= 0 ? now + 0.012 : now;
-      if (at > now) level.gain.setTargetAtTime(0, now, 0.002);
-      const move = (param: AudioParam, value: number, tau = 0.025) => {
-        if (jump) param.setValueAtTime(value, at);
-        else param.setTargetAtTime(value, at, tau);
-      };
-      move(node.positionX, x);
-      move(node.positionY, y);
-      move(node.positionZ, z);
+      let direction: [number, number, number] | undefined;
       if (options.coneInnerAngle) {
         const sign = source === 1 ? -1 : 1;
         let u = sign * frame[5],
@@ -351,24 +311,18 @@ function spatialScene(context: AudioContext, output: GainNode) {
           v -= dot * b;
           w -= dot * c;
         }
-        move(node.orientationX, u);
-        move(node.orientationY, v);
-        move(node.orientationZ, w);
+        direction = [u, v, w];
       }
-      move(delay.delayTime, seconds, 0.065);
-      const air = 19000 / (1 + distance * 0.005);
-      const cutoff = traced ? frame[offset + 4] : 19000 * 0.065 ** shadow;
-      move(
-        filter.frequency,
-        Math.min(air, cutoff, context.sampleRate * 0.48),
-        0.05,
-      );
-      level.gain.setTargetAtTime(
-        at < resetAt + seconds + buffered ? 0 : gain,
-        at,
-        jump ? 0.009 : 0.04,
-      );
-      lastDelay = seconds;
+      route.update(now, {
+        position: [x, y, z],
+        direction,
+        gain: traced ? frame[offset + 3] : 1 - 0.9 * shadow,
+        cutoff: traced ? frame[offset + 4] : 19000 * 0.065 ** shadow,
+        speed,
+        cut,
+        leadTime,
+        buffered,
+      });
     };
   }
 
@@ -530,11 +484,8 @@ function spatialScene(context: AudioContext, output: GainNode) {
     reset() {
       camera = -1;
       impact = undefined;
-      resetAt = context.currentTime;
-      for (const level of levels) {
-        level.cancelScheduledValues(resetAt);
-        level.setTargetAtTime(0, resetAt, 0.003);
-      }
+      const now = context.currentTime;
+      for (const route of paths) route.reset(now);
     },
     exhaust: stereo(leftJet, rightJet),
     mains: stereo(leftMain, rightMain),

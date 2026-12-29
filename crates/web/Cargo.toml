@@ -1,0 +1,23 @@
+[package]
+name = "vector-web"
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+publish = false
+
+[lib]
+name = "vector"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+vector-game = { path = "../vector" }
+strata-engine.workspace = true
+wasm-bindgen = "=0.2.131"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+strata-engine.workspace = true
+vector-game = { path = "../vector" }
+naga = { version = "24", features = ["wgsl-in"] }

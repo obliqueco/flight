@@ -2,7 +2,7 @@ const callsigns = ["Talon 1", "Talon 2", "Talon 3"];
 const missileFields = 22;
 const contactFields = 8;
 const combatFields = 13;
-// Match support_cues in src/weapons/service.rs.
+// Match support_cues in crates/vector/src/weapons/service.rs.
 const supportFields = 8;
 const jobs = [
   undefined,
@@ -12,7 +12,7 @@ const jobs = [
   "Loading flares and chaff",
 ];
 const threatFields = 4;
-// Match HEADER, FIELDS and FLEET in src/weapons/fleet.rs and src/carrier.rs.
+// Match HEADER, FIELDS and FLEET in crates/vector/src/{weapons/fleet,carrier}.rs.
 const fleetHeader = 4;
 const shipFields = 8;
 export const ships = [

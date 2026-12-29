@@ -4,21 +4,28 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "wasm": "cargo build --locked --target wasm32-unknown-unknown --release && wasm-bindgen target/wasm32-unknown-unknown/release/vector.wasm --target web --out-dir src/pkg",
+    "wasm": "cargo build --locked --target wasm32-unknown-unknown --release -p vector-web && wasm-bindgen target/wasm32-unknown-unknown/release/vector.wasm --target web --out-dir src/pkg",
     "dev": "npm run wasm && vite",
     "build": "npm run wasm && svelte-check && vite build",
     "postbuild": "node -e \"require('node:fs').copyFileSync('LICENSE', 'dist/LICENSE.txt')\"",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test": "node --import tsx/esm --test tests/*.test.mjs",
+    "benchmark": "node --experimental-strip-types tools/benchmark.mjs",
+    "check:engine": "node --import tsx/esm tools/check-engine.mjs",
     "jsbsim": "bash public/jsbsim/source/build.sh \"$PWD/target/fdm\""
+  },
+  "dependencies": {
+    "@strata/engine": "https://codeload.github.com/obliqueco/strata/tar.gz/a0e2416f0b96769c44943723563cbcbf5f741ebe"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
     "lucide-svelte": "^1.0.1",
+    "playwright-core": "^1.66.1",
     "prettier": "^3.10.3",
     "prettier-plugin-svelte": "^4.2.0",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
+    "tsx": "^4.23.18",
     "typescript": "^5.9.3",
     "vite": "^7.3.8"
   }

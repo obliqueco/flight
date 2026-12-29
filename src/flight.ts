@@ -1,5 +1,11 @@
 import { Gusts, windAt, type Wind } from "./weather.ts";
 import { applySetup, configureModel, restore } from "./jetSetup.ts";
+import {
+  Dynamics,
+  FixedStep,
+  loadModule,
+  type ModelFS,
+} from "@strata/engine";
 
 // JSBSim owns the equations of motion. These settings describe the keyboard
 // and simulation clock. The F-16 XML maps 50% lever to full dry thrust.
@@ -128,8 +134,8 @@ function nudge(axis: number, offset: number, limit: number, rate: number) {
 }
 
 export class Flight {
-  private module: Module;
-  private ticks = 0;
+  private dynamics: Dynamics<Module>;
+  private clock = new FixedStep(flightConfig.hz);
   private stick = [0, 0, 0];
   private rollRate = 0;
   private pitchRate = 0;
@@ -194,12 +200,12 @@ export class Flight {
 
   constructor(module: Module, weather = flightConfig.weather) {
     this.weather = weather;
-    this.module = module;
+    this.dynamics = new Dynamics(module, 40);
     this.reset();
   }
 
   get fraction() {
-    return this.crashed ? 1 : this.ticks;
+    return this.crashed ? 1 : this.clock.fraction;
   }
 
   get gearPosition() {
@@ -223,8 +229,7 @@ export class Flight {
   }
 
   telemetry() {
-    const start = this.module._telemetry() / Float64Array.BYTES_PER_ELEMENT;
-    const data = this.module.HEAPF64.subarray(start, start + 23);
+    const data = this.dynamics.telemetry(23);
     const triple = (offset: number, scale: number) =>
       Array.from(data.subarray(offset, offset + 3), (v) => v * scale);
     const degrees = 180 / Math.PI;
@@ -255,12 +260,7 @@ export class Flight {
     };
   }
 
-  private read(ptr: number) {
-    if (!ptr) throw new Error("JSBSim failed to advance the F-16");
-    // Match sample() in public/jsbsim/source/bridge.cpp. Reacquire after memory growth.
-    const i = ptr / Float64Array.BYTES_PER_ELEMENT;
-    const data = this.module.HEAPF64.subarray(i, i + 40);
-    if (!data.every(Number.isFinite)) throw new Error("Invalid JSBSim state");
+  private read(data: Float64Array) {
     [
       this.east,
       this.north,
@@ -347,7 +347,7 @@ export class Flight {
           : this.weather;
     this.wind = { north: weather.north, east: weather.east, gust: 0 };
     this.gusts.reset();
-    this.ticks = 0;
+    this.clock.reset();
     this.stick.fill(0);
     this.rollRate = this.pitchRate = this.headingRate = 0;
     this.steering = undefined;
@@ -364,7 +364,7 @@ export class Flight {
     this.brakePressure = Number(this.wheelBrake);
     this.pose.fill(0, 18);
     this.read(
-      this.module._reset(
+      this.dynamics.reset(
         dt,
         weather.wind20,
         weather.severity,
@@ -534,10 +534,8 @@ export class Flight {
 
   advance(seconds: number, axes: Float32Array, world: World) {
     const c = flightConfig;
-    if (!Number.isFinite(seconds) || seconds <= 0 || this.crashed) return 0;
-    this.ticks += seconds * c.hz;
-    const steps = Math.floor(this.ticks + 1e-9);
-    this.ticks = Math.max(0, this.ticks - steps);
+    if (this.crashed) return 0;
+    const steps = this.clock.advance(seconds);
     let completed = 0;
     while (completed < steps && !this.crashed) {
       completed++;
@@ -603,7 +601,7 @@ export class Flight {
       const oldPitch = this.pitch;
       const oldHeading = this.heading;
       this.read(
-        this.module._step(
+        this.dynamics.step(
           pitch,
           response(r) * roll,
           this.deck === "ready" || this.deck === "launch"
@@ -671,11 +669,7 @@ export class Flight {
 }
 
 export async function loadFlight(values?: Record<string, number>) {
-  // An absolute URL keeps Vite dev from appending ?import to this public
-  // Emscripten module. It resolves fdm.wasm relative to its own URL.
-  const url = new URL("./jsbsim/fdm.mjs", window.location.href).href;
-  const { default: create } = await import(/* @vite-ignore */ url);
-  const module = await create();
+  const module = await loadModule<Module & ModelFS>("./jsbsim/fdm.mjs");
   const setup = values ?? restore();
   if (setup) await configureModel(module, setup);
   const flight = new Flight(module);

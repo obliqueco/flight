@@ -1,20 +1,12 @@
-[package]
-name="vector"
-edition="2024"
-version="0.1.0"
-license="MIT"
-[lib]
-crate-type=["cdylib","rlib"]
-[dependencies]
-glam="0.30"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu={version="24",default-features=false,features=["webgpu","wgsl"]}
-wasm-bindgen="=0.2.131"
-wasm-bindgen-futures="0.4"
-web-sys={version="0.3",features=["HtmlCanvasElement"]}
-bytemuck={version="1",features=["derive"]}
-gltf={version="1",default-features=false,features=["utils","names"]}
-console_error_panic_hook="0.1"
+[workspace.dependencies]
+strata-engine = { git = "https://github.com/obliqueco/strata.git", rev = "a0e2416f0b96769c44943723563cbcbf5f741ebe" }
+
+[profile.test]
+opt-level = 2
+
 [profile.release]
-lto="thin"
+lto = "thin"

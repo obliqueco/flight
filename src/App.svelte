@@ -21,12 +21,8 @@
     RotateCw,
     X,
   } from "lucide-svelte";
-  import init, {
-    carrier_maps,
-    jet_maps,
-    start,
-    type Engine,
-  } from "./pkg/vector";
+  import { loadGame, type Simulation } from "./game";
+  import { FrameLoop, type Tick } from "@strata/engine";
   import { flightConfig, loadFlight, type Flight } from "./flight";
   import {
     actionFor,
@@ -52,19 +48,19 @@
   import PhotoMode from "./PhotoMode.svelte";
   import Telemetry from "./Telemetry.svelte";
   import Settings from "./Settings.svelte";
-  import { loadSettings, presets, renderSize, saveSettings } from "./settings";
+  import {
+    loadSettings,
+    presets,
+    renderSize,
+    saveSettings,
+    supportsRays,
+  } from "./settings";
   import { EngineAudio } from "./audio";
   import { Clock } from "./daytime";
   import { Sky, windAt } from "./weather";
   import { ClickPlayer, clickFor, type Click } from "./clicks";
-  import { Pacing } from "./pacing";
   import { referenceFlight } from "./reference";
-  import {
-    loadCarrierMaterials,
-    loadJetMaterials,
-    loadMaterials,
-    streamDetail,
-  } from "./materials";
+  import { streamDetail } from "./materials";
   import "./style.css";
 
   const reference = referenceFlight(location.search);
@@ -90,16 +86,18 @@
   const keys = new SvelteSet<string>();
   const axes = new Float32Array(5);
   const audio = new EngineAudio();
-  const pacing = new Pacing();
-  const sky = new Sky();
+  const loop = new FrameLoop({
+    step: reference ? 1 / 60 : undefined,
+    adaptive: !reference || reference.adaptive,
+  });
+  const sky = new Sky(reference?.random);
   const clock = new Clock();
   let dark = $state(false);
   let canvas = $state<HTMLCanvasElement>()!;
-  let sim = $state.raw<Engine>();
+  let sim = $state.raw<Simulation>();
   let flight = $state.raw<Flight>();
   let tuning = $state(false);
   let dirty = true;
-  let previous = 0;
   let hidden = $state(false);
   let ready = $state(false),
     paused = $state(false),
@@ -248,7 +246,7 @@
   $effect(() => {
     if (!reference) saved = saveSettings(settings);
   });
-  function applyQuality(engine: Engine) {
+  function applyQuality(engine: Simulation) {
     const level = capture ? "Epic" : settings.quality;
     const { cloudWidth, reflectionSteps, probeHz, raindrops } = presets[level];
     engine.setQuality(
@@ -257,6 +255,7 @@
       probeHz,
       raindrops,
       level === "Epic",
+      settings.rayTracing && supportsRays(level),
     );
   }
   $effect(() => {
@@ -266,9 +265,7 @@
   });
   $effect(() => {
     if (!ready || !sim) return;
-    sim.resize(output.width, output.height, !reference && !capture && hdr.current);
-    sim.setRenderScale(capture || reference ? 1 : pacing.scale, !reference && pacing.highRefresh);
-    pacing.restart();
+    loop.resize(sim, output, !reference && !capture && hdr.current, !!capture);
     dirty = true;
   });
   function applyWeather(cut: boolean) {
@@ -372,13 +369,13 @@
     airborne = !flight.onGround && !flight.deck;
     if (start === "dogfight") {
       sim.scramble();
-      captureMouse();
+      if (!reference) captureMouse();
     }
     updateInstruments(flight);
     dirty = true;
     flapIndex = 0;
     audio.reset();
-    previous = 0;
+    loop.reset();
     record = freshRecord();
     recordFlight(flight, 0);
     report = undefined;
@@ -395,7 +392,7 @@
         : undefined;
     if (deck === undefined || !sim || !flight) return reset("carrier");
     flight.startCarrier(deck);
-    previous = 0;
+    loop.reset();
     sim.track(0, flight.east, flight.north, flight.altitude, flight.pose);
     releaseMouse();
     airborne = following = mouseTrigger = paused = false;
@@ -422,7 +419,7 @@
     airshowCount = count;
     airshowDogfight = dogfight;
     hidden = true;
-    previous = 0;
+    loop.reset();
     audio.reset();
     sim.showcase(count, dogfight);
     sky.sample(sim.stormCell());
@@ -448,7 +445,7 @@
   }
   function closePhoto() {
     if (photo === "home") openMenu();
-    previous = 0;
+    loop.reset();
     photo = undefined;
     keys.clear();
     dirty = true;
@@ -556,11 +553,16 @@
     const action = actionFor(e);
     if (!action) return;
     if (blackout && action === "camera" && !e.repeat) {
-      previous = 0;
+      loop.reset();
       replay = true;
       return;
     }
-    if (fatal && !isStart(action) && action !== "pause" && action !== "interface")
+    if (
+      fatal &&
+      !isStart(action) &&
+      action !== "pause" &&
+      action !== "interface"
+    )
       return;
     if (settingsOpen) {
       if (action === "settings" && !e.repeat) settingsOpen = false;
@@ -586,7 +588,8 @@
     if (airshow) {
       if (e.code === "Escape") openMenu();
       else if (!e.repeat && action === "pause") pause();
-      else if (!e.repeat && action === "sound") settings.sound = !settings.sound;
+      else if (!e.repeat && action === "sound")
+        settings.sound = !settings.sound;
       return;
     }
     e.preventDefault();
@@ -637,12 +640,11 @@
       else if (!canSteer) document.exitPointerLock();
     }
     document.addEventListener("pointerlockchange", pointerLockChanged);
-    let id = 0,
-      last = 0,
+    let last = 0,
       frames = 0,
       sampleStart = 0,
       disposed = false;
-    function render(sim: Engine, flight: Flight, fraction: number) {
+    function render(sim: Simulation, flight: Flight, fraction: number) {
       const view = idleShowcase ? 7 : following ? cameras.length : camera;
       const frame = sim.frame(view, flight.surfaces, fraction, audio.active);
       const next = readWeapons(frame, sim.damage(), sim.nextStation());
@@ -654,21 +656,10 @@
       if (!next.canFollow || flight.crashed) following = false;
       return frame;
     }
-    function loop(now: number) {
-      if (!sim || !flight) return;
-      if (blackout || (!stopped && previous && sim.gpuBusy())) {
-        id = requestAnimationFrame(loop);
-        return;
-      }
-      const gpu = sim.gpuTime();
-      if (!reference && !stopped && previous)
-        sim.setRenderScale(
-          pacing.update(now - previous, gpu),
-          pacing.highRefresh,
-        );
-      const elapsed = previous ? (reference ? 1 / 60 : (now - previous) / 1000) : 0;
+    function update({ now, interval, elapsed, gpu, scale }: Tick) {
+      if (!sim || !flight) return false;
       const dt = photo || crashed ? Math.min(elapsed, 0.1) : elapsed;
-      if (!stopped && !crashed && !airshow && !idleShowcase) {
+      if (!reference && !stopped && !crashed && !airshow && !idleShowcase) {
         idleSeconds += elapsed;
         if (idleSeconds >= 10) {
           idleShowcase = true;
@@ -679,14 +670,14 @@
       }
       if (!stopped && !crashed && dt > flightConfig.pauseAfterSeconds) pause();
       if (settings.showFps && !stopped && !crashed && !hidden) {
-        if (!frames) sampleStart = previous || now;
+        if (!frames) sampleStart = now - interval;
         frames++;
         if (now - sampleStart >= 500) {
           fps = Math.round((frames * 1000) / (now - sampleStart));
           frames = 0;
         }
       } else frames = 0;
-      if (previous && !stopped) {
+      if (interval && !stopped) {
         const strike = sky.step(dt, sim.stormCell(), flight.heading);
         applyWeather(false);
         clock.step(dt);
@@ -713,7 +704,7 @@
           dirty = false;
         }
       } else if (dirty || !stopped) {
-        if (previous && !stopped) {
+        if (interval && !stopped) {
           try {
             readAxes(
               keys,
@@ -721,6 +712,7 @@
               flightConfig.precisionScale,
               axes,
             );
+            if (reference?.launch) axes[3] = 1;
             if (
               canSteer &&
               !flight.aim &&
@@ -743,15 +735,18 @@
             paused = true;
             error = "JSBSim stopped. Reload to restart the flight.";
             ready = false;
-            return;
+            return false;
           }
         }
         fatal = flight.crashed && sim.fatalImpact();
-        const projection = fatal ? undefined : render(sim, flight, flight.fraction);
+        if (reference && fatal) replay = true;
+        const projection = blackout
+          ? undefined
+          : render(sim, flight, flight.fraction);
         if (flight.crashed) {
           const water = sim.waterImpact();
           idleShowcase = following = false;
-          hidden = false;
+          hidden = !!reference;
           report = {
             ...record,
             seconds: record.ticks / flightConfig.hz,
@@ -790,57 +785,30 @@
           last = now;
         }
       }
-      if (reference && !stopped && previous && reference.complete(now - previous, gpu))
-        return;
-      previous = stopped && !photo ? 0 : now;
-      id = requestAnimationFrame(loop);
+      if (
+        reference &&
+        !stopped &&
+        interval &&
+        reference.complete(interval, gpu, scale, sim)
+      )
+        return false;
     }
-    const intervals: number[] = [];
-    let calibrated = 0;
-    function calibrate(now: number) {
-      if (ready || disposed) return;
-      if (calibrated) intervals.push(now - calibrated);
-      calibrated = now;
-      requestAnimationFrame(calibrate);
-    }
-    requestAnimationFrame(calibrate);
+    loop.measure();
     const detail = new AbortController();
     async function boot() {
-      const renderer = init();
-      const [materials, model, jetMaterials, shipMaterials] = await Promise.all(
-        [
-          track(0, loadMaterials()),
-          track(
-            1,
-            loadFlight().catch((e) => {
-              error = "Unable to load or trim the JSBSim F-16 model.";
-              throw e;
-            }),
-          ),
-          track(
-            2,
-            renderer.then(() => loadJetMaterials(jet_maps())),
-          ),
-          track(
-            3,
-            renderer.then(() => loadCarrierMaterials(carrier_maps())),
-          ),
-        ],
-      );
-      if (disposed) return;
-      sim = await start(
+      const game = await loadGame({
         canvas,
-        !reference && hdr.current,
-        materials,
-        jetMaterials,
-        ...shipMaterials,
-        await reference?.elevation(),
-      );
-      if (disposed) {
-        sim.free();
-        return;
-      }
-      flight = model;
+        hdr: !reference && hdr.current,
+        signal: detail.signal,
+        track,
+        elevation: reference?.elevation(),
+        modelError: () => {
+          error = "Unable to load or trim the JSBSim F-16 model.";
+        },
+      });
+      if (!game) return;
+      sim = game.sim;
+      flight = game.flight;
       if (!reference) flight.sky = sky;
       sky.choose(settings.weather);
       clock.choose(settings.time);
@@ -854,21 +822,34 @@
       if (reference) {
         await streamDetail(sim, detail.signal, () => {});
         if (disposed) return;
-        reset("coast");
+        reset(reference.start);
         hidden = true;
       }
       ready = true;
-      pacing.calibrate(intervals);
-      id = requestAnimationFrame(loop);
+      loop.start(
+        sim,
+        () =>
+          blackout
+            ? "suspended"
+            : photo
+              ? "preview"
+              : stopped
+                ? "paused"
+                : "running",
+        update,
+      );
       if (!reference) {
         streamDetail(sim, detail.signal, () => {
           dirty = true;
         }).catch((error) => {
-          if (!disposed) console.warn("Keeping lower resolution materials", error);
+          if (!disposed)
+            console.warn("Keeping lower resolution materials", error);
         });
       }
     }
     boot().catch((e) => {
+      if (disposed) return;
+      loop.stop();
       console.error(e);
       error ||=
         "Unable to start WebGPU. Use a WebGPU-enabled browser on localhost or HTTPS.";
@@ -876,7 +857,7 @@
     return () => {
       disposed = true;
       detail.abort();
-      cancelAnimationFrame(id);
+      loop.stop();
       document.removeEventListener("pointerlockchange", pointerLockChanged);
       releaseMouse();
       sim?.free();
@@ -939,55 +920,6 @@
 {#if camera === 1 && !following && !menu && !crashed && !photo}
   <div class={["cabin", { dark }]}></div>
 {/if}
-
-<style>
-  button.blackout {
-    position: fixed;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    background: #000;
-    border: none;
-    border-radius: 0;
-    cursor: none;
-  }
-  .showcase-banner {
-    position: fixed;
-    left: 50%;
-    bottom: 28px;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    max-width: calc(100vw - 32px);
-    padding: 9px 13px;
-    transform: translateX(-50%);
-    background: #0b1319d9;
-    border: var(--border);
-    border-radius: 3px;
-    color: var(--muted);
-    font-size: 13px;
-    pointer-events: none;
-  }
-  .showcase-banner strong {
-    color: white;
-    font: 15px var(--instrument);
-  }
-  .airshow-banner {
-    pointer-events: auto;
-  }
-  .airshow-banner button {
-    height: 30px;
-    padding: 0 10px;
-    color: white;
-  }
-  @media (max-width: 640px) {
-    .showcase-banner {
-      bottom: 16px;
-      flex-wrap: wrap;
-      justify-content: center;
-    }
-  }
-</style>
 {#if idleShowcase && !menu && !photo}
   <div class="showcase-banner">
     <strong>Cinematic camera</strong>
@@ -997,7 +929,10 @@
 {#if airshow && !menu && !photo}
   <div class="showcase-banner airshow-banner">
     <strong>{airshowDogfight ? "Dogfight showcase" : "Formation flyby"}</strong>
-    <span>{airshowCount} {airshowCount === 1 ? "fighter" : "fighters"} · Esc to exit</span>
+    <span>
+      {airshowCount}
+      {airshowCount === 1 ? "fighter" : "fighters"} · Esc to exit
+    </span>
     {#if paused}<button onclick={pause}>Resume</button>{/if}
     <button onclick={openMenu}>Exit airshow</button>
   </div>
@@ -1368,3 +1303,52 @@
     />
   {/if}
 {/if}
+
+<style>
+  button.blackout {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    border: none;
+    border-radius: 0;
+    cursor: none;
+  }
+  .showcase-banner {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: calc(100vw - 32px);
+    padding: 9px 13px;
+    transform: translateX(-50%);
+    background: #0b1319d9;
+    border: var(--border);
+    border-radius: 3px;
+    color: var(--muted);
+    font-size: 13px;
+    pointer-events: none;
+  }
+  .showcase-banner strong {
+    color: white;
+    font: 15px var(--instrument);
+  }
+  .airshow-banner {
+    pointer-events: auto;
+  }
+  .airshow-banner button {
+    height: 30px;
+    padding: 0 10px;
+    color: white;
+  }
+  @media (max-width: 640px) {
+    .showcase-banner {
+      bottom: 16px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+  }
+</style>
