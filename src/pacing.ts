@@ -1,5 +1,6 @@
 const floor = 0.6;
 const window = 45;
+const fastest = 1000 / 240;
 
 /**
  * Lowers the render scale when the GPU makes frames miss the display refresh.
@@ -9,6 +10,8 @@ const window = 45;
 export class Pacing {
   scale = 1;
   private refresh = 1000 / 60;
+  private faster = 0;
+  private duration = 0;
   private frames = 0;
   private missed = 0;
   private work = 0;
@@ -18,23 +21,39 @@ export class Pacing {
   private patience = 4;
   private raised = false;
 
+  get highRefresh() {
+    return this.refresh < 1000 / 120;
+  }
+
   /** Frame intervals from an idle page reveal the display's refresh period. */
   calibrate(intervals: number[]) {
     if (intervals.length < 8) return;
     const sorted = [...intervals].sort((a, b) => a - b);
     const typical = sorted[Math.floor(sorted.length * 0.25)];
-    this.refresh = Math.min(1000 / 60, Math.max(1000 / 120, typical));
+    this.refresh = Math.min(1000 / 60, Math.max(fastest, typical));
+    this.restart();
   }
 
   restart() {
+    this.faster = this.duration = 0;
     this.frames = this.missed = this.work = this.timed = this.overBudget = 0;
   }
 
   /** Takes a frame interval and GPU milliseconds, or zero if unmeasured. */
   update(interval: number, gpu: number) {
+    if (interval <= 0) return this.scale;
     if (interval >= 250) {
       this.restart();
       return this.scale;
+    }
+    if (interval < this.refresh * 0.92 && this.refresh > fastest) {
+      this.duration += interval;
+      if (++this.faster === 8) {
+        this.refresh = Math.max(fastest, this.duration / this.faster);
+        this.restart();
+      }
+    } else {
+      this.faster = this.duration = 0;
     }
     this.frames++;
     if (interval > this.refresh * 1.4) this.missed++;

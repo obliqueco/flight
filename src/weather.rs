@@ -177,11 +177,12 @@ impl Weather {
         pass: &mut ComputePass<'_>,
         (width, height): (u32, u32),
         target: usize,
+        stride: u32,
     ) {
         let [march, reproject] = &self.inputs[target];
         pass.set_pipeline(&self.march);
         pass.set_bind_group(0, march, &[]);
-        pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+        pass.dispatch_workgroups(width.div_ceil(8 * stride), height.div_ceil(16), 1);
         pass.set_pipeline(&self.reproject);
         pass.set_bind_group(0, reproject, &[]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);

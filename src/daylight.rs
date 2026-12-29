@@ -13,8 +13,8 @@ const LOWEST: f32 = 0.1;
 /// Turn of the key light, in radians, that is worth new shadows.
 const TURN: f32 = 0.006;
 /// Lines of terrain to shade, and then to upload, in one frame.
-const SWEEP: usize = 64;
-const UPLOAD: usize = 128;
+const SWEEP: usize = 32;
+const UPLOAD: usize = 64;
 
 #[derive(Clone, Copy)]
 pub struct Daylight {
@@ -121,11 +121,11 @@ impl Shades {
             let offset = (slide * line as f32).rem_euclid(SIZE as f32);
             let shift = offset as usize;
             let fraction = offset.fract();
-            for i in 0..SIZE {
-                let (x, z) = if by_row { (i, at) } else { (at, i) };
-                let j = (i + shift) % SIZE;
-                let shadow = self.horizon[j] - fall;
-                if line >= SIZE {
+            if line >= SIZE {
+                for i in 0..SIZE {
+                    let (x, z) = if by_row { (i, at) } else { (at, i) };
+                    let j = (i + shift) % SIZE;
+                    let shadow = self.horizon[j] - fall;
                     let next = self.horizon[(j + 1) % SIZE] - fall;
                     let height = shadow + (next - shadow) * fraction;
                     self.texels[z * SIZE + x][1] = (height / 8.).round().clamp(0., 255.) as u8;

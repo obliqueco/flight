@@ -366,17 +366,16 @@ fn distant_clouds(eye:vec3f,d:vec3f,mu:f32,forward:f32,jitter:f32)->vec4f {
     return result;
 }
 
-// Each frame marches one ray in every 2 x 2 block. The rest reproject the
-// previous volume, so the visible grid has four times as many rays.
+// Each frame marches one ray per block and reprojects the rest.
 @compute @workgroup_size(8,8)
 fn integrate_sky(@builtin(global_invocation_id) id:vec3u) {
-    let cell=id.xy*2u+vec2u(f.sweep);
+    let cell=id.xy*vec2u(u32(f.cloud_stride),2u)+vec2u(f.sweep);
     if(all(cell<vec2u(f.cloud_size))){march_sky(cell);}
 }
 
 @compute @workgroup_size(8,8)
 fn reproject_sky(@builtin(global_invocation_id) id:vec3u) {
-    if(any(id.xy>=vec2u(f.cloud_size)) || all(id.xy%2u==vec2u(f.sweep))){return;}
+    if(any(id.xy>=vec2u(f.cloud_size)) || all(id.xy%vec2u(u32(f.cloud_stride),2u)==vec2u(f.sweep))){return;}
     let size=vec3f(textureDimensions(air_out));
     let clip=(vec2f(id.xy)+.5)/f.cloud_size*vec2f(2.,-2.)+vec2f(-1.,1.);
     let d=normalize(f.look.xyz+clip.x*f.right.xyz+clip.y*f.up.xyz);

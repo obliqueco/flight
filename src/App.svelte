@@ -258,7 +258,7 @@
   $effect(() => {
     if (!ready || !sim) return;
     sim.resize(output.width, output.height);
-    sim.setRenderScale(capture ? 1 : pacing.scale);
+    sim.setRenderScale(capture ? 1 : pacing.scale, pacing.highRefresh);
     pacing.restart();
     dirty = true;
   });
@@ -633,9 +633,16 @@
     }
     function loop(now: number) {
       if (!sim || !flight) return;
+      if (!stopped && previous && sim.gpuBusy()) {
+        id = requestAnimationFrame(loop);
+        return;
+      }
       const gpu = sim.gpuTime();
       if (!stopped && previous)
-        sim.setRenderScale(pacing.update(now - previous, gpu));
+        sim.setRenderScale(
+          pacing.update(now - previous, gpu),
+          pacing.highRefresh,
+        );
       const elapsed = previous ? (now - previous) / 1000 : 0;
       const dt = photo || crashed ? Math.min(elapsed, 0.1) : elapsed;
       if (!stopped && !crashed && !airshow && !idleShowcase) {

@@ -126,7 +126,7 @@ fn planar_reflection(d:vec3f,r:vec3f,footprint:f32,depth:f32,dist:f32)->vec4f{
     let bent=mix(d,reflect(r,up),distortion*smoothstep(.1,11.,depth));
     let projected=bent/max(.01,dot(bent,f.look.xyz));
     let ndc=vec2f(dot(projected,f.right.xyz)/dot(f.right.xyz,f.right.xyz),
-                  dot(projected,f.up.xyz)/dot(f.up.xyz,f.up.xyz))-f.temporal.yz;
+                  dot(projected,f.up.xyz)/dot(f.up.xyz,f.up.xyz))-vec2f(f.mirror_shift_x,f.mirror_shift_y);
     let uv=.5+ndc*vec2f(.5,-.5)*f.temporal.w;
     let rim=min(uv,1.-uv);
     let fade=max(smoothstep(5500.,10000.,dist),1.-smoothstep(.002,.052,min(rim.x,rim.y)));

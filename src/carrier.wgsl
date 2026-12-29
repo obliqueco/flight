@@ -232,12 +232,8 @@ fn rope_vertex(p:vec3f,n:vec3f,uv:vec2f,part:u32,origin:vec3f)->Varyings{
 }
 
 fn carrier_light_space(p:vec3f)->vec3f{
-    let x=normalize(cross(f.key.xyz,vec3f(0,1,0)));
-    let y=cross(x,f.key.xyz);
     let q=p-vec3f(18.,17.,-132.);
-    // Fit the map to the ship as seen from the light.
-    let reach=vec3f(62.,25.,190.);
-    return vec3f(dot(q,x)/dot(abs(x),reach),dot(q,y)/dot(abs(y),reach),.5-dot(q,f.key.xyz)/420.);
+    return vec3f(dot(q,f.ship_x.xyz),dot(q,f.ship_y.xyz),.5-dot(q,f.ship_depth.xyz));
 }
 
 @vertex fn cast_carrier(@location(0) p:vec3f)->@builtin(position) vec4f{

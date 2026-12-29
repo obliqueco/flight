@@ -43,7 +43,16 @@ const CATAPULT: usize = HOSTILE + weapons::BANDITS * 16;
 const WEATHER: usize = CATAPULT + 4;
 const DAYLIGHT: usize = WEATHER + storm::UNIFORMS;
 const GRADING: usize = DAYLIGHT + daylight::UNIFORMS;
-const UNIFORMS: usize = GRADING + 12;
+const SHIP_LIGHT: usize = GRADING + 12;
+const UNIFORMS: usize = SHIP_LIGHT + 12;
+
+struct MirrorFrame {
+    eye: Vec3,
+    projection: Mat4,
+    area: (u32, u32),
+    time: f32,
+    shift: Vec2,
+}
 
 struct Photo<'a> {
     actors: &'a [f32],
@@ -140,7 +149,9 @@ pub struct Engine {
     rendered: (u32, u32),
     detail_pixels: f32,
     sweep: usize,
+    high_refresh: bool,
     waves: ComputePipeline,
+    wave_time: Option<f32>,
     ripples: Water,
     water_grid: RenderPipeline,
     water_bindings: [[BindGroup; 2]; 2],
@@ -207,6 +218,7 @@ pub struct Engine {
     wind: Vec2,
     time: f32,
     next_probe: f32,
+    mirror_frame: Option<MirrorFrame>,
 }
 fn attachment(
     device: &Device,
@@ -1048,6 +1060,7 @@ pub async fn start(
         rendered,
         detail_pixels: 0.,
         sweep: 0,
+        high_refresh: false,
         surface,
         device,
         queue,
@@ -1057,6 +1070,7 @@ pub async fn start(
         history: History::default(),
         optics,
         waves,
+        wave_time: None,
         ripples,
         water_grid,
         water_bindings,
@@ -1109,6 +1123,7 @@ pub async fn start(
         wind: Vec2::ZERO,
         time: 0.,
         next_probe: 0.,
+        mirror_frame: None,
     })
 }
 #[wasm_bindgen]
@@ -1181,9 +1196,15 @@ impl Engine {
     /// Shade fewer pixels than the canvas holds. The temporal pass rebuilds the
     /// full image, so changing this allocates nothing and keeps the history.
     #[wasm_bindgen(js_name = setRenderScale)]
-    pub fn set_render_scale(&mut self, scale: f32) {
+    pub fn set_render_scale(&mut self, scale: f32, high_refresh: bool) {
+        self.high_refresh = high_refresh;
         let size = |pixels: u32| ((pixels as f32 * scale.clamp(0.25, 1.)).round() as u32).max(1);
         self.rendered = (size(self.config.width), size(self.config.height));
+    }
+
+    #[wasm_bindgen(js_name = gpuBusy)]
+    pub fn gpu_busy(&self) -> bool {
+        self.timer.as_ref().is_some_and(Timer::full)
     }
 
     /// GPU milliseconds for a recent frame, or zero without a new measurement.
@@ -1830,10 +1851,25 @@ impl Engine {
         data[WHEELS + 7] = self.deck_part;
         data[WHEELS + 8] = crate::terrain::FIELD_X;
         data[WHEELS + 9] = crate::terrain::RUNWAY_END;
-        self.sweep = (self.sweep + 1) % 4;
-        let (sweep_x, sweep_y) = [(0., 0.), (1., 1.), (1., 0.), (0., 1.)][self.sweep];
-        data[WHEELS + 10] = sweep_x;
-        data[WHEELS + 11] = sweep_y;
+        self.sweep = (self.sweep + 1) % 8;
+        let stride = if self.high_refresh && scale < 0.8 && photo.is_none() {
+            4
+        } else {
+            2
+        };
+        let (x, y) = [
+            (0, 0),
+            (3, 1),
+            (1, 0),
+            (2, 1),
+            (2, 0),
+            (1, 1),
+            (3, 0),
+            (0, 1),
+        ][self.sweep];
+        data[WHEELS + 10] = (x % stride) as f32;
+        data[WHEELS + 11] = y as f32;
+        data[GRADING + 10] = stride as f32;
         let volume = self.sweep & 1;
         let (width, height) = (self.rendered.0 as f32, self.rendered.1 as f32);
         if let Some(crash) = &self.crash {
@@ -1931,10 +1967,51 @@ impl Engine {
             .weapons
             .hostile_models(&mut data[HOSTILE..CATAPULT], origin, fraction);
         let relight = std::mem::take(&mut self.relight);
+        let reuse = mirror
+            && self.high_refresh
+            && photo.is_none()
+            && !relight
+            && data[92] != 0.
+            && self.mirror_frame.as_ref().is_some_and(|old| {
+                old.area == area
+                    && (0.0..1. / 60.).contains(&(self.time - old.time))
+                    && old.eye.distance_squared(eye) < 0.02_f32.powi(2)
+                    && old.projection.abs_diff_eq(projection, 0.0002)
+            });
+        if !reuse {
+            self.mirror_frame = mirror.then_some(MirrorFrame {
+                eye,
+                projection,
+                area,
+                time: self.time,
+                shift,
+            });
+        }
+        let redraw_mirror = mirror && !reuse;
+        if let Some(last) = &self.mirror_frame {
+            data[SHIP_LIGHT + 3] = last.shift.x;
+            data[SHIP_LIGHT + 7] = last.shift.y;
+        }
         if relight {
             self.storm.redraw();
         }
         self.daylight.uniforms(&mut data[DAYLIGHT..]);
+        let redraw_ship = relight
+            || self.ship_light.distance_squared(self.daylight.key) > 0.00025_f32.powi(2)
+            || (photo.is_some() && self.ship_light != self.daylight.key);
+        if redraw_ship {
+            self.ship_light = self.daylight.key;
+        }
+        let x = self.ship_light.cross(Vec3::Y).normalize();
+        let y = x.cross(self.ship_light);
+        let reach = Vec3::new(62., 25., 190.);
+        for (row, axis) in data[SHIP_LIGHT..].chunks_exact_mut(4).zip([
+            x / x.abs().dot(reach),
+            y / y.abs().dot(reach),
+            self.ship_light / 420.,
+        ]) {
+            row[..3].copy_from_slice(&axis.to_array());
+        }
         let lines = self
             .shades
             .follow(&self.terrain, self.daylight.key, relight);
@@ -2065,7 +2142,7 @@ impl Engine {
                 bytemuck::cast_slice(self.runoff.tracks()),
             );
         }
-        if mirror {
+        if redraw_mirror {
             data[..16].copy_from_slice(&reflected_vp.to_cols_array());
             data[33] = -eye.y;
             data[37] = -data[37];
@@ -2091,15 +2168,16 @@ impl Engine {
             if rows > 0 {
                 self.weather.rebuild(&mut pass, rows);
             }
-            if water {
+            if water && self.wave_time != Some(self.time) {
+                self.wave_time = Some(self.time);
                 pass.set_pipeline(&self.waves);
                 pass.set_bind_group(0, &self.bindings[volume][0], &[]);
                 pass.dispatch_workgroups(32, 32, 1);
             }
-            if mirror {
+            if redraw_mirror {
                 self.reflections.reflect_clouds(&mut pass, area);
             }
-            self.weather.integrate(&mut pass, clouds, volume);
+            self.weather.integrate(&mut pass, clouds, volume, stride);
             if self.crash.is_none()
                 && (aircraft
                     || reflected_aircraft
@@ -2112,10 +2190,7 @@ impl Engine {
                 self.next_probe = self.time + self.probe_interval / scale;
             }
         }
-        // The shadow map lines up with the light of this frame, so redraw it
-        // whenever the light moves.
-        if self.ship_light != self.daylight.key {
-            self.ship_light = self.daylight.key;
+        if redraw_ship {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                     view: &self.ship_depth,
@@ -2154,10 +2229,10 @@ impl Engine {
             (true, &self.reflections.mirror.base, &self.mirror_depth),
             (false, &self.color, &self.depth),
         ] {
-            if is_mirror && !mirror {
+            if is_mirror && !redraw_mirror {
                 continue;
             }
-            if !is_mirror && mirror {
+            if !is_mirror && redraw_mirror {
                 self.reflections.filter_mirror(&mut encoder, area);
             }
             let attachments = [

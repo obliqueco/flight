@@ -14,7 +14,7 @@ struct Slot {
 pub struct Timer {
     queries: QuerySet,
     resolved: Buffer,
-    slots: [Slot; 4],
+    slots: [Slot; 6],
     active: Option<usize>,
     latest: Arc<AtomicU32>,
 }
@@ -46,6 +46,10 @@ impl Timer {
             active: None,
             latest: Default::default(),
         })
+    }
+
+    pub fn full(&self) -> bool {
+        self.slots.iter().all(|slot| slot.busy.load(Relaxed))
     }
 
     pub fn begin(&mut self) -> Option<ComputePassTimestampWrites<'_>> {

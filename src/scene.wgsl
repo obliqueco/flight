@@ -26,7 +26,9 @@ struct Flight {
     // ambient color are relative to a low morning sun. `light.w` is night.
     key:vec4f, light:vec4f, ambient:vec4f, solar:vec4f,
     exposure:f32, contrast:f32, saturation:f32, warmth:f32,
-    bloom_strength:f32, vignette:f32, grain:f32, focus:f32, blur:f32, epic:f32
+    bloom_strength:f32, vignette:f32, grain:f32, focus:f32, blur:f32, epic:f32,
+    cloud_stride:f32,
+    ship_x:vec3f, mirror_shift_x:f32, ship_y:vec3f, mirror_shift_y:f32, ship_depth:vec4f
 }
 @group(0) @binding(0) var<uniform> f: Flight;
 @group(0) @binding(1) var wave_out: texture_storage_2d<rgba8unorm,write>;
