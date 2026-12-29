@@ -38,7 +38,8 @@ fn smooth_relief(grid: &mut [f32], scratch: &mut [f32]) {
         let (x, z) = (i % SIZE, i / SIZE);
         let filtered =
             0.5 * scratch[i] + 0.25 * (scratch[index(x, z + SIZE - 1)] + scratch[index(x, z + 1)]);
-        *h += (filtered - *h).clamp(-16., 16.);
+        let ridge = ramp(180., 640., *h) * ramp(0., 9., *h - filtered);
+        *h += (filtered - *h).clamp(-16., 16.) * (1. - 0.85 * ridge);
     }
 }
 
@@ -63,7 +64,8 @@ fn carve_spurs(grid: &mut [f32], seed: Vec2, scratch: &mut [f32]) {
             let p = Vec2::new(x as f32, z as f32) * CELL + seed;
             let field = |offset| crate::world::noise(p + along * offset, frequency);
             let cut = 0.5 * field(0.) + 0.25 * (field(-1.) + field(1.));
-            scratch[i] = h - strength * depth * (0.66 - cut.abs() * 1.7);
+            let gully = 1. - ramp(0., 0.23, cut.abs());
+            scratch[i] = h - strength * depth * (0.52 + 0.42 * gully - cut.abs() * 1.77);
         }
         for (h, &eroded) in grid.iter_mut().zip(scratch.iter()) {
             if *h > 60. {
@@ -71,6 +73,28 @@ fn carve_spurs(grid: &mut [f32], seed: Vec2, scratch: &mut [f32]) {
             }
         }
     }
+}
+
+fn valley_height(p: Vec2, base: f32, elevation: &[u8]) -> f32 {
+    if p.x <= 520. || elevation.is_empty() {
+        return base;
+    }
+    let inland = Vec2::new(0.48, 0.87727);
+    let uv = Vec2::new(176., 120.) + (inland * (p.x - 860.) + inland.perp() * p.y) / 17.7;
+    let edge = uv.min(Vec2::splat(511.) - uv).min_element();
+    if edge <= 0. {
+        return base;
+    }
+    let i = (uv.y as usize * 512 + uv.x as usize) * 2;
+    let read = |offset: usize| {
+        let k = i + offset;
+        u16::from_le_bytes([elevation[k], elevation[k + 1]]) as f32
+    };
+    let row = |k: usize| read(k) + (read(k + 2) - read(k)) * uv.fract().x;
+    let height = row(0) + (row(1024) - row(0)) * uv.fract().y;
+    let bed = base.min(-50.) * (1. - ramp(0., 4., height));
+    let blend = ramp(520., 875., p.x) * ramp(0., 52., edge);
+    base + (height + bed - base) * blend
 }
 
 fn shore_distance(grid: &[f32], distance: &mut [f32]) {
@@ -114,7 +138,6 @@ fn beaches(grid: &mut [f32], distance: &mut [f32], heights: &mut [f32]) -> Vec<[
     let mut coast = vec![[0; 2]; grid.len()];
     for (i, h) in grid.iter_mut().enumerate() {
         let d = distance[i];
-        coast[i][0] = (d + 96.).round().clamp(0., 255.) as u8;
         if !(-96. ..150.).contains(&d) {
             continue;
         }
@@ -132,10 +155,6 @@ fn beaches(grid: &mut [f32], distance: &mut [f32], heights: &mut [f32]) -> Vec<[
             .map(|k| distance[k])
             .fold(d, f32::max);
         let exposure = ramp(12., 84., fetch);
-        if d > CELL {
-            let average = adjacent(1).into_iter().map(|k| distance[k]).sum::<f32>() * 0.25;
-            coast[i][0] = (d + 96. + (average - d) * 0.72 * ramp(CELL, 44., d)).round() as u8;
-        }
         let p = Vec2::new(x as f32, z as f32) * CELL - PERIOD * 0.5;
         let q = p * (std::f32::consts::TAU / PERIOD);
         let drift = (q.x * 17. + q.y * 23.).sin() + 0.45 * (q.x * 39. - q.y * 31.).cos();
@@ -168,6 +187,17 @@ fn beaches(grid: &mut [f32], distance: &mut [f32], heights: &mut [f32]) -> Vec<[
         };
         *h += blend * (-d * grade - *h);
     }
+    shore_distance(grid, distance);
+    for (i, &d) in distance.iter().enumerate() {
+        let (x, z) = (i % SIZE, i / SIZE);
+        let average = (distance[index(x + 1, z)]
+            + distance[index(x + SIZE - 1, z)]
+            + distance[index(x, z + 1)]
+            + distance[index(x, z + SIZE - 1)])
+            * 0.25;
+        let shore = d + (average - d) * 0.72 * ramp(CELL, 44., d);
+        coast[i][0] = (shore + 96.).round().clamp(0., 255.) as u8;
+    }
     coast
 }
 
@@ -189,11 +219,15 @@ impl Terrain {
         Self::seeded(Vec2::ZERO)
     }
     pub fn seeded(seed: Vec2) -> (Self, Vec<[u8; 2]>) {
+        Self::with_elevation(seed, &[])
+    }
+    pub(crate) fn with_elevation(seed: Vec2, elevation: &[u8]) -> (Self, Vec<[u8; 2]>) {
+        assert!(elevation.is_empty() || elevation.len() == 512 * 512 * 2);
         let mut grid = Vec::with_capacity(SIZE * SIZE);
         for z in 0..SIZE {
             for x in 0..SIZE {
                 let p = Vec2::new(x as f32, z as f32) * CELL - Vec2::splat(PERIOD / 2.);
-                grid.push(height(p, seed));
+                grid.push(valley_height(p, height(p, seed), elevation));
             }
         }
         // Route rainfall down the steepest gradient. Concentrated runoff scours
@@ -351,12 +385,28 @@ impl Terrain {
         self.sample_region(p, sector).max(0.)
     }
     pub fn sample(&self, p: Vec2) -> f32 {
-        self.interpolate(p, |_| 0.)
+        self.interpolate(p, |_| 0.).0
+    }
+    pub(crate) fn water_bed(&self, p: Vec2, sector: Vec2, coast: &[u8]) -> Vec2 {
+        let q = (p + Vec2::splat(PERIOD * 0.5)) / CELL;
+        let f = q - q.floor();
+        let x = q.x.floor() as i32 as usize % SIZE;
+        let z = q.y.floor() as i32 as usize % SIZE;
+        let bed = |x, z| {
+            let depth = ((24. - self.at(x, z)) * 2.) as u8 as f32 * 0.5 - 24.;
+            let shore = coast.get(index(x, z)).copied().unwrap_or(255) as f32 - 96.;
+            Vec2::new(depth, shore)
+        };
+        let row = |z| bed(x, z).lerp(bed(x + 1, z), f.x);
+        row(z).lerp(row(z + 1), f.y) + Vec2::new(1., 2.) * subsidence(p + sector * PERIOD)
     }
     pub fn sample_region(&self, p: Vec2, sector: Vec2) -> f32 {
+        self.surface_plane(p, sector).0
+    }
+    pub(crate) fn surface_plane(&self, p: Vec2, sector: Vec2) -> (f32, Vec2) {
         self.interpolate(p, |v| subsidence(v + sector * PERIOD))
     }
-    fn interpolate(&self, p: Vec2, lower: impl Fn(Vec2) -> f32) -> f32 {
+    fn interpolate(&self, p: Vec2, lower: impl Fn(Vec2) -> f32) -> (f32, Vec2) {
         let q = (p + Vec2::splat(PERIOD * 0.5)) / CELL;
         let f = q - q.floor();
         let x = q.x.floor() as i32 as usize;
@@ -369,9 +419,15 @@ impl Terrain {
         let c = self.at(x, z + 1) - lower(origin + Vec2::Y * CELL);
         // Use the same diagonal as the near-field triangles.
         if f.x + f.y <= 1. {
-            h + f.x * (b - h) + f.y * (c - h)
+            (
+                h + f.x * (b - h) + f.y * (c - h),
+                Vec2::new(b - h, c - h) / CELL,
+            )
         } else {
-            d + (1. - f.x) * (c - d) + (1. - f.y) * (b - d)
+            (
+                d + (1. - f.x) * (c - d) + (1. - f.y) * (b - d),
+                Vec2::new(d - c, d - b) / CELL,
+            )
         }
     }
     /// Estimate air deflected upward on the windward face and downward in

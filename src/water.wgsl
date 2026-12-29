@@ -103,26 +103,24 @@ struct WaterVertex {
 
 @vertex fn water_grid(@builtin(vertex_index) index:u32)->WaterVertex {
     let width=textureDimensions(water_read).x;
-    let half_width=.5*f32(width);
-    let grid=vec2f(vec2u(index%width,index/width))-half_width;
-    let anchor=select(f.eye.xz,f.water.xy+half_width,f.water.z>0.);
-    let outer=max(abs(grid)-96.,vec2f(0.));
-    let base_point=round(anchor*.25)*4.+grid+sign(grid)*outer*3.;
-    let coarse=round(base_point*.25)*4.;
-    let morph=smoothstep(vec2f(72.),vec2f(93.),abs(coarse-anchor))*(1.-f.water.z);
-    let p=mix(base_point,coarse,morph);
-    let swell=swell_surface(p,anchor);
-    var world=vec3f(p.x,0.,p.y)+swell.offset;
+    let side=width+64u;
+    let grid=vec2f(vec2u(index%side,index/side))-.5*f32(side);
+    let outer=max(abs(grid)-48.,vec2f(0.));
+    let p=round(f.eye.xz)+grid+sign(grid)*((exp(.035*outer)-1.)/.035-outer);
+    let swell=swell_surface(p);
+    var world=vec3f(p.x,swell.height,p.y);
     var state=swell.state;
     if(f.water.z>0.){
-        let cell=vec2i(round(base_point-f.water.xy));
-        let edge=min(vec2f(cell),f32(width-1u)-vec2f(cell));
+        let cell=p-f.water.xy;
+        let edge=min(cell,f32(width-1u)-cell);
         let fade=f.water.z*smoothstep(4.,60.,min(edge.x,edge.y));
         if(fade>0.){
-            let center=water_load(cell);
+            let uv=(cell+.5)/f32(width);
+            let dx=vec2f(1./f32(width),0.);
+            let center=textureSampleLevel(water_read,linear_repeat,uv,0.);
             let slope=.5*vec2f(
-                water_load(cell-vec2i(1,0)).r-water_load(cell+vec2i(1,0)).r,
-                water_load(cell-vec2i(0,1)).r-water_load(cell+vec2i(0,1)).r
+                textureSampleLevel(water_read,linear_repeat,uv-dx,0.).r-textureSampleLevel(water_read,linear_repeat,uv+dx,0.).r,
+                textureSampleLevel(water_read,linear_repeat,uv-dx.yx,0.).r-textureSampleLevel(water_read,linear_repeat,uv+dx.yx,0.).r
             );
             world.y+=center.r*fade;
             state+=vec3f(slope,center.b)*fade;

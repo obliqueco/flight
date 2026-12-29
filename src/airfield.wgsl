@@ -39,7 +39,20 @@ fn yard_shadow(p:vec2f,center:vec2f,half_size:vec2f,height:f32)->f32{
     let side=vec2f(-ray.y,ray.x)/max(.001,length(ray));
     let delta=abs(q+.5*ray)-half_size-.5*abs(ray);
     let flank=abs(dot(q,side))-dot(half_size,abs(side));
-    return 1.-smoothstep(-.2,.55,max(flank,max(delta.x,delta.y)));
+    let width=.11+.055*length(max(abs(q)-half_size,vec2f(0.)));
+    return 1.-smoothstep(-width,width,max(flank,max(delta.x,delta.y)));
+}
+
+fn yard_contact(p:vec2f)->f32{
+    if(abs(p.x-194.)>30. || abs(abs(p.y)-1750.)>53.){return 1.;}
+    let row=1750.*sign(p.y);
+    let wall=length(max(abs(p-vec2f(199.,row))-vec2f(19.,29.),vec2f(0.)));
+    let office=length(max(abs(p-vec2f(201.,row+36.))-vec2f(13.,7.),vec2f(0.)));
+    let truck=vec2f(abs(p.x-173.)-3.,p.y-1797.*sign(p.y)+.1);
+    let tyre=length((abs(truck)-vec2f(1.03,2.))*vec2f(1.35,1.));
+    let chassis=length(max(abs(truck)-vec2f(.74,2.45),vec2f(0.)));
+    return (.42+.58*smoothstep(0.,1.65,min(wall,office)))*
+        (.58+.42*smoothstep(0.,1.1,chassis))*(.22+.78*smoothstep(.1,.65,tyre));
 }
 
 fn airfield_shadow(p:vec2f)->f32{
@@ -228,5 +241,5 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec3f{
         lights=select(vec3f(.08,1.6,.42),vec3f(2.,.06,.03),view.z*p.y<0.)*runway_lamp(lamp,.25,aa);
     }
     let normal=normalize(vec3f(tilt.x,1.,-tilt.y));
-    return lights+base*(headlight(vec3f(p.x+f.field.x-f.region.x,8.,p.y-f.region.y),normal)+vec3f(.29,.40,.56)*skylight(8.)+vec3f(.20,.18,.14)*f.light.w)+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,f.key.xyz)));
+    return lights+base*(headlight(vec3f(p.x+f.field.x-f.region.x,8.,p.y-f.region.y),normal)+vec3f(.29,.40,.56)*sky_fill(normal,8.)+vec3f(.20,.18,.14)*f.light.w)+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,f.key.xyz)),f.light.rgb);
 }

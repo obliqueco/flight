@@ -1,6 +1,8 @@
 // Synthesized interface clicks. The helpers and recipes come from
 // https://github.com/TheoSlater/click-generator (src/core/helpers.ts and
 // src/presets.ts), called directly instead of compiled from text.
+import { listeningSpace } from "./listening-space.ts";
+
 const sampleRate = 44100;
 
 const noise = () => Math.random() * 2 - 1;
@@ -119,6 +121,7 @@ export function clickFor(target: EventTarget | null): Click | undefined {
 /** Plays clicks on its own context: the flight mix is suspended in menus. */
 export class ClickPlayer {
   private context?: AudioContext;
+  private speakers?: GainNode;
   private buffers = new Map<Click, AudioBuffer[]>();
   private last = -Infinity;
 
@@ -144,15 +147,15 @@ export class ClickPlayer {
     const source = new AudioBufferSourceNode(ctx, {
       buffer: buffers[Math.floor(Math.random() * takes)],
     });
-    source
-      .connect(new GainNode(ctx, { gain: volume }))
-      .connect(ctx.destination);
+    this.speakers ??= listeningSpace(ctx, ctx.destination, "interface");
+    source.connect(new GainNode(ctx, { gain: volume })).connect(this.speakers);
     source.start();
   }
 
   close() {
     void this.context?.close();
     this.context = undefined;
+    this.speakers = undefined;
     this.buffers.clear();
   }
 }

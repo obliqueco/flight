@@ -48,11 +48,13 @@ fn solar_power(source:vec2f,sensor:vec2f,depth:f32)->f32 {
     let field=(source+jitter)*sensor;
     var p=corner(i);
     var at=field+p;
-    out.energy=vec3f(strength);
+    let beam=solar_beam();
+    let tint=beam/max(.18,max(beam.x,max(beam.y,beam.z)));
+    out.energy=tint*strength;
     if(image.x!=0.){
         p*=1.5;
         at=field*image.y+p*image.x;
-        out.energy=flux.rgb*strength*vec3f(1.,.94,.86);
+        out.energy=flux.rgb*strength*tint;
     }
     out.pos=vec4f((at/sensor-jitter)*vec2f(2.,-2.),0.,1.);
     out.local=p;

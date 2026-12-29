@@ -1,5 +1,6 @@
 use crate::{
     carrier,
+    sea::Sea,
     terrain::{FIELD_X, RUNWAY_END, Terrain},
     view::View,
     wake::Billboard,
@@ -45,9 +46,55 @@ fn normal(terrain: &Terrain, point: Vec2) -> Vec3 {
 }
 
 impl Piece {
-    fn step(&mut self, origin: Vec3, size: Vec3, terrain: &Terrain, ditching: bool) {
+    fn float(&mut self, p: Vec3, size: Vec3, terrain: &Terrain, sea: &Sea, sector: Vec2) {
+        let axes = glam::Mat3::from_quat(self.rotation);
+        let hull = size.with_z(5.85);
+        let half = (axes.transpose() * Vec3::Y)
+            .abs()
+            .dot(hull * Vec3::new(0.5, 0.5, 0.25));
+        let dimensions = 2. * hull;
+        let mass = 8500.;
+        let displaced = 1000. * (2. * size).element_product() / 16.;
+        let radiation = 0.18 * (dimensions * 9.81).map(f32::sqrt);
+        let mut force = Vec3::ZERO;
+        let mut torque = Vec3::ZERO;
+        let mut submerged = 0.;
+        for i in 0..16 {
+            let side = |bit| if i & bit == 0 { -0.5 } else { 0.5 };
+            let arm = axes * (Vec3::new(side(1), side(2), (i / 4) as f32 * 0.5 - 0.75) * hull);
+            let point = p + arm;
+            let water = sea.at(point.xz(), terrain, sector);
+            let share = ((water.level - point.y + half) / (2. * half)).clamp(0., 1.);
+            if share == 0. {
+                continue;
+            }
+            let wet = displaced * share;
+            submerged += wet;
+            let relative = axes.transpose() * (self.velocity + self.spin.cross(arm) - water.flow);
+            let damping = Vec3::splat(0.55 * relative.length()) + radiation;
+            let hold = -wet * relative * Vec3::new(0.45, 1.4, 0.375) * damping / dimensions;
+            let push = axes * hold + water.normal() * (9.81 * wet);
+            force += push;
+            torque += arm.cross(push);
+        }
+        let heavy = mass + 0.4 * submerged;
+        self.velocity += (force + Vec3::Y * (9.81 * (heavy - mass))) * (STEP / heavy);
+        let inertia = Vec3::new(16., 24., 8.) * heavy;
+        self.spin += axes * ((axes.transpose() * torque) / inertia) * STEP;
+        self.spin *= 1. - 0.15 * STEP;
+    }
+
+    fn step(
+        &mut self,
+        origin: Vec3,
+        size: Vec3,
+        terrain: &Terrain,
+        ditching: bool,
+        sea: &Sea,
+        sector: Vec2,
+    ) {
         let p = origin + self.position;
-        if p.y < -size.length() {
+        if !ditching && p.y < -size.length() - 16. {
             return;
         }
         self.velocity.y -= 9.81 * STEP;
@@ -56,38 +103,38 @@ impl Piece {
         self.position += self.velocity * STEP;
         self.rotation = (Quat::from_scaled_axis(self.spin * STEP) * self.rotation).normalize();
         let p = origin + self.position;
-        let height = terrain.surface(p.xz());
+        let ground = terrain.surface_in(p.xz(), sector);
         let size = size * self.scale;
-        if p.y > height.max(0.) + size.length() {
+        if p.y > ground.max(16.) + size.length() {
             return;
         }
-        let n = if height <= 0. {
-            Vec3::Y
-        } else {
-            normal(terrain, p.xz())
-        };
+        if ground == 0. && ditching {
+            self.float(p, size, terrain, sea, sector);
+            return;
+        }
+        if let Some(water) = sea.water_above(p.xz(), terrain, sector, ground) {
+            let n = water.normal().normalize();
+            let support = (self.rotation.inverse() * n * size).length();
+            let immersion = (0.5 + (water.level - p.y) * n.y / (2. * support)).clamp(0., 1.);
+            let relative = self.velocity - water.flow;
+            let drag = immersion * 0.16 * relative.length() * STEP;
+            self.velocity -= relative * (drag / (1. + drag));
+            self.spin /= 1. + 3. * drag;
+            self.velocity.y -= 7. * immersion * STEP;
+            if ground == 0. {
+                return;
+            }
+        }
+        let n = normal(terrain, p.xz());
         let local = self.rotation.inverse() * n;
         let support = (local * size).length();
-        let penetration = support - (p.y - height.max(0.)) * n.y;
+        let penetration = support - (p.y - ground) * n.y;
         if penetration <= 0. {
             return;
         }
         let arm = self.rotation * (-local * size * size / support);
         let contact = self.velocity + self.spin.cross(arm);
         let approach = (-contact.dot(n)).max(0.);
-        if height <= 0. {
-            let immersion = (penetration / (2. * support)).min(1.);
-            let resistance = if ditching { 0.019 } else { 0.16 };
-            let drag = immersion * resistance * self.velocity.length() * STEP;
-            self.velocity /= 1. + drag;
-            self.spin /= 1. + 3. * drag;
-            if ditching {
-                self.velocity.y += (28. * immersion - 6. * self.velocity.y) * STEP;
-            } else {
-                self.velocity.y -= 7. * immersion * STEP;
-            }
-            return;
-        }
         let lever = arm.cross(n);
         let inertia = size.length_squared() / 4.;
         let restitution = if self.detached { 0.16 } else { 0.035 };
@@ -118,6 +165,9 @@ struct Strike {
 
 pub struct Crash {
     age: f32,
+    water: bool,
+    sea: Sea,
+    sector: Vec2,
     origin: Vec3,
     pieces: [Piece; SECTIONS.len()],
     center: Vec3,
@@ -142,6 +192,7 @@ fn sequence(mut seed: u32) -> impl FnMut() -> f32 {
 }
 
 impl Crash {
+    #[cfg(test)]
     pub fn new(
         origin: Vec3,
         position: Vec3,
@@ -149,16 +200,43 @@ impl Crash {
         velocity: Vec3,
         terrain: &Terrain,
     ) -> Self {
+        Self::on_surface(
+            origin,
+            position,
+            body,
+            velocity,
+            terrain,
+            Sea::default(),
+            Vec2::ZERO,
+        )
+    }
+
+    pub fn on_surface(
+        origin: Vec3,
+        position: Vec3,
+        body: Quat,
+        velocity: Vec3,
+        terrain: &Terrain,
+        sea: Sea,
+        sector: Vec2,
+    ) -> Self {
         let horizontal = Vec3::new(velocity.x, 0., velocity.z);
         let forward = horizontal.try_normalize().unwrap_or(Vec3::NEG_Z);
         let side = forward.cross(Vec3::Y);
         let center = position - origin;
         let speed = velocity.length();
         let strength = (speed / 210.).clamp(0.18, 1.8).sqrt();
-        let n = normal(terrain, origin.xz());
-        let approach = (-velocity.dot(n)).max(0.);
+        let ground = terrain.surface_in(origin.xz(), sector);
+        let surface = sea.water_above(origin.xz(), terrain, sector, ground);
+        let water = surface.is_some();
+        let (n, relative) = if let Some(sample) = surface {
+            (sample.normal().normalize(), velocity - sample.flow)
+        } else {
+            (normal(terrain, origin.xz()), velocity)
+        };
+        let approach = (-relative.dot(n)).max(0.);
         let incidence = approach / speed.max(1.);
-        let skid = velocity.reject_from_normalized(n);
+        let skid = relative.reject_from_normalized(n);
         let loading = approach.hypot(0.145 * skid.length());
         let damage = ((loading - 12.) / 22.).clamp(0., 1.);
         let torque = -center.cross(n * approach - 0.18 * skid) / 105.;
@@ -188,6 +266,9 @@ impl Crash {
             |direction: Vec3| terrain.surface((origin - 24. * forward + 24. * direction).xz());
         Self {
             age: 0.,
+            water,
+            sea,
+            sector,
             origin,
             pieces,
             center,
@@ -214,7 +295,7 @@ impl Crash {
     }
 
     pub fn water(&self) -> bool {
-        self.origin.y == 0.
+        self.water
     }
 
     fn fire(&self) -> f32 {
@@ -235,11 +316,7 @@ impl Crash {
             .saturating_sub(1);
         let strike = &self.trail[index];
         let point = self.origin + strike.point;
-        let speed = if self.water() && point.y == 0. {
-            strike.speed
-        } else {
-            0.
-        };
+        let speed = if self.water() { strike.speed } else { 0. };
         (point.xz(), speed)
     }
 
@@ -251,7 +328,9 @@ impl Crash {
     }
 
     fn surface(&self, terrain: &Terrain, offset: Vec3) -> f32 {
-        terrain.surface((self.origin + offset).xz()) - self.origin.y
+        self.sea
+            .height((self.origin + offset).xz(), terrain, self.sector)
+            - self.origin.y
     }
 
     pub fn advance(&mut self, dt: f32, terrain: &Terrain) -> f32 {
@@ -261,7 +340,15 @@ impl Crash {
             let time = tick as f32 * STEP;
             let ditching = self.damage < 0.12;
             let incoming = self.pieces[0].velocity;
-            self.pieces[0].step(self.origin, SECTIONS[0].1, terrain, ditching);
+            self.sea.time += STEP;
+            self.pieces[0].step(
+                self.origin,
+                SECTIONS[0].1,
+                terrain,
+                ditching,
+                &self.sea,
+                self.sector,
+            );
             let hull = self.pieces[0];
             let shock = (incoming - hull.velocity).length();
             for (piece, (pivot, size)) in self.pieces.iter_mut().zip(SECTIONS).skip(1) {
@@ -287,7 +374,7 @@ impl Crash {
                         continue;
                     }
                 }
-                piece.step(self.origin, size, terrain, false);
+                piece.step(self.origin, size, terrain, false, &self.sea, self.sector);
             }
             if !water {
                 let last = self.trail.last().unwrap().point;
@@ -457,7 +544,7 @@ impl Crash {
             let speed = strike.speed.min(300.);
             let mut random = sequence(391 + (strike.born * 1000.) as u32);
             if water {
-                if self.damage < 0.12 || strike.point.y != 0. {
+                if self.damage < 0.12 {
                     continue;
                 }
                 let velocity = speed
@@ -468,14 +555,22 @@ impl Crash {
                 let travel = drag(rate, age) / rate;
                 let terminal = wind - Vec3::Y * (9.81 / rate);
                 let p = strike.point + velocity * travel + terminal * (age - travel);
-                if p.y <= 0. {
+                if p.y <= strike.point.y {
                     continue;
                 }
                 let seed = random();
                 let length = 0.045 + 0.11 * random().powi(2);
                 let angle = std::f32::consts::TAU * seed + age * (5. + 16. * random());
                 let axis = Vec3::new(angle.cos(), angle.sin(), random() - 0.5) * length;
-                emit(p, length * 0.35, axis, (p.y * 4.).min(1.), seed, age, 2.);
+                emit(
+                    p,
+                    length * 0.35,
+                    axis,
+                    ((p.y - strike.point.y) * 4.).min(1.),
+                    seed,
+                    age,
+                    2.,
+                );
                 continue;
             }
             let world = self.origin + strike.point;
@@ -824,6 +919,38 @@ mod tests {
         let mut water = [0.; SCAR_UNIFORMS];
         sea.scar_uniforms(&mut water);
         assert_eq!(water, [0.; SCAR_UNIFORMS]);
+    }
+
+    #[test]
+    fn swell_moves_an_intact_hull_and_preserves_water_classification() {
+        let terrain = Terrain::generate();
+        let sea = Sea::new(0., Vec2::Y * 10.);
+        let origin = Vec3::Y * sea.at(Vec2::ZERO, &terrain, Vec2::ZERO).level;
+        assert!(origin.y.abs() > 0.01);
+        let mut crash = Crash::on_surface(
+            origin,
+            origin + Vec3::Y * 2.,
+            Quat::IDENTITY,
+            Vec3::NEG_Y,
+            &terrain,
+            sea,
+            Vec2::ZERO,
+        );
+        assert!(crash.water() && !crash.fatal());
+        assert!(crash.water_contact(0.).1 > 0.);
+        let mut low = f32::MAX;
+        let mut high = f32::MIN;
+        for _ in 0..120 {
+            crash.advance(0.1, &terrain);
+            let hull = crash.pieces[0];
+            assert!(hull.rotation.is_finite() && hull.velocity.is_finite());
+            if crash.age > 4. {
+                let height = hull.position.y + origin.y;
+                low = low.min(height);
+                high = high.max(height);
+            }
+        }
+        assert!(low > -4. && high < 4. && high - low > 0.5);
     }
 
     #[test]

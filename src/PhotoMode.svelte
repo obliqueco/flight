@@ -24,7 +24,9 @@
   import { actionFor } from "./controls";
   import {
     adjustments,
+    adjustSpeed,
     clamp,
+    defaultSpeed,
     flightCamera,
     fly,
     frameSubject,
@@ -77,6 +79,8 @@
       ? frameSubject([0, 0, 0], course, width / height)
       : flightCamera(frame);
   let camera = $state(untrack(initial));
+  let free = $state(false);
+  let speed = $state(defaultSpeed);
   let tab = $state<(typeof tabs)[number]>("Scene");
   let light = $state("Flight");
   let grid = $state(false);
@@ -94,9 +98,8 @@
   const scene = $derived(photoScene(jets, time));
   const subject = $derived(position(jet, time));
   const depth = $derived(project(camera, subject).depth);
-  const grade = $derived(
-    Float32Array.of(...effects, depth > 0 ? depth : camera.distance, blur),
-  );
+  const focusDistance = $derived(!free && depth > 0 ? depth : camera.distance);
+  const grade = $derived(Float32Array.of(...effects, focusDistance, blur));
   const keys = new Set<string>();
   let drag:
     | {
@@ -163,6 +166,20 @@
   }
   function focus() {
     camera = frameSubject(subject, jet.heading, width / height);
+    free = false;
+  }
+  function resetView() {
+    camera = initial();
+    free = false;
+    speed = defaultSpeed;
+  }
+  function wheel(e: WheelEvent) {
+    e.preventDefault();
+    hover = undefined;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1;
+    const delta = e.deltaY * unit;
+    if (e.ctrlKey) speed = adjustSpeed(speed, delta);
+    else camera.fov = clamp(camera.fov * Math.exp(delta * 0.0015), 10, 90);
   }
   function lighting(name: keyof typeof lights) {
     light = name;
@@ -190,19 +207,18 @@
     if (drag) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     hover = undefined;
-    const target = hit(e);
-    const mode =
-      e.button !== 0 || e.shiftKey
-        ? "pan"
-        : e.altKey
-          ? "look"
-          : target >= 0
-            ? "jet"
-            : "orbit";
-    if (mode === "jet") {
-      playing = false;
-      selected = target;
-      tab = "Scene";
+    let mode: "look" | "pan" | "jet" | "orbit";
+    if (e.button === 2 || e.altKey) mode = "look";
+    else if (e.button !== 0 || e.shiftKey) mode = "pan";
+    else {
+      const target = hit(e);
+      mode = free ? "look" : "orbit";
+      if (target >= 0) {
+        mode = "jet";
+        playing = false;
+        selected = target;
+        tab = "Scene";
+      }
     }
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode, moved: false };
   }
@@ -218,21 +234,19 @@
     if (drag.id !== e.pointerId) return;
     const dx = (e.clientX - drag.x) / height;
     const dy = (e.clientY - drag.y) / height;
-    if (dx || dy) drag.moved = true;
+    if (!dx && !dy) return;
+    drag.moved = true;
     drag.x = e.clientX;
     drag.y = e.clientY;
     if (drag.mode === "jet") {
       moveJet(dx, dy);
     } else if (drag.mode === "pan") {
-      camera.eye = shift(
-        camera,
-        camera.eye,
-        depth > 0 ? depth : camera.distance,
-        -dx,
-        -dy,
-      );
+      camera.eye = shift(camera, camera.eye, focusDistance, -dx, -dy);
+    } else if (drag.mode === "look" || free) {
+      free = true;
+      orbit(camera, dx, dy, true);
     } else {
-      orbit(camera, dx, dy, drag.mode === "look", subject);
+      orbit(camera, dx, dy, false, subject);
     }
   }
   function stop() {
@@ -346,7 +360,12 @@
         time = Math.min(400, time + dt * 100);
         if (time >= 400) playing = false;
       }
-      if (dirty || fly(camera, keys, dt) || playing) settle = samples;
+      const moved = fly(camera, keys, dt, speed);
+      if (moved) {
+        free = true;
+        hover = undefined;
+      }
+      if (dirty || moved || playing) settle = samples;
       if (!settle) return;
       settle--;
     }
@@ -423,10 +442,7 @@
     }}
     onlostpointercapture={() => (drag = undefined)}
     oncontextmenu={(e) => e.preventDefault()}
-    onwheel={(e) => {
-      hover = undefined;
-      camera.fov = clamp(camera.fov * Math.exp(e.deltaY * 0.0015), 10, 90);
-    }}
+    onwheel={wheel}
   ></div>
   {#if !hidden}
     {#if grid}<div class="grid"></div>{/if}
@@ -503,7 +519,11 @@
               </button>
             {/if}
           </div>
-          <p class="move-note">Drag a jet to move it, or the sky to orbit.</p>
+          <p class="move-note">
+            {free
+              ? "Free camera. Press C to orbit this jet again."
+              : "Drag a jet to move it, or the sky to orbit."}
+          </p>
           <div class="row actions">
             <button title="Frame selected jet (C)" onclick={focus}>
               <Focus />Frame
@@ -569,7 +589,20 @@
             Depth blur <output>{blur}%</output>
             <input type="range" min="0" max="100" bind:value={blur} />
           </label>
-          {#if blur}
+          {#if blur && free}
+            <label>
+              Focus distance <output>{Math.round(camera.distance)} m</output>
+              <input
+                type="range"
+                min="0"
+                max="4.68"
+                step="0.01"
+                value={Math.log10(camera.distance)}
+                oninput={(e) =>
+                  (camera.distance = 10 ** +e.currentTarget.value)}
+              />
+            </label>
+          {:else if blur}
             <p class="focus">
               Focus: {jetName(selected)}
             </p>
@@ -587,11 +620,11 @@
           </div>
           <div class="row actions">
             <button onclick={focus}><Focus />Frame jet</button>
-            <button onclick={() => (camera = initial())}>
+            <button onclick={resetView}>
               <RotateCcw />Reset view
             </button>
           </div>
-          <p>Alt + drag to look around. Hold Shift to move faster.</p>
+          <p>Right-drag to look around. Shift-drag to pan.</p>
         {:else}
           <div class="row looks">
             {#each Object.entries(looks) as [name, values]}
@@ -645,11 +678,14 @@
       </footer>
     </section>
     <div class="tips">
-      <span><kbd>Drag sky</kbd> Orbit</span>
-      <span><kbd>Right drag</kbd> Pan</span>
-      <span><kbd>Scroll</kbd> Zoom</span>
-      <span><kbd>WASD</kbd> Move</span>
+      <span><kbd>WASD</kbd> Fly</span>
       <span><kbd>Q / E</kbd> Down / up</span>
+      <span><kbd>Right drag</kbd> Look</span>
+      <span>
+        <kbd>Ctrl + scroll</kbd> <output>{+speed.toFixed(1)} m/s</output>
+      </span>
+      <span><kbd>Shift</kbd> 2×</span>
+      <span><kbd>Scroll</kbd> Zoom</span>
       <span><kbd>U</kbd> Hide</span>
     </div>
   {/if}
@@ -947,6 +983,9 @@
     border-radius: 3px;
     background: #07111dde;
     gap: 14px;
+    flex-wrap: wrap;
+    max-width: calc(100vw - 380px);
+    white-space: nowrap;
     font-size: 12px;
     pointer-events: none;
   }
@@ -956,8 +995,6 @@
   }
   @media (max-width: 970px) {
     .tips {
-      max-width: calc(100vw - 380px);
-      flex-wrap: wrap;
       gap: 10px;
     }
   }

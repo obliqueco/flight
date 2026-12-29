@@ -645,7 +645,7 @@ impl Weapons {
                 }
                 if t < age {
                     age = t;
-                    sounds[2] = Some(shot.position + Vec3::Y);
+                    sounds[2] = (t < IMPACT_HOLD).then_some(shot.position + Vec3::Y);
                     last = match kind {
                         Strike::Ship(site) => site as f32 + 1.,
                         Strike::Fighter(id) => (AIR + id + 1) as f32,

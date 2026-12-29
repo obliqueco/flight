@@ -21,6 +21,7 @@ struct Particle {
     age: f32,
     radius: f32,
     mist: f32,
+    waterline: f32,
     stream: Option<usize>,
 }
 
@@ -32,6 +33,7 @@ pub struct Spray {
     speed: f32,
     loaded: [bool; 3],
     step: f32,
+    waterline: f32,
 }
 
 fn grit_at(point: Vec3) -> f32 {
@@ -51,6 +53,15 @@ fn grit_at(point: Vec3) -> f32 {
 }
 
 impl Spray {
+    pub fn over_water(&mut self, pos: Vec3, track: &Track, terrain: &Terrain) -> Vec3 {
+        self.waterline = if pos.y < 48. {
+            track.sea.at(pos.xz(), terrain, track.sector).level
+        } else {
+            0.
+        };
+        pos - Vec3::Y * self.waterline
+    }
+
     pub fn random(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (self.seed >> 8) as f32 / 16777216.
@@ -92,6 +103,7 @@ impl Spray {
             age: 0.,
             radius,
             mist,
+            waterline: self.waterline,
             stream,
         });
     }
@@ -154,7 +166,7 @@ impl Spray {
         let lift = motion.length() * (pressure / 3.).min(1.).sqrt();
         for _ in 0..self.count(3, pressure * 5.) {
             let offset = (self.random() - 0.5) * 5.;
-            let point = pos.with_y(0.04) - forward * 3. + right * offset;
+            let point = pos.with_y(self.waterline + 0.04) - forward * 3. + right * offset;
             let side = lift * (0.035 * offset + 0.12 * (self.random() - 0.5));
             let rise = lift * (0.065 + 0.32 * self.random());
             let kick = motion * (0.23 * self.random() - 0.04) + right * side + Vec3::Y * rise;
@@ -173,7 +185,7 @@ impl Spray {
             let side = 2. * lane as f32 - 1.;
             let spread = right * side;
             let strength = (pressure / 3.).min(1.4);
-            let root = pos.with_y(0.3) - motion * 0.023 + spread * 3.6;
+            let root = pos.with_y(self.waterline + 0.3) - motion * 0.023 + spread * 3.6;
             let kick = speed * strength.sqrt() * (Vec3::Y * 0.27 + spread * 0.16);
             self.spawn(Material::Water, root, kick, 0., 0.55 * strength, Some(lane));
             if self.random() < 0.65 * strength {
@@ -185,7 +197,7 @@ impl Spray {
             if jet.strength < 0.01 {
                 continue;
             }
-            let source = Vec3::new(jet.point[0], 0.4, jet.point[1]);
+            let source = Vec3::new(jet.point[0], self.waterline + 0.4, jet.point[1]);
             let lift = jet.strength.sqrt().min(1.25);
             let plume = speed * lift * (Vec3::Y * 0.32 + spread * 0.21) - motion * 0.08;
             self.spawn(
@@ -222,7 +234,8 @@ impl Spray {
         let lift = pressure.sqrt();
         for side in [-1., 1.] {
             let offset = right * side;
-            let point = pos.with_y(0.15) - forward * (5. + side + self.random()) + offset;
+            let point =
+                pos.with_y(self.waterline + 0.15) - forward * (5. + side + self.random()) + offset;
             let kick = offset * (5. + 4. * self.random()) + Vec3::Y * (2. + 5. * self.random());
             self.spawn(
                 Material::Water,
@@ -235,8 +248,14 @@ impl Spray {
         }
     }
 
+    #[cfg(test)]
     pub fn impact(&mut self, point: Vec3, velocity: Vec3) {
-        let material = if point.y == 0. {
+        self.strike(point, velocity, point.y == 0.);
+    }
+
+    pub fn strike(&mut self, point: Vec3, velocity: Vec3, water: bool) {
+        self.waterline = if water { point.y } else { 0. };
+        let material = if water {
             Material::Water
         } else {
             Material::Grit
@@ -284,10 +303,12 @@ impl Spray {
             } else {
                 p.seed
             };
+            let ground = terrain.surface(p.position.xz());
+            let floor = if ground == 0. { p.waterline } else { ground };
             p.age < LIFE
                 && (p.radius == 0.
                     || carrier::height(p.position.xz()).is_none_or(|h| p.position.y > h))
-                && p.position.y > terrain.surface(p.position.xz())
+                && p.position.y > floor
                 && (!lens.intercept(from, p.position, p.material, size) || p.mist > 0.)
         });
     }
@@ -300,7 +321,7 @@ impl Spray {
             let depth = relative(pos, view.eye).dot(view.look);
             if let Some(lane) = p.stream {
                 let age = (p.age - lag).max(0.);
-                let top = relative(pos, view.position);
+                let top = relative(pos - Vec3::Y * p.waterline, view.position);
                 let density = p.mist * (1. - age / LIFE).powi(6);
                 if let Some((last, time, opacity)) = streams[lane].replace((top, age, density)) {
                     if time - age < 0.026 && top.distance_squared(last) < 144. && depth > -12. {
@@ -320,7 +341,7 @@ impl Spray {
             if p.mist > 0. {
                 let age = p.age - lag;
                 let radius = 0.34 + 0.48 * p.seed + age * 4.;
-                let sheet = (1. - age / 0.22).max(0.) * pos.y * 0.44;
+                let sheet = (1. - age / 0.22).max(0.) * (pos.y - p.waterline) * 0.44;
                 let axis = p.velocity * (0.022 + 0.016 * p.seed) + Vec3::Y * sheet;
                 let opacity = p.mist * (1. - age / LIFE).powi(6) * (depth / (6. * radius)).min(1.);
                 output.push([
@@ -369,6 +390,22 @@ mod tests {
 
     static TERRAIN: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
     const DT: f32 = 1. / 120.;
+
+    #[test]
+    fn spray_and_downwash_follow_the_wave_below_the_jet() {
+        let mut spray = Spray::default();
+        let mut track = Track::default();
+        track.sea = crate::sea::Sea::new(0., glam::Vec2::Y * 21.);
+        let pos = Vec3::Y * 5.;
+        let level = track.sea.at(pos.xz(), &TERRAIN, track.sector).level;
+        let clearance = spray.over_water(pos, &track, &TERRAIN);
+        assert!(level < 0. && clearance.y == pos.y - level);
+        spray.sea(pos, Vec3::NEG_Z * 140., 2.);
+        assert!(!spray.airborne.is_empty());
+        assert!(spray.airborne.iter().all(|p| p.position.y == level + 0.04));
+        spray.advance(DT, Vec3::ZERO, &TERRAIN, &mut Lens::default());
+        assert!(!spray.airborne.is_empty());
+    }
 
     #[test]
     fn spray_lanes_share_endpoints_but_never_span_an_emission_gap() {

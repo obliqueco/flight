@@ -146,20 +146,30 @@ export function orbit(
   camera.eye = offset(pivot, basis(camera).forward, -camera.distance);
 }
 
-export function fly(camera: Camera, keys: ReadonlySet<string>, dt: number) {
+export const defaultSpeed = 12;
+
+export function adjustSpeed(speed: number, wheelPixels: number) {
+  return clamp(speed * 2 ** (-wheelPixels / 200), 0.5, 2000);
+}
+
+export function fly(
+  camera: Camera,
+  keys: ReadonlySet<string>,
+  dt: number,
+  speed = defaultSpeed,
+) {
   const axis = (a: string, b: string) => +keys.has(a) - +keys.has(b);
   const x = axis("KeyD", "KeyA");
   const y = axis("KeyE", "KeyQ");
   const z = axis("KeyW", "KeyS");
   if (!x && !y && !z) return false;
   const fast = keys.has("ShiftLeft") || keys.has("ShiftRight");
-  const step = (dt * (fast ? 80 : 12)) / Math.hypot(x, y, z);
   const { forward, right } = basis(camera);
-  camera.eye = offset(
-    offset(offset(camera.eye, right, x * step), up, y * step),
-    forward,
-    z * step,
-  );
+  const direction = offset(offset(offset(origin, right, x), up, y), forward, z);
+  const length = Math.hypot(...direction);
+  if (length < 1e-6) return false;
+  const step = dt * speed * (fast ? 2 : 1);
+  camera.eye = offset(camera.eye, direction, step / length);
   return true;
 }
 

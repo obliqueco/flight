@@ -11,7 +11,7 @@ pub fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn hash(x: u32, z: u32) -> f32 {
+pub(crate) fn hash(x: u32, z: u32) -> f32 {
     let v = x
         .wrapping_mul(374761393)
         .wrapping_add(z.wrapping_mul(668265263));
@@ -19,7 +19,7 @@ fn hash(x: u32, z: u32) -> f32 {
     ((v ^ (v >> 16)) >> 8) as f32 / 16777216.
 }
 
-fn noise(p: Vec2, frequency: u32) -> f32 {
+pub(crate) fn noise(p: Vec2, frequency: u32) -> f32 {
     let q = (p / PERIOD + 0.5) * frequency as f32;
     let i = q.floor().as_uvec2();
     let f = q - q.floor();

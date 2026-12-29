@@ -58,6 +58,7 @@
   import { Sky, windAt } from "./weather";
   import { ClickPlayer, clickFor, type Click } from "./clicks";
   import { Pacing } from "./pacing";
+  import { referenceFlight } from "./reference";
   import {
     loadCarrierMaterials,
     loadJetMaterials,
@@ -66,7 +67,8 @@
   } from "./materials";
   import "./style.css";
 
-  let settings = $state(loadSettings());
+  const reference = referenceFlight(location.search);
+  let settings = $state(reference?.settings ?? loadSettings());
   let saved = $state(true);
   let settingsOpen = $state(false);
   let fps = $state(0);
@@ -244,7 +246,7 @@
     if (!canSteer) releaseMouse(stopped && !crashed && airborne && !following);
   });
   $effect(() => {
-    saved = saveSettings(settings);
+    if (!reference) saved = saveSettings(settings);
   });
   function applyQuality(engine: Engine) {
     const level = capture ? "Epic" : settings.quality;
@@ -264,14 +266,14 @@
   });
   $effect(() => {
     if (!ready || !sim) return;
-    sim.resize(output.width, output.height, !capture && hdr.current);
-    sim.setRenderScale(capture ? 1 : pacing.scale, pacing.highRefresh);
+    sim.resize(output.width, output.height, !reference && !capture && hdr.current);
+    sim.setRenderScale(capture || reference ? 1 : pacing.scale, !reference && pacing.highRefresh);
     pacing.restart();
     dirty = true;
   });
   function applyWeather(cut: boolean) {
     const { cover, rain, wet, storm, peakRain, driftEast, driftNorth } = sky;
-    const { east, north } = windAt(sky, flight?.altitude ?? 0);
+    const { east, north } = windAt(sky, airshow ? 0 : (flight?.altitude ?? 0));
     sim?.setFront(storm, peakRain, driftEast, driftNorth, sky.cellShare);
     sim?.setWeather(cover, rain, wet, east, north, cut);
   }
@@ -645,7 +647,7 @@
       const frame = sim.frame(view, flight.surfaces, fraction, audio.active);
       const next = readWeapons(frame, sim.damage(), sim.nextStation());
       if (audio.active) {
-        audio.position(frame.subarray(0, -weaponFields), view, flight.pose[5]);
+        audio.position(frame.subarray(0, -weaponFields), view, sky);
         audio.weapons(next, stores);
       }
       stores = next;
@@ -659,12 +661,12 @@
         return;
       }
       const gpu = sim.gpuTime();
-      if (!stopped && previous)
+      if (!reference && !stopped && previous)
         sim.setRenderScale(
           pacing.update(now - previous, gpu),
           pacing.highRefresh,
         );
-      const elapsed = previous ? (now - previous) / 1000 : 0;
+      const elapsed = previous ? (reference ? 1 / 60 : (now - previous) / 1000) : 0;
       const dt = photo || crashed ? Math.min(elapsed, 0.1) : elapsed;
       if (!stopped && !crashed && !airshow && !idleShowcase) {
         idleSeconds += elapsed;
@@ -692,14 +694,13 @@
         dark = clock.dark;
         if (strike) {
           const path = sim.strike(strike.offset, strike.distance, audio.active);
-          audio.thunder(strike, flight.altitude, path);
+          audio.thunder(path);
         }
-        audio.weather(sky, flight, camera);
       }
       if (airshow) {
         if (dirty || !stopped) {
-          const pass = sim.showcaseFrame(stopped ? 0 : dt, audio.active);
-          if (!stopped) audio.flyby(pass);
+          const frame = sim.showcaseFrame(stopped ? 0 : dt, audio.active);
+          if (!stopped) audio.position(frame, 8, sky);
           dirty = false;
         }
       } else if (photo) {
@@ -789,6 +790,8 @@
           last = now;
         }
       }
+      if (reference && !stopped && previous && reference.complete(now - previous, gpu))
+        return;
       previous = stopped && !photo ? 0 : now;
       id = requestAnimationFrame(loop);
     }
@@ -827,17 +830,18 @@
       if (disposed) return;
       sim = await start(
         canvas,
-        hdr.current,
+        !reference && hdr.current,
         materials,
         jetMaterials,
         ...shipMaterials,
+        await reference?.elevation(),
       );
       if (disposed) {
         sim.free();
         return;
       }
       flight = model;
-      flight.sky = sky;
+      if (!reference) flight.sky = sky;
       sky.choose(settings.weather);
       clock.choose(settings.time);
       sim.setTime(clock.phase, true);
@@ -847,14 +851,22 @@
       await track(4, sim.firstFrameReady());
       if (disposed) return;
       sim.gpuTime();
+      if (reference) {
+        await streamDetail(sim, detail.signal, () => {});
+        if (disposed) return;
+        reset("coast");
+        hidden = true;
+      }
       ready = true;
       pacing.calibrate(intervals);
       id = requestAnimationFrame(loop);
-      streamDetail(sim, detail.signal, () => {
-        dirty = true;
-      }).catch((error) => {
-        if (!disposed) console.warn("Keeping lower resolution materials", error);
-      });
+      if (!reference) {
+        streamDetail(sim, detail.signal, () => {
+          dirty = true;
+        }).catch((error) => {
+          if (!disposed) console.warn("Keeping lower resolution materials", error);
+        });
+      }
     }
     boot().catch((e) => {
       console.error(e);

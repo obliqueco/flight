@@ -6,6 +6,7 @@ use crate::{
 };
 use glam::{Mat3, Vec2, Vec3, Vec3Swizzles};
 
+pub mod propagation;
 mod rays;
 pub use rays::Objects;
 
@@ -13,8 +14,16 @@ const MOUNTED: usize = 7;
 const SOURCES: usize = MOUNTED + 2;
 const REACH: f32 = 540.;
 pub const FRAME_SIZE: usize = 5 + 3 + SOURCES * 4 + (MOUNTED + 2) * 5 + 1;
-pub const WORLD_FRAME_SIZE: usize = FRAME_SIZE + 2 * 5;
-pub const POINT_SIZE: usize = 10;
+pub const POINT_SIZE: usize = 4 * 5;
+pub const WORLD_FRAME_SIZE: usize = FRAME_SIZE + 2 * 5 + 4 * POINT_SIZE;
+
+pub fn mounted_gain(view: &View) -> f32 {
+    let distance = view.eye.distance(view.position);
+    if distance < 0.01 {
+        return 0.;
+    }
+    ((60. - distance) / 20.).clamp(0., 1.)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Material {
@@ -92,9 +101,7 @@ impl Tracer<'_> {
 
     fn mirror(&self, source: Vec3) -> Option<Return> {
         let mut p = self.eye.lerp(source, 0.5);
-        if p.y - self.floor(p.xz()).0 > REACH * 0.5 {
-            return None;
-        }
+        let direct = self.eye.distance(source);
         for _ in 0..3 {
             let (height, ship) = self.floor(p.xz());
             p.y = height;
@@ -114,7 +121,7 @@ impl Tracer<'_> {
             }
             let image = source - self.eye - 2. * b * normal;
             let length = image.length();
-            if length >= REACH {
+            if length - direct >= REACH {
                 return None;
             }
             p = self.eye + image * (a / (a + b));
@@ -130,7 +137,8 @@ impl Tracer<'_> {
             let cover = (-0.047 * (incoming.foliage + outgoing.foliage)).exp();
             return Some(Return {
                 image,
-                gain: cover * gain * (1. - length / REACH).powi(2),
+                gain: cover * gain * (1. - (length - direct) / REACH).powi(2) * (direct + 10.)
+                    / (length + 10.),
                 cutoff: cutoff * cover.max(0.15),
             });
         }
@@ -139,13 +147,22 @@ impl Tracer<'_> {
 
     fn scatter(&self, origin: Vec3, right: Vec3) -> [Return; 4] {
         let mut sides = [Return::default(); 4];
-        if origin.y > 2300. || self.eye.distance(origin) > REACH {
+        let direct = self.eye.distance(origin);
+        let reverse = direct > REACH;
+        let (start_point, end_point) = if reverse {
+            (self.eye, origin)
+        } else {
+            (origin, self.eye)
+        };
+        if start_point.y > 2300. {
             return sides;
         }
-        for i in 0..48 {
-            let (x, z) = (i as f32 * std::f32::consts::TAU / 48.).sin_cos();
+        let rays = if reverse { 16 } else { 48 };
+        for i in 0..rays {
+            let (x, z) = (i as f32 * std::f32::consts::TAU / rays as f32).sin_cos();
             let mut dir = Vec3::new(x, [0.09, -0.36, -0.08][i % 3], z).normalize();
-            let mut start = origin;
+            let initial = dir;
+            let mut start = start_point;
             let mut travelled = 0.;
             let mut energy = 1.;
             let mut bandwidth = 19000_f32;
@@ -167,27 +184,30 @@ impl Tracer<'_> {
                 let (reflection, cutoff, diffuse) = hit.material.response();
                 bandwidth = bandwidth.min(cutoff) * 0.87;
                 energy *= reflection * (0.65 + 0.35 * incidence);
-                let arrival = hit.point - self.eye;
+                let arrival = hit.point - end_point;
                 let length = travelled + arrival.length();
                 let outgoing = -arrival.normalize_or_zero();
+                let incoming = if reverse { initial } else { -outgoing };
                 let facing = outgoing.dot(hit.normal);
-                if length < REACH
+                if length - direct < REACH
                     && facing > 0.
                     && travelled > 2.
                     && arrival.length() > 1.
                     && (depth > 0 || hit.normal.y < 0.96)
                 {
-                    let side = &mut sides[depth * 2 + usize::from(arrival.dot(right) > 0.)];
+                    let side = &mut sides[depth * 2 + usize::from(incoming.dot(right) > 0.)];
                     let lobe = dir.dot(outgoing).max(0.).powi(12);
                     let gain = energy
                         * (diffuse * facing.sqrt() + (1. - diffuse) * lobe)
-                        * (1. - length / REACH);
+                        * (1. - (length - direct) / REACH)
+                        * (direct + 20.)
+                        / (length + 20.);
                     if gain > side.gain {
-                        let back = self.trace(self.eye, start);
+                        let back = self.trace(end_point, start);
                         let cover = (-0.047 * back.foliage).exp();
                         if back.solid.is_none() && gain * cover > side.gain {
                             *side = Return {
-                                image: -outgoing * length,
+                                image: incoming * length,
                                 gain: gain * cover,
                                 cutoff: bandwidth * cover.max(0.15),
                             };
@@ -243,17 +263,20 @@ impl Objects {
         let delta = source - scene.eye;
         let mut data = [0.; POINT_SIZE];
         data[..3].copy_from_slice(&(listener * delta).to_array());
-        let shadow = scene
-            .trace(scene.eye, scene.eye + delta.clamp_length_max(1600.))
-            .shadow();
+        let shadow = scene.trace(scene.eye, source).shadow();
         data[3] = 1. - 0.9 * shadow;
         data[4] = 19000. * 0.065_f32.powf(shadow);
-        if delta.length_squared() < REACH * REACH
-            && let Some(path) = scene.mirror(source)
-        {
-            data[5..8].copy_from_slice(&(listener * path.image).to_array());
-            data[8] = path.gain;
-            data[9] = path.cutoff;
+        let [left, right, late_left, late_right] = scene.scatter(source, view.right);
+        let strongest = |a: Return, b: Return| if a.gain > b.gain { a } else { b };
+        let echoes = [
+            scene.mirror(source).unwrap_or_default(),
+            strongest(left, right),
+            strongest(late_left, late_right),
+        ];
+        for (path, out) in echoes.into_iter().zip(data[5..].chunks_exact_mut(5)) {
+            out[..3].copy_from_slice(&(listener * path.image).to_array());
+            out[3] = path.gain;
+            out[4] = path.cutoff;
         }
         data
     }
@@ -265,12 +288,19 @@ impl Objects {
         wheels: &[f32; 7],
         terrain: &Terrain,
         crashed: bool,
-        origin: Vec3,
+        air: &propagation::Air,
     ) {
-        let late = self.render(frame, view, wheels, terrain, crashed, origin);
+        let origin = air.eye - view.eye;
+        let (late, sites) = self.render(frame, view, wheels, terrain, crashed, origin);
         for path in late {
             frame.extend(path.image.to_array());
             frame.extend([path.gain, path.cutoff]);
+        }
+        let upwind = -air.wind.normalize_or(Vec3::Z);
+        let rain = air.eye + Vec3::Y * 5. + upwind * 1.5;
+        let gust = air.eye + upwind * 8. + Vec3::Y * 1.2;
+        for source in sites.into_iter().chain([Some(rain), Some(gust)]) {
+            frame.extend(self.point(view, terrain, origin, source));
         }
         debug_assert_eq!(frame.len(), WORLD_FRAME_SIZE);
     }
@@ -283,19 +313,19 @@ impl Objects {
         terrain: &Terrain,
         crashed: bool,
         origin: Vec3,
-    ) -> [Return; 2] {
+    ) -> ([Return; 2], [Option<Vec3>; 2]) {
         let basis = Mat3::from_cols(view.right, view.up, -view.look);
         let mut offsets = view.audio_sources(wheels);
         let position = view.position + origin;
         let site = carrier::nearest(view.eye.xz());
         if origin != Vec3::ZERO {
-            offsets[8] = Vec3::Z * 1000.;
+            offsets[8] = Vec3::Z * 2000.;
             if !carrier::FLEET.iter().any(|ship| {
                 ship.site == site
                     && ship.sector * PERIOD == origin.xz()
                     && (!ship.hostile || terrain.hostiles)
             }) {
-                offsets[9] = Vec3::Z * 1000.;
+                offsets[9] = Vec3::Z * 2000.;
             }
         }
         for offset in offsets {
@@ -308,21 +338,31 @@ impl Objects {
         };
         let local = view.body.conjugate();
         let eye = local * (view.eye - view.position);
+        let mounted = mounted_gain(view) > 0.;
         let mut returns = [Return::default(); MOUNTED];
+        let mut sites = [None; 2];
         for (i, &offset) in offsets[1..].iter().enumerate() {
-            if offset.length_squared() > 650_f32.powi(2) || (crashed && i != 0) {
+            if i >= MOUNTED {
+                let slot = i - MOUNTED;
+                if offset.length() < [1400., 1050.][slot] {
+                    sites[slot] = Some(scene.eye + basis * offset);
+                }
+                frame.push(0.);
+                continue;
+            }
+            if i > 0 && (!mounted || crashed) {
                 frame.push(0.);
                 continue;
             }
             let source = scene.eye + basis * offset;
-            let hull = if i == 0 || crashed {
+            let hull = if i == 0 || !mounted || crashed {
                 0.
             } else {
                 hull_shadow(eye, local * (source - position))
             };
             let obstruction = scene.trace(scene.eye, source).shadow();
             frame.push(1. - (1. - hull) * (1. - obstruction));
-            if i < MOUNTED && !crashed {
+            if i == 0 || (mounted && !crashed) {
                 returns[i] = scene.mirror(source).unwrap_or_default();
             }
         }
@@ -338,7 +378,7 @@ impl Objects {
         }
         frame.push(f32::from(scene.floor(position.xz()).1));
         debug_assert_eq!(frame.len(), FRAME_SIZE);
-        [listener(late_left), listener(late_right)]
+        ([listener(late_left), listener(late_right)], sites)
     }
 }
 
@@ -464,6 +504,48 @@ mod tests {
             terrain: &TERRAIN,
             eye,
             step: 0.5,
+        }
+    }
+
+    #[test]
+    fn point_paths_keep_distant_obstructions_and_reflections() {
+        let mut view = Rig::default().view(Vec3::ZERO, 1.6, 0, 1.);
+        view.eye = Vec3::new(FIELD_X, FIELD_HEIGHT + 5., -1100.);
+        let source = view.eye + Vec3::Z * 2200.;
+        let paths = |objects: Objects| objects.point(&view, &TERRAIN, Vec3::ZERO, Some(source));
+        let clear = paths(Objects::default());
+        let covered = paths(Objects::new(&[[FIELD_X, FIELD_HEIGHT, 920., 0.]], &[]));
+        assert_eq!(clear[3], 1.);
+        assert!(covered[3] < clear[3] && covered[4] < clear[4]);
+        assert!(clear[8] > 0. && clear[9] < clear[4]);
+        assert!(Vec3::from_slice(&clear[5..]).length() > 2200.);
+    }
+
+    #[test]
+    fn weather_and_site_emitters_follow_the_listener_and_wind() {
+        let mut view = Rig::default().view(Vec3::ZERO, 1.6, 0, 1.);
+        let site = carrier::start(true, false);
+        view.eye = Vec3::new(site.x, carrier::DECK + 6., site.y);
+        let mut frame = view.cues(1.6).to_vec();
+        let air = propagation::Air {
+            eye: view.eye,
+            wind: Vec3::X * 14.,
+            speed: 340.,
+            time: 0.,
+            listener: Vec3::ZERO,
+        };
+        Objects::default().append_world(&mut frame, &view, &[0.; 7], &TERRAIN, false, &air);
+        assert_eq!(frame.len(), WORLD_FRAME_SIZE);
+        let mut sources = frame[WORLD_FRAME_SIZE - 4 * POINT_SIZE..].chunks_exact(POINT_SIZE);
+        let [apron, deck, rain, wind] = std::array::from_fn(|_| sources.next().unwrap());
+        assert!(apron.iter().all(|v| *v == 0.));
+        assert!(deck[3] > 0. && rain[3] > 0. && wind[3] > 0.);
+        let basis = Mat3::from_cols(view.right, view.up, -view.look);
+        assert!((basis * Vec3::from_slice(wind)).x < -7.9);
+        assert!((basis * Vec3::from_slice(rain)).y > 4.9);
+        for sound in [rain, wind] {
+            assert!(sound[8] > 0. && sound[9] < sound[4]);
+            assert!(Vec3::from_slice(&sound[5..]).length() > Vec3::from_slice(sound).length());
         }
     }
 

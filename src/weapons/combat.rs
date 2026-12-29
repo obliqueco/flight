@@ -5,6 +5,7 @@ use super::{
     origin, surface,
 };
 use crate::{
+    acoustics::propagation::Jet,
     terrain::{CELL, Terrain},
     view::{Pose, View},
     world::Track,
@@ -45,6 +46,7 @@ pub struct Combat {
     pub sight: Option<Vec3>,
     /// Afterburner of the player's jet, from 0 to 1.
     pub burner: f32,
+    pub cannon_kill: Option<Vec3>,
     pub(super) fighters: Vec<Fighter>,
     pub(super) player: Aircraft,
     pub(super) gun: Gun,
@@ -68,6 +70,7 @@ impl Default for Combat {
             trigger: false,
             sight: None,
             burner: 0.,
+            cannon_kill: None,
             fighters: Vec::new(),
             player: Aircraft {
                 position: Vec3::ZERO,
@@ -97,6 +100,27 @@ pub(super) fn clear_sky(start: Vec3, end: Vec3, terrain: &Terrain) -> bool {
 }
 
 impl Combat {
+    pub fn engines(&self) -> impl Iterator<Item = Jet> + '_ {
+        self.fighters.iter().map(|bot| {
+            let pose = bot.jet.pose;
+            let load = if let Some(launch) = &bot.launch {
+                0.18 + 0.82 * (launch.time / 2.4).min(1.)
+            } else {
+                let turn = 1. - (pose.body * Vec3::Y).y.abs();
+                (0.29
+                    + 0.57 * (pose.airspeed / 250.).powi(2)
+                    + 0.002 * pose.velocity.y
+                    + 0.24 * turn)
+                    .clamp(0.22, 1.)
+            };
+            Jet {
+                position: bot.jet.position,
+                velocity: pose.velocity,
+                power: load * (bot.health / 100.).sqrt(),
+            }
+        })
+    }
+
     // Pan a short proximity cue toward the nearest closing aircraft.
     pub fn traffic_alert(&self) -> Option<f32> {
         let mut nearest = 450.;
@@ -330,6 +354,7 @@ impl Combat {
                     return true;
                 };
                 if bot.damage(16.) {
+                    self.cannon_kill = Some(bot.jet.position);
                     self.down = 1.6;
                     self.downed += 1;
                 }

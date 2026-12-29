@@ -1,5 +1,9 @@
 use crate::terrain::{SIZE, Terrain};
 use crate::{
+    acoustics::{
+        self,
+        propagation::{self, Air, Jet},
+    },
     canopy, carrier,
     crash::{self, Crash},
     daylight::{self, Daylight, Shades},
@@ -12,6 +16,7 @@ use crate::{
     reflections::Reflections,
     rocks,
     runoff::{self, Runoff},
+    sea::{self, Sea},
     spray::{MAX_SPRAY, Spray},
     storm::{self, Storm},
     temporal::{Frame, History},
@@ -45,7 +50,8 @@ const DAYLIGHT: usize = WEATHER + storm::UNIFORMS;
 const GRADING: usize = DAYLIGHT + daylight::UNIFORMS;
 const SHIP_LIGHT: usize = GRADING + 12;
 const SCARS: usize = SHIP_LIGHT + 12;
-const UNIFORMS: usize = SCARS + crash::SCAR_UNIFORMS;
+const SWELL: usize = SCARS + crash::SCAR_UNIFORMS;
+const UNIFORMS: usize = SWELL + sea::UNIFORMS;
 
 struct MirrorFrame {
     eye: Vec3,
@@ -69,9 +75,65 @@ struct Scenery {
     density: fn(f32) -> f32,
 }
 
+struct Shoreline {
+    scatter: rocks::shore::Shore,
+    pipeline: RenderPipeline,
+    bindings: [BindGroup; 2],
+    contact: RenderPipeline,
+    light: BindGroup,
+    instances: Buffer,
+}
+
+impl Shoreline {
+    fn draw(
+        &mut self,
+        pass: &mut RenderPass,
+        device: &Device,
+        queue: &Queue,
+        volume: usize,
+        outlines: &Outlines,
+    ) {
+        let count = self.scatter.levels.iter().map(Vec::len).sum::<usize>();
+        if count == 0 {
+            return;
+        }
+        let stride = size_of::<rocks::shore::Stone>() as u64;
+        let bytes = count as u64 * stride;
+        if bytes > self.instances.size() {
+            self.instances = device.create_buffer(&BufferDescriptor {
+                label: Some("Shoreline stones"),
+                size: bytes.next_power_of_two(),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        let mut first = 0;
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bindings[volume], &[]);
+        pass.set_vertex_buffer(0, self.instances.slice(..));
+        for (stones, indices) in self.scatter.levels.iter().zip(&outlines.shore) {
+            if stones.is_empty() {
+                continue;
+            }
+            queue.write_buffer(
+                &self.instances,
+                first as u64 * stride,
+                bytemuck::cast_slice(stones),
+            );
+            let end = first + stones.len() as u32;
+            pass.draw_indexed(indices.clone(), 0, first..end);
+            first = end;
+        }
+        pass.set_pipeline(&self.contact);
+        pass.set_bind_group(0, &self.light, &[]);
+        pass.draw_indexed(0..6, 0, 0..first);
+    }
+}
+
 struct Outlines {
     indices: Buffer,
     levels: [[std::ops::Range<u32>; 3]; 2],
+    shore: [std::ops::Range<u32>; 4],
 }
 
 impl Outlines {
@@ -81,18 +143,25 @@ impl Outlines {
             indices.extend([i, i + 2, i + 1, i + 1, i + 2, i + 3]);
         }
         let trees = [0..18, 0..12, 0..6];
-        let rocks = [(1, 1), (2, 2), (4, 2)].map(|(rows, sides)| {
+        let mut shell = |size: u16, rows, sides| {
             let first = indices.len() as u32;
-            for ring in (0..8u16).step_by(rows) {
-                for side in (0..8u16).step_by(sides) {
-                    let a = ring * 8 + side;
-                    let b = ring * 8 + (side + sides as u16) % 8;
-                    let step = 8 * rows as u16;
+            for ring in (0..size).step_by(rows) {
+                for side in (0..size).step_by(sides) {
+                    let a = ring * size + side;
+                    let b = ring * size + (side + sides as u16) % size;
+                    let step = size * rows as u16;
                     indices.extend([a, a + step, b, b, a + step, b + step]);
                 }
             }
             first..indices.len() as u32
-        });
+        };
+        let rocks = [shell(8, 1, 1), shell(8, 2, 2), shell(8, 4, 2)];
+        let shore = [
+            shell(32, 2, 1),
+            shell(32, 2, 2),
+            shell(32, 4, 4),
+            shell(32, 8, 4),
+        ];
         Self {
             indices: device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Scenery LODs"),
@@ -100,6 +169,7 @@ impl Outlines {
                 usage: BufferUsages::INDEX,
             }),
             levels: [trees, rocks],
+            shore,
         }
     }
 }
@@ -170,6 +240,7 @@ pub struct Engine {
     mountains: RenderPipeline,
     mountain_bindings: [BindGroup; 2],
     mountain_grid: Buffer,
+    mountain_patches: Vec<crate::visibility::GridPatch>,
     solid: RenderPipeline,
     reflection: RenderPipeline,
     mirror_sky: RenderPipeline,
@@ -188,6 +259,7 @@ pub struct Engine {
     detail_bindings: Option<[[BindGroup; 8]; 2]>,
     detail_layers: u32,
     scenery: [Scenery; 2],
+    shore: Shoreline,
     grass: RenderPipeline,
     grass_bindings: [BindGroup; 2],
     outlines: Outlines,
@@ -226,6 +298,9 @@ pub struct Engine {
     particles: Vec<Billboard>,
     instances: Buffer,
     engine: [f32; 4],
+    sound_speed: f32,
+    engines: [propagation::History; weapons::BANDITS + 1],
+    flyby_eye: Option<Vec3>,
     heat: Heat,
     wind: Vec2,
     time: f32,
@@ -295,6 +370,7 @@ pub async fn start(
     deck_materials: &[u8],
     hull_materials: &[u8],
     fittings: &[u8],
+    reference: Option<Vec<u8>>,
 ) -> Result<Engine, JsValue> {
     console_error_panic_hook::set_once();
     let instance = Instance::default();
@@ -325,9 +401,19 @@ pub async fn start(
         .ok_or("Unsupported display")?;
     let sdr_format = config.format.remove_srgb_suffix();
     configure_display(&surface, &device, &canvas, &mut config, sdr_format, hdr);
-    let seed = Vec2::new(js_sys::Math::random() as f32, js_sys::Math::random() as f32);
-    let (terrain, coast) = Terrain::seeded(seed * crate::world::PERIOD);
+    let seed = if reference.is_some() {
+        Vec2::splat(0.312)
+    } else {
+        Vec2::new(js_sys::Math::random() as f32, js_sys::Math::random() as f32)
+    };
+    let (terrain, coast) = Terrain::with_elevation(
+        seed * crate::world::PERIOD,
+        reference.as_deref().unwrap_or_default(),
+    );
     let daylight = Daylight::default();
+    let mut track = Track::default();
+    track.sea = Sea::new(0., Vec2::ZERO);
+    track.sea.set_coast(&coast);
     let shades = Shades::new(&terrain, coast, daylight.key);
     let relief_map = device.create_texture_with_data(
         &queue,
@@ -449,6 +535,8 @@ pub async fn start(
                 include_str!("airfield.wgsl"),
                 "\n",
                 include_str!("weather.wgsl"),
+                "\n",
+                include_str!("cloud_noise.wgsl"),
                 "\n",
                 include_str!("storm.wgsl"),
                 include_str!("lamps.wgsl"),
@@ -575,9 +663,16 @@ pub async fn start(
         false,
         None,
     );
+    let mut mountain_indices = crate::visibility::mountain_mesh();
+    let mountain_patches = crate::visibility::grid_patches(
+        &mut mountain_indices,
+        497,
+        |cell| (cell - 248.) * 128.,
+        (-640., 4096.),
+    );
     let mountain_grid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Distant terrain"),
-        contents: bytemuck::cast_slice(&crate::visibility::mountain_mesh()),
+        contents: bytemuck::cast_slice(&mountain_indices),
         usage: BufferUsages::INDEX,
     });
     let water_grid = pipeline("water_grid", Some("water_fragment"), &[], true, false, None);
@@ -808,6 +903,10 @@ pub async fn start(
             ],
         )
     });
+    let cloud_detail = BindGroupEntry {
+        binding: 47,
+        resource: BindingResource::TextureView(&weather.detail),
+    };
     let reflections = Reflections::new(
         &device,
         &module,
@@ -815,7 +914,7 @@ pub async fn start(
             u.clone(),
             sample.clone(),
             relief.clone(),
-            field.clone(),
+            cloud_detail.clone(),
             sunlight.clone(),
             precipitation.clone(),
             habitat.clone(),
@@ -824,9 +923,8 @@ pub async fn start(
         &[
             reflected_view.clone(),
             sample.clone(),
-            field.clone(),
+            cloud_detail,
             sunlight.clone(),
-            precipitation.clone(),
             heights.clone(),
         ],
     );
@@ -1006,13 +1104,8 @@ pub async fn start(
         step_mode: VertexStepMode::Instance,
         attributes: &vertex_attr_array![0=>Float32x4],
     }];
-    let make_scenery = |vs,
-                        fs,
-                        (roots, patches): (Vec<ecology::Instance>, Vec<Grove>),
-                        density,
-                        extra: &[BindGroupEntry]| {
-        let pipeline = pipeline(vs, Some(fs), &stand, true, false, None);
-        let bindings = scattering.each_ref().map(|scattering| {
+    let scenery_bindings = |pipeline: &RenderPipeline, extra: &[BindGroupEntry]| {
+        scattering.each_ref().map(|scattering| {
             let mut entries = vec![
                 u.clone(),
                 sample.clone(),
@@ -1022,7 +1115,15 @@ pub async fn start(
             ];
             entries.extend_from_slice(extra);
             bind(pipeline.get_bind_group_layout(0), &entries)
-        });
+        })
+    };
+    let make_scenery = |vs,
+                        fs,
+                        (roots, patches): (Vec<ecology::Instance>, Vec<Grove>),
+                        density,
+                        extra: &[BindGroupEntry]| {
+        let pipeline = pipeline(vs, Some(fs), &stand, true, false, None);
+        let bindings = scenery_bindings(&pipeline, extra);
         let instances = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some(vs),
             contents: bytemuck::cast_slice(&roots),
@@ -1093,6 +1194,48 @@ pub async fn start(
     });
     let rocks = rocks::scatter(&terrain);
     let scatterers = crate::acoustics::Objects::new(&trees.0, &rocks.0);
+    let stone_layout = [VertexBufferLayout {
+        array_stride: size_of::<rocks::shore::Stone>() as u64,
+        step_mode: VertexStepMode::Instance,
+        attributes: &vertex_attr_array![0=>Float32x4, 1=>Float32x2],
+    }];
+    let shore_pipeline = pipeline(
+        "shore_rock",
+        Some("rocks"),
+        &stone_layout,
+        true,
+        false,
+        None,
+    );
+    let contact = pipeline(
+        "stone_footprint",
+        Some("stone_contact"),
+        &stone_layout,
+        false,
+        false,
+        Some(BlendState {
+            color: BlendState::ALPHA_BLENDING.color,
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+        }),
+    );
+    let rock_maps = [textures.clone(), shadow_map, comparison, precipitation];
+    let shore = Shoreline {
+        scatter: Default::default(),
+        bindings: scenery_bindings(&shore_pipeline, &rock_maps),
+        pipeline: shore_pipeline,
+        light: bind(contact.get_bind_group_layout(0), &[u.clone()]),
+        contact,
+        instances: device.create_buffer(&BufferDescriptor {
+            label: Some("Shoreline stones"),
+            size: 65536,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+    };
     let scenery = [
         make_scenery(
             "tree",
@@ -1101,13 +1244,7 @@ pub async fn start(
             forest::density,
             &[habitat, foliage, textures.clone()],
         ),
-        make_scenery(
-            "rock",
-            "rocks",
-            rocks,
-            rocks::density,
-            &[textures, shadow_map, comparison, precipitation],
-        ),
+        make_scenery("rock", "rocks", rocks, rocks::density, &rock_maps),
     ];
     let outlines = Outlines::new(&device);
     let (mesh, runoff) = Mesh::create(&device, &terrain);
@@ -1131,6 +1268,7 @@ pub async fn start(
         relight: false,
         timer: Timer::new(&device),
         scenery,
+        shore,
         grass,
         grass_bindings,
         outlines,
@@ -1165,6 +1303,7 @@ pub async fn start(
         mountains,
         mountain_bindings,
         mountain_grid,
+        mountain_patches,
         solid,
         reflection,
         reflections,
@@ -1189,7 +1328,7 @@ pub async fn start(
         uniform,
         mesh,
         rig: Rig::default(),
-        track: Track::default(),
+        track,
         wheels: [0.; 7],
         deck_part: 0.,
         pendant: [0.; 4],
@@ -1207,6 +1346,9 @@ pub async fn start(
         particles: Vec::new(),
         instances,
         engine: [0.; 4],
+        sound_speed: 340.,
+        engines: Default::default(),
+        flyby_eye: None,
         heat: Heat::default(),
         wind: Vec2::ZERO,
         time: 0.,
@@ -1387,9 +1529,14 @@ impl Engine {
     }
 
     pub fn reset(&mut self, wind_east: f32, wind_north: f32) {
+        self.sound_speed = 340.;
+        self.engines = Default::default();
+        self.flyby_eye = None;
         self.wind = Vec2::new(wind_east, -wind_north);
         self.rig = Rig::default();
-        self.track = Track::default();
+        self.track.restart(Track::default());
+        self.track.sea.time = 0.;
+        self.track.sea.set_wind(self.wind);
         self.wheels = [0.; 7];
         self.deck_part = 0.;
         self.crash = None;
@@ -1443,6 +1590,7 @@ impl Engine {
     ) {
         self.storm.set(cover, rain, wet, cut);
         self.wind = Vec2::new(wind_east, -wind_north);
+        self.track.sea.set_wind(self.wind);
         if cut {
             self.runoff.clear();
             self.storm
@@ -1530,6 +1678,7 @@ impl Engine {
         while self.show_ticks >= 1. {
             self.show_ticks -= 1.;
             self.time += DT;
+            self.track.sea.time = self.time;
             let show = self.airshow.as_mut().unwrap();
             if show.step(&mut self.weapons.combat, DT, &self.terrain, wind) {
                 self.track.pos = show.eye;
@@ -1542,14 +1691,17 @@ impl Engine {
             self.advance_lens(DT);
             let mut jets = weapons::Airshow::jets(&self.weapons.combat);
             let (pos, velocity) = jets.next().unwrap();
+            let clearance = self.spray.over_water(pos, &self.track, &self.terrain);
             let pressure = self
                 .ripples
                 .field
-                .flyby(DT, pos, velocity, 90000., &self.terrain);
+                .flyby(DT, clearance, velocity, 90000., &self.terrain);
             if pressure > 0. {
                 self.spray.flyby(pos, velocity, pressure);
                 for (pos, velocity) in jets {
-                    let pressure = crate::water::pressure(pos, velocity, 90000., &self.terrain);
+                    let clearance = self.spray.over_water(pos, &self.track, &self.terrain);
+                    let pressure =
+                        crate::water::pressure(clearance, velocity, 90000., &self.terrain);
                     self.spray.flyby(pos, velocity, pressure);
                 }
             }
@@ -1557,21 +1709,7 @@ impl Engine {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let fraction = self.show_ticks as f32;
         let camera = self.camera(aspect, fraction);
-        let mut cues = self
-            .airshow
-            .as_ref()
-            .unwrap()
-            .sound(&self.weapons.combat)
-            .to_vec();
-        if audio {
-            let lead = weapons::Airshow::jets(&self.weapons.combat)
-                .next()
-                .map(|(p, _)| p);
-            cues.extend(
-                self.scatterers
-                    .point(&camera, &self.terrain, Vec3::ZERO, lead),
-            );
-        }
+        let cues = self.camera_frame(&camera, aspect, audio, [None; 3], 0);
         self.draw(camera, &[0.; 6], fraction, None);
         cues
     }
@@ -1691,12 +1829,12 @@ impl Engine {
 
     #[wasm_bindgen(js_name = startAirfield)]
     pub fn start_airfield(&mut self, approach: bool) -> f32 {
-        self.track = Track::at_airfield(approach);
+        self.track.restart(Track::at_airfield(approach));
         crate::terrain::FIELD_HEIGHT
     }
     #[wasm_bindgen(js_name = startCarrier)]
     pub fn start_carrier(&mut self, north: bool, approach: bool) -> f32 {
-        self.track = Track::at_carrier(north, approach);
+        self.track.restart(Track::at_carrier(north, approach));
         carrier::DECK
     }
     #[wasm_bindgen(js_name = caughtWire)]
@@ -1753,9 +1891,11 @@ impl Engine {
 
     pub fn track(&mut self, dt: f64, east: f64, north: f64, altitude: f32, pose: &[f32]) -> bool {
         self.time += dt as f32;
+        self.track.sea.time = self.time;
         let body = orientation(pose[0], pose[1], pose[2]);
         let velocity = Vec3::new(east as f32, pose[3], -north as f32);
         self.engine = [pose[10], pose[11], pose[6] / 101325., pose[7]];
+        self.sound_speed = (1.4 * 287.05 * pose[5].max(200.)).sqrt();
         if dt == 0. {
             self.heat.settle(pose[10], pose[11], pose[8]);
         } else {
@@ -1801,12 +1941,20 @@ impl Engine {
         self.advance_combat(dt as f32);
         self.advance_lens(dt as f32);
         if let Some(origin) = self.track.contact {
-            let mut crash = Crash::new(origin, self.track.pos, body, velocity, &self.terrain);
+            let mut crash = Crash::on_surface(
+                origin,
+                self.track.pos,
+                body,
+                velocity,
+                &self.terrain,
+                self.track.sea.clone(),
+                self.track.sector,
+            );
             crash.inherit_rotation(self.rig.angular_velocity());
             if crash.water() {
                 self.ripples.field.impact(origin.xz(), velocity);
             }
-            self.spray.impact(origin, velocity);
+            self.spray.strike(origin, velocity, crash.water());
             self.crash = Some(crash);
             self.advance_lens(0.);
             self.engine = [0.; 4];
@@ -1820,9 +1968,12 @@ impl Engine {
                 self.storm.airframe_rain(altitude),
                 |offset, speed, radius| self.spray.drip(self.track.pos + offset, speed, radius),
             );
+            let clearance = self
+                .spray
+                .over_water(self.track.pos, &self.track, &self.terrain);
             let (pressure, jets) = self.ripples.field.powered_flyby(
                 dt as f32,
-                self.track.pos,
+                clearance,
                 aircraft,
                 pose[8],
                 &self.terrain,
@@ -1854,6 +2005,7 @@ impl Engine {
     pub fn advance_crash(&mut self, dt: f32) -> f32 {
         if let Some(crash) = &mut self.crash {
             self.time += dt;
+            self.track.sea.time = self.time;
             self.heat.shut_down(dt);
             let age = crash.advance(dt, &self.terrain);
             self.ripples.field.wreck(age, crash);
@@ -1873,6 +2025,15 @@ impl Engine {
             .view(self.track.pos, aspect, self.view_mode, fraction);
         if let Some(show) = &self.airshow {
             show.aim(&self.weapons.combat, &mut camera, aspect, fraction);
+        } else if self.view_mode == 2
+            && let Some(eye) = self.flyby_eye
+        {
+            camera.eye = eye - weapons::origin(&self.track);
+            let target = camera.position - camera.eye;
+            camera.look = target.normalize_or(camera.look);
+            camera.right = camera.look.cross(Vec3::Y).normalize_or(camera.right);
+            camera.up = camera.right.cross(camera.look);
+            camera.tan = (32. / target.length().max(1.)).clamp(0.09, 0.58);
         } else if self.view_mode == 7 {
             let player = camera.position;
             let t = self.time;
@@ -1900,6 +2061,14 @@ impl Engine {
                 &self.terrain,
             );
         }
+        if camera.eye.y < 16. {
+            let p = camera.eye.xz();
+            let sector = self.track.sector;
+            let ground = self.terrain.surface_in(p, sector);
+            if let Some(water) = self.track.sea.water_above(p, &self.terrain, sector, ground) {
+                camera.eye.y = camera.eye.y.max(water.level + 0.65);
+            }
+        }
         camera
     }
 
@@ -1925,45 +2094,106 @@ impl Engine {
         }
     }
 
+    fn camera_frame(
+        &mut self,
+        camera: &View,
+        aspect: f32,
+        audio: bool,
+        sources: [Option<Vec3>; 3],
+        extra: usize,
+    ) -> Vec<f32> {
+        let mut cues = Vec::with_capacity(
+            extra
+                + if audio {
+                    acoustics::WORLD_FRAME_SIZE
+                        + 4 * acoustics::POINT_SIZE
+                        + 4
+                        + self.engines.len() * propagation::VOICE * propagation::CHANNELS
+                } else {
+                    5
+                },
+        );
+        cues.extend(camera.cues(aspect));
+        if !audio {
+            return cues;
+        }
+        let origin = weapons::origin(&self.track);
+        let air = Air {
+            time: self.time,
+            eye: camera.eye + origin,
+            listener: self.lens.velocity,
+            speed: self.sound_speed,
+            wind: Vec3::new(self.wind.x, 0., self.wind.y),
+        };
+        self.scatterers.append_world(
+            &mut cues,
+            camera,
+            &self.wheels,
+            &self.terrain,
+            self.crash.is_some(),
+            &air,
+        );
+        for source in sources {
+            cues.extend(self.scatterers.point(camera, &self.terrain, origin, source));
+        }
+        let player = (self.airshow.is_none() && self.crash.is_none()).then_some(Jet {
+            position: self.track.pos + origin,
+            velocity: self.rig.pose().velocity,
+            power: (self.engine[0].powi(3) * 0.68 + self.engine[1] * 0.32).clamp(0., 1.),
+        });
+        let near = if self.flyby_eye.is_some() {
+            0.
+        } else {
+            acoustics::mounted_gain(camera)
+        };
+        let mut actors = self.weapons.combat.engines();
+        for (i, history) in self.engines.iter_mut().enumerate() {
+            let jet = if i == 0 { player } else { actors.next() };
+            cues.extend(history.render(
+                &air,
+                jet,
+                &self.scatterers,
+                camera,
+                &self.terrain,
+                i != 0 || near < 1.,
+            ));
+        }
+        cues.extend([air.speed, air.listener.length(), air.eye.y, near]);
+        cues.extend([0.; acoustics::POINT_SIZE]);
+        cues
+    }
+
     pub fn frame(&mut self, view: u32, surfaces: &[f32], fraction: f32, audio: bool) -> Vec<f32> {
-        if self.view_mode != view {
+        let origin = weapons::origin(&self.track);
+        let pos = self.track.pos + origin;
+        let velocity = self.rig.pose().velocity;
+        let old = self.flyby_eye;
+        if view != 2 || velocity.length() < 55. || self.crash.is_some() {
+            self.flyby_eye = None;
+        } else if old.is_none_or(|eye| {
+            (pos - eye).dot(velocity.normalize()) > 580. || pos.distance(eye) > 1700.
+        }) {
+            let side = velocity.cross(Vec3::Y).normalize_or(Vec3::X);
+            let mut eye = pos + velocity * 2.3 + side * 65. + Vec3::Y * 9.;
+            let ground = self
+                .terrain
+                .surface_in((eye - origin).xz(), self.track.sector);
+            eye.y = eye.y.max(ground + 5.);
+            self.flyby_eye = Some(eye);
+        }
+        if self.view_mode != view || old != self.flyby_eye {
             self.view_mode = view;
             self.lens = Lens::default();
             self.advance_lens(0.);
         }
         let aspect = self.config.width as f32 / self.config.height as f32;
         let camera = self.camera(aspect, fraction);
-        let origin = weapons::origin(&self.track);
-        let (stores, sources) = self.weapons.signals(&camera, aspect, origin);
-        let mut cues = Vec::with_capacity(
-            stores.len()
-                + 17
-                + weapons::BANDITS * 8
-                + weapons::FLEET_CUES
-                + if audio {
-                    crate::acoustics::WORLD_FRAME_SIZE + 4 * crate::acoustics::POINT_SIZE
-                } else {
-                    5
-                },
-        );
-        cues.extend(camera.cues(aspect));
-        if audio {
-            self.scatterers.append_world(
-                &mut cues,
-                &camera,
-                &self.wheels,
-                &self.terrain,
-                self.crash.is_some(),
-                origin,
-            );
-            for source in sources {
-                cues.extend(
-                    self.scatterers
-                        .point(&camera, &self.terrain, origin, source),
-                );
-            }
-            cues.extend([0.; crate::acoustics::POINT_SIZE]);
+        let (stores, mut sources) = self.weapons.signals(&camera, aspect, origin);
+        if let Some(position) = self.weapons.combat.cannon_kill.take() {
+            sources[2] = Some(position);
         }
+        let extra = stores.len() + 17 + weapons::BANDITS * 8 + weapons::FLEET_CUES;
+        let mut cues = self.camera_frame(&camera, aspect, audio, sources, extra);
         let gun_end = cues.len();
         cues.extend(self.weapons.support_cues());
         let gun = self.weapons.combat.cues(
@@ -2009,8 +2239,9 @@ impl Engine {
     #[wasm_bindgen(js_name = photoFloor)]
     pub fn photo_floor(&self, fraction: f32, x: f32, z: f32) -> f32 {
         let pos = self.rig.position(self.track.pos, fraction);
-        self.terrain
-            .surface_in(pos.xz() + Vec2::new(x, z), self.track.sector)
+        self.track
+            .sea
+            .height(pos.xz() + Vec2::new(x, z), &self.terrain, self.track.sector)
             - pos.y
     }
 
@@ -2058,6 +2289,7 @@ impl Engine {
         };
         let aspect = self.config.width as f32 / self.config.height as f32;
         let mut data = [0_f32; UNIFORMS];
+        self.track.sea.uniforms(&mut data[SWELL..]);
         if let Some(shot) = &photo {
             data[GRADING..GRADING + 9].copy_from_slice(shot.effects);
         }
@@ -2071,7 +2303,7 @@ impl Engine {
         data[WHEELS + 8] = crate::terrain::FIELD_X;
         data[WHEELS + 9] = crate::terrain::RUNWAY_END;
         self.sweep = (self.sweep + 1) % 8;
-        let stride = if self.high_refresh && scale < 0.8 && photo.is_none() {
+        let stride = if photo.is_none() && (!self.epic || (self.high_refresh && scale < 0.8)) {
             4
         } else {
             2
@@ -2093,7 +2325,7 @@ impl Engine {
         let (width, height) = (self.rendered.0 as f32, self.rendered.1 as f32);
         if let Some(crash) = &self.crash {
             crash.uniforms(&mut data[100..WHEELS]);
-            crash.scar_uniforms(&mut data[SCARS..]);
+            crash.scar_uniforms(&mut data[SCARS..SWELL]);
         } else {
             self.weapons.combat.wing_transforms(&mut data[108..156]);
         }
@@ -2146,7 +2378,7 @@ impl Engine {
         let main = Frustum::new(vp);
         let ray = look + tan * (right * aspect * shift.x + up * shift.y);
         let lowest = ray.y - tan * (right.y.abs() * aspect + up.y.abs());
-        let water = main.sees_water(eye, lowest);
+        let water = eye.y < 16. || main.sees_water(eye, lowest);
         let patch = self.ripples.field.placement(eye.xz(), &main);
         if water {
             data[WHEELS + 12..WHEELS + 16].copy_from_slice(&patch);
@@ -2163,7 +2395,13 @@ impl Engine {
             (self.detail_pixels / 1000.).clamp(0.55, 1.)
         };
         let area = if water && self.reflection_steps > 0 {
-            mirror_extent(eye.y, lowest, focal_pixels)
+            let mirror_pixels = if photo.is_some() || self.epic {
+                focal_pixels
+            } else {
+                let height = ((eye.y - 12.) / 100.).clamp(0., 1.);
+                focal_pixels.min(910.) * (1. - 0.3 * height)
+            };
+            mirror_extent(eye.y, lowest, mirror_pixels)
         } else {
             (0, 0)
         };
@@ -2215,7 +2453,8 @@ impl Engine {
         if relight {
             self.storm.redraw();
         }
-        self.daylight.uniforms(&mut data[DAYLIGHT..]);
+        self.daylight
+            .atmosphere(eye.y, &mut data[DAYLIGHT..GRADING]);
         let redraw_ship = relight
             || self.ship_light.distance_squared(self.daylight.key) > 0.00025_f32.powi(2)
             || (photo.is_some() && self.ship_light != self.daylight.key);
@@ -2532,6 +2771,16 @@ impl Engine {
                         }
                     }
                 }
+                self.shore.scatter.update(
+                    &self.terrain,
+                    &self.shades.texels,
+                    region,
+                    eye,
+                    scenery_scale,
+                    &main,
+                );
+                self.shore
+                    .draw(&mut pass, &self.device, &self.queue, volume, &self.outlines);
                 if (self.epic || self.detail_layers >= 4)
                     && eye.y < 660.
                     && self.terrain.grass_in_reach(eye)
@@ -2540,15 +2789,28 @@ impl Engine {
                     pass.set_bind_group(0, &self.grass_bindings[volume], &[]);
                     pass.draw_indexed(0..6, 0, 0..2 * 192 * 192);
                 }
-                if water && (patch[2] > 0. || eye.y < 208. * (-lowest).min(1.)) {
-                    self.ripples
-                        .draw(&mut pass, &self.water_grid, &self.water_bindings[volume]);
+                if water && (patch[2] > 0. || eye.y < 16. + 1400. * (-lowest).clamp(0., 1.)) {
+                    self.ripples.draw(
+                        &mut pass,
+                        &self.water_grid,
+                        &self.water_bindings[volume],
+                        &main,
+                        eye.xz(),
+                    );
                 }
                 if lowest < 0. || eye.y < 2400. {
                     pass.set_pipeline(&self.mountains);
                     pass.set_bind_group(0, &self.mountain_bindings[volume], &[]);
                     pass.set_index_buffer(self.mountain_grid.slice(..), IndexFormat::Uint32);
-                    pass.draw_indexed(0..(self.mountain_grid.size() / 4) as u32, 0, 0..1);
+                    crate::visibility::visible_ranges(
+                        &self.mountain_patches,
+                        &main,
+                        Vec2::new(
+                            (eye.x / 256.).round_ties_even(),
+                            (eye.z / 256.).round_ties_even(),
+                        ) * 256.,
+                        |range| pass.draw_indexed(range, 0, 0..1),
+                    );
                 }
                 pass.set_pipeline(&self.sky);
                 pass.set_bind_group(0, &self.bindings[volume][1], &[]);

@@ -1,5 +1,44 @@
 @group(0) @binding(15) var hdr: texture_2d<f32>;
 @group(0) @binding(16) var bloom: texture_2d<f32>;
+@group(0) @binding(45) var<storage,read_write> meter_state:vec4f;
+@group(0) @binding(46) var<uniform> camera_exposure:vec4f;
+var<workgroup> histogram:array<atomic<u32>,96>;
+
+@compute @workgroup_size(128)
+fn meter(@builtin(local_invocation_index) lane:u32){
+    for(var i=lane;i<2048u;i+=128u){
+        let uv=(vec2f(vec2u(i%64u,i/64u))+.5)/vec2f(64.,32.);
+        let pixel=vec2i(uv*vec2f(f.right.w,f.up.w));
+        let rgb=textureLoad(hdr,pixel,0).rgb;
+        let lum=dot(rgb,vec3f(.2126,.7152,.0722));
+        if(lum>=0. && lum<=65504.){
+            let sky=textureLoad(motion,pixel,0).x==0.;
+            let delta=uv-vec2f(.5,.55);
+            let weight=256./(1.+7.*dot(delta,delta))*select(1.,.2,sky);
+            let bin=u32(clamp(4.*(log2(max(lum,exp2(-18.)))+18.),0.,95.));
+            atomicAdd(&histogram[bin],u32(round(weight)));
+        }
+    }
+    workgroupBarrier();
+    if(lane!=0u){return;}
+    var total=0.;
+    for(var i=0u;i<96u;i++){total+=f32(atomicLoad(&histogram[i]));}
+    var sum=0.;
+    var start=0.;
+    for(var i=0u;i<96u;i++){
+        let end=start+f32(atomicLoad(&histogram[i]));
+        let count=max(0.,min(end,.78*total)-max(start,.08*total));
+        sum+=count*(-18.+(f32(i)+.5)*.25);
+        start=end;
+    }
+    let average=sum/max(1.,.70*total);
+    let goal=clamp((log2(.085)-average)*.52,-.56,1.25-.94*f.light.w);
+    let elapsed=clamp(f.eye.w-meter_state.y,0.,.25);
+    let change=(goal-meter_state.x)*(1.-exp(-elapsed*4.));
+    let adapted=meter_state.x+clamp(change,-3.1*elapsed,1.7*elapsed);
+    let cut=f.temporal.x==0. || f.focus>0. || meter_state.z==0.;
+    meter_state=vec4f(select(adapted,goal,cut),f.eye.w,1.,0.);
+}
 
 // Dynamic resolution renders into the top left of each full size target.
 fn rendered(uv:vec2f)->vec2f {
@@ -110,7 +149,7 @@ fn bokeh(rgb:vec3f,point:vec2f,size:vec2f)->vec3f {
     let inset=.5/vec2f(textureDimensions(bloom));
     let glow=scatter(clamp(uv,inset,1.-inset),0.)+.18*scatter(uv,1.)+.14*scatter(uv,2.)+.15*scatter(uv,3.)+.16*scatter(uv,4.);
     rgb+=glow*select(1.,f.bloom_strength*.01,f.focus>0.);
-    let exposed=rgb*(1.22*exp2(f.exposure));
+    let exposed=rgb*(1.22*exp2(f.exposure+camera_exposure.x));
     var graded=grade(filmic(exposed));
     if(extended_range){
         let peak=max(exposed.r,max(exposed.g,exposed.b));
@@ -251,9 +290,10 @@ fn filtered_history(uv:vec2f)->vec3f{
             // Trust a new sample less when it lands far from this output pixel.
             let offset=shift/scale;
             let near=mix(1.,max(.4,exp2(-2.2*dot(offset,offset))),saturate(4.-4.*scale.x));
-            let steady=select(stability,mix(.48,.8,saturate(4.-4.*scale.x)),depth==0.);
-            let weight=(1.-(1.-steady)*near)*(1.-.63*response)*(1.-fresh.a);
-            let current=mix(centered,ycocg(fresh.rgb),weight*.82);
+            let sky_pixel=depth==0.;
+            let steady=select(1.-(1.-stability)*near,.46,sky_pixel);
+            let weight=steady*(1.-.63*response)*(1.-fresh.a);
+            let current=mix(centered,ycocg(fresh.rgb),select(weight*.82,0.,sky_pixel));
             result=mix(current,clipped,weight);
         }
     }

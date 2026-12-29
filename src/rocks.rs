@@ -3,6 +3,8 @@ use crate::{
     terrain::Terrain,
 };
 
+pub mod shore;
+
 pub const REACH: f32 = 1600.;
 
 pub fn density(distance: f32) -> f32 {

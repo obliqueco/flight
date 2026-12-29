@@ -209,6 +209,8 @@ mod gpu {
     use super::*;
     use wgpu::{util::DeviceExt, *};
 
+    const GRID: usize = SIZE + 64;
+
     pub struct Water {
         pub field: Field,
         pub state: [TextureView; 2],
@@ -217,6 +219,7 @@ mod gpu {
         groups: [BindGroup; BATCH],
         slot: usize,
         indices: Buffer,
+        patches: Vec<crate::visibility::GridPatch>,
     }
 
     impl Water {
@@ -291,14 +294,24 @@ mod gpu {
                     ],
                 })
             });
-            let mut cells = Vec::with_capacity((SIZE - 1).pow(2) * 6);
-            for z in 0..SIZE - 1 {
-                for x in 0..SIZE - 1 {
-                    let a = (z * SIZE + x) as u16;
-                    let b = a + SIZE as u16;
+            let mut cells = Vec::with_capacity((GRID - 1).pow(2) * 6);
+            for z in 0..GRID - 1 {
+                for x in 0..GRID - 1 {
+                    let a = (z * GRID + x) as u32;
+                    let b = a + GRID as u32;
                     cells.extend([a, b, a + 1, a + 1, b, b + 1]);
                 }
             }
+            let patches = crate::visibility::grid_patches(
+                &mut cells,
+                GRID as u32,
+                |cell| {
+                    let grid = cell - GRID as f32 * 0.5;
+                    let outer = (grid.abs() - 48.).max(0.);
+                    grid + grid.signum() * ((0.035 * outer).exp_m1() / 0.035 - outer)
+                },
+                (-32., 32.),
+            );
             let indices = device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Water grid"),
                 contents: bytemuck::cast_slice(&cells),
@@ -312,6 +325,7 @@ mod gpu {
                 groups,
                 slot: 0,
                 indices,
+                patches,
             }
         }
 
@@ -337,11 +351,15 @@ mod gpu {
             pass: &mut RenderPass,
             pipeline: &RenderPipeline,
             groups: &[BindGroup; 2],
+            frustum: &Frustum,
+            eye: Vec2,
         ) {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &groups[self.slot % 2], &[]);
-            pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
-            pass.draw_indexed(0..(SIZE as u32 - 1).pow(2) * 6, 0, 0..1);
+            pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
+            crate::visibility::visible_ranges(&self.patches, frustum, eye.round(), |range| {
+                pass.draw_indexed(range, 0, 0..1);
+            });
         }
     }
 }

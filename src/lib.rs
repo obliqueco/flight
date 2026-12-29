@@ -30,6 +30,7 @@ mod reflections;
 mod rocks;
 #[cfg(any(target_arch = "wasm32", test))]
 mod runoff;
+pub mod sea;
 #[cfg(any(target_arch = "wasm32", test))]
 mod spray;
 #[cfg(any(target_arch = "wasm32", test))]

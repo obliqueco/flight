@@ -1,5 +1,6 @@
 use crate::{
     carrier,
+    sea::Sea,
     terrain::{FIELD_X, RUNWAY_END, Terrain, on_airfield},
 };
 use glam::{DVec2, Quat, Vec2, Vec3, Vec3Swizzles};
@@ -70,6 +71,7 @@ pub fn height(p: Vec2, seed: Vec2) -> f32 {
 #[derive(Default)]
 pub struct Track {
     offset: DVec2,
+    pub sea: Sea,
     pub sector: Vec2,
     pub pos: Vec3,
     pub gear: f32,
@@ -87,6 +89,11 @@ pub enum GroundAlert {
 }
 
 impl Track {
+    pub fn restart(&mut self, mut next: Self) {
+        next.sea = std::mem::take(&mut self.sea);
+        *self = next;
+    }
+
     // Project the actual velocity, including drift and sink, over the same
     // terrain and carrier height fields used for contact.
     pub fn ground_alert(&self, velocity: Vec3, terrain: &Terrain) -> GroundAlert {
@@ -184,7 +191,11 @@ impl Track {
         ];
         let sector = self.sector;
         let contact = |p: Vec3| {
-            let height = terrain.surface_in(p.xz(), sector);
+            let height = if p.y > 16. {
+                terrain.surface_in(p.xz(), sector)
+            } else {
+                self.sea.height(p.xz(), terrain, sector)
+            };
             (p.y <= height).then_some(Vec3::new(p.x, height, p.z))
         };
         // A wingtip can shear off without a fuselage or wheel impact.

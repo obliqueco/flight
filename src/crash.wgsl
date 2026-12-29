@@ -103,8 +103,8 @@ struct FragmentVertex {
         let outward=sign(info.w)*vec3f(f.model[0].x,0.,f.model[0].z);
         let lean=select(.46,.68,abs(info.w)>1.);
         let foot=crest.xz-outward.xz*crest.y*lean;
-        let swell=swell_surface(foot,f.water.xy+128.);
-        let base=vec3f(foot.x,.04,foot.y)+swell.offset;
+        let swell=swell_surface(foot);
+        let base=vec3f(foot.x,.04+swell.height,foot.y);
         let tip=base+outward*crest.y*lean+vec3f(0.,crest.y*1.24,0.);
         let world=select(base,tip,uv.y>0.);
         return FragmentVertex(f.vp*vec4f(world,1.),vec2f(age,edge),vec4f(0.,0.,18.,info.w),select(info.x,info.y,end));

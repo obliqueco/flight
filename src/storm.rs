@@ -23,7 +23,7 @@ const FALL: f32 = 9.;
 const FLASH: f32 = 0.8;
 /// Rows of eight texels in the cached sunlight volume.
 pub const ROWS: u32 = 32;
-pub const BLEND: u32 = 8;
+pub const BLEND: u32 = 16;
 
 fn wrapped(p: Vec2) -> Vec2 {
     p - (p / SPAN).round() * SPAN

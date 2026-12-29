@@ -18,6 +18,8 @@ fn developed_format(config: &SurfaceConfiguration) -> TextureFormat {
 
 pub struct Optics {
     passes: [RenderPipeline; 7],
+    meter: ComputePipeline,
+    metering: BindGroup,
     pub scene: TextureView,
     pub motion: TextureView,
     bloom: Vec<(TextureView, BindGroup)>,
@@ -104,7 +106,15 @@ impl Optics {
                 depth_stencil: None,
             })
         });
-        Self::targets(device, config, uniform, sunlight, passes)
+        let meter = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("Camera meter"),
+            layout: None,
+            module,
+            entry_point: Some("meter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self::targets(device, config, uniform, sunlight, passes, meter)
     }
 
     pub fn resize(
@@ -114,7 +124,14 @@ impl Optics {
         uniform: &Buffer,
         sunlight: &TextureView,
     ) {
-        *self = Self::targets(device, config, uniform, sunlight, self.passes.clone());
+        *self = Self::targets(
+            device,
+            config,
+            uniform,
+            sunlight,
+            self.passes.clone(),
+            self.meter.clone(),
+        );
     }
 
     fn targets(
@@ -123,6 +140,7 @@ impl Optics {
         uniform: &Buffer,
         sunlight: &TextureView,
         passes: [RenderPipeline; 7],
+        meter: ComputePipeline,
     ) -> Self {
         let size = |divisor| Extent3d {
             width: config.width.div_ceil(divisor),
@@ -147,6 +165,34 @@ impl Optics {
         let scene = full("Linear radiance and heat", HDR, 1);
         let developed = full("Display referred color", developed_format(config), 1);
         let motion = full("Signed view depth", TextureFormat::R16Float, SAMPLES);
+        let exposure = device.create_buffer(&BufferDescriptor {
+            label: Some("Camera exposure"),
+            size: 16,
+            usage: BufferUsages::STORAGE | BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let metering = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Meter radiance and depth"),
+            layout: &meter.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 15,
+                    resource: BindingResource::TextureView(&scene),
+                },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: BindingResource::TextureView(&motion),
+                },
+                BindGroupEntry {
+                    binding: 45,
+                    resource: exposure.as_entire_binding(),
+                },
+            ],
+        });
         let history = std::array::from_fn(|_| full("Temporal color and depth", HDR, 1));
         let sampler = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
@@ -154,7 +200,7 @@ impl Optics {
             ..Default::default()
         });
         let bind =
-            |pipeline: &RenderPipeline, input: &TextureView, extra: &[(u32, &TextureView)]| {
+            |pipeline: &RenderPipeline, input: &TextureView, extra: &[(u32, BindingResource)]| {
                 let mut entries = vec![
                     BindGroupEntry {
                         binding: 0,
@@ -169,9 +215,9 @@ impl Optics {
                         resource: BindingResource::TextureView(input),
                     },
                 ];
-                entries.extend(extra.iter().map(|&(binding, view)| BindGroupEntry {
-                    binding,
-                    resource: BindingResource::TextureView(view),
+                entries.extend(extra.iter().map(|(binding, resource)| BindGroupEntry {
+                    binding: *binding,
+                    resource: resource.clone(),
                 }));
                 device.create_bind_group(&BindGroupDescriptor {
                     label: None,
@@ -198,16 +244,33 @@ impl Optics {
         let develop = bind(
             develop,
             &scene,
-            &[(16, &light.create_view(&Default::default())), (17, &motion)],
+            &[
+                (
+                    16,
+                    BindingResource::TextureView(&light.create_view(&Default::default())),
+                ),
+                (17, BindingResource::TextureView(&motion)),
+                (46, exposure.as_entire_binding()),
+            ],
         );
         let temporal = std::array::from_fn(|i| {
             bind(
                 temporal,
                 &developed,
-                &[(17, &motion), (18, &history[1 - i])],
+                &[
+                    (17, BindingResource::TextureView(&motion)),
+                    (18, BindingResource::TextureView(&history[1 - i])),
+                ],
             )
         });
-        let flare = bind(flare, &scene, &[(10, sunlight), (17, &motion)]);
+        let flare = bind(
+            flare,
+            &scene,
+            &[
+                (10, BindingResource::TextureView(sunlight)),
+                (17, BindingResource::TextureView(&motion)),
+            ],
+        );
         let images = flare::instances();
         let reflections = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Solar reflection paths"),
@@ -237,6 +300,8 @@ impl Optics {
         });
         Self {
             passes,
+            meter,
+            metering,
             scene,
             motion,
             bloom,
@@ -264,6 +329,15 @@ impl Optics {
         lens: &Lens,
         timer: Option<&Timer>,
     ) {
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("Adapt camera exposure"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.meter);
+            pass.set_bind_group(0, &self.metering, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
         let mut marks = [[0.; 8]; MAX_MARKS];
         // Draw tracks first, so each drop covers the end of its own.
         let tracks = lens.tracks(&mut marks);

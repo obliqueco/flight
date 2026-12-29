@@ -21,7 +21,6 @@ fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32,trave
     let stop=min(limit,max(ends.x,ends.y));
     if(start>=stop || steps==0.){return background;}
     let mu=dot(d,f.key.xyz);
-    let forward=.8*phase(mu,.62)+.2*phase(mu,-.22);
     let step=(stop-start)/steps;
     var light=vec3f(0.);
     var trans=1.;
@@ -34,7 +33,7 @@ fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32,trave
         if(density<.0001){continue;}
         let opacity=1.-exp(-cloud_extinction*density*step);
         let visibility=illumination(p);
-        let lit=cloud_light(p,h,visibility,dot(visibility,vec2f(.78,.22)),forward,mu,density,t+travel);
+        let lit=cloud_light(p,h,visibility,1.,mu,density,t+travel);
         light+=trans*opacity*mix(lit,mist_light(),smoothstep(6000.,26000.,t)*.64);
         trans*=1.-opacity;
         if(trans<.015){break;}
@@ -52,10 +51,11 @@ fn reflect_clouds(@builtin(global_invocation_id) id:vec3u){
         let distance_m=-f.eye.y/d.y;
         let water=f.eye.xyz+d*distance_m;
         let clear=min(sky(d),vec3f(1.45,1.32,1.22));
-        let steps=ceil(f.reflection_steps*mix(1.,.35,smoothstep(600.,7200.,distance_m)));
+        let steps=ceil(f.reflection_steps*mix(1.,.45,smoothstep(600.,4800.,distance_m)));
         color=clear;
-        if(distance_m<10000.){
-            color=reflected_air(water,d,far_air,clear,steps,distance_m);
+        if(distance_m<6000.){
+            let clouds=reflected_air(water,d,far_air,clear,steps,distance_m);
+            color=mix(clouds,clear,smoothstep(2800.,6000.,distance_m));
         }
     }
     textureStore(sky_out,id.xy,vec4f(color,0.));
@@ -119,7 +119,8 @@ fn environment_light(r:vec3f,roughness:f32)->vec3f{
 
 fn planar_reflection(d:vec3f,r:vec3f,footprint:f32,depth:f32,dist:f32,rough_sea:f32)->vec4f{
     let ceiling=vec3f(1.45,1.32,1.22);
-    if(f.mirror_size.x==0. || dist>=10000.){return vec4f(min(sky(r),ceiling),0.);}
+    let unresolved=max(smoothstep(1400.,6000.,dist),smoothstep(3.,23.,footprint));
+    if(f.mirror_size.x==0. || unresolved>=1.){return vec4f(min(sky(r),ceiling),0.);}
     let up=vec3f(0.,1.,0.);
     let distance_lod=smoothstep(350.,8000.,dist);
     let distortion=mix(.58,.43,smoothstep(25.,105.,dist))*(1.-.54*distance_lod);
@@ -131,9 +132,10 @@ fn planar_reflection(d:vec3f,r:vec3f,footprint:f32,depth:f32,dist:f32,rough_sea:
     let offset=ndc*vec2f(.5,-.5)*f.temporal.w;
     let excess=max(abs(offset)-.44,vec2f(0.));
     let uv=.5+sign(offset)*(min(abs(offset),vec2f(.44))+.06*excess/(.06+excess));
-    let fade=max(smoothstep(5500.,10000.,dist),smoothstep(.01,.15,max(excess.x,excess.y)));
+    let fade=max(unresolved,smoothstep(.01,.15,max(excess.x,excess.y)));
     let roughness=.32+1.25*rough_sea+.7*smoothstep(.02,.19,distance(r,reflect(d,up)));
-    let level=min(5.,roughness+log2(1.+footprint*.73)+1.48*distance_lod);
+    let scale=f.mirror_size.y/f32(textureDimensions(mirror).y);
+    let level=clamp(roughness+log2(1.+footprint*.73)+1.48*distance_lod+log2(scale),0.,5.);
     let inset=vec2f(.5*exp2(ceil(level)));
     let texel=clamp(uv*f.mirror_size,inset,f.mirror_size-inset);
     let reflected=textureSampleLevel(mirror,linear_repeat,texel/vec2f(textureDimensions(mirror)),level);

@@ -40,6 +40,72 @@ impl Frustum {
 
 pub const WIDTH: f32 = 1024.;
 
+pub struct GridPatch {
+    center: Vec3,
+    extent: Vec3,
+    end: u32,
+}
+
+pub fn grid_patches(
+    indices: &mut [u32],
+    side: u32,
+    axis: impl Fn(f32) -> f32,
+    heights: (f32, f32),
+) -> Vec<GridPatch> {
+    const BLOCK: u32 = 32;
+    let width = (side - 1).div_ceil(BLOCK);
+    let mut blocks = vec![Vec::new(); (width * width) as usize];
+    for quad in indices.chunks_exact(6) {
+        let x = quad[0] % side / BLOCK;
+        let z = quad[0] / side / BLOCK;
+        blocks[(z * width + x) as usize].extend_from_slice(quad);
+    }
+    let mut patches = Vec::new();
+    let mut offset = 0;
+    for (i, block) in blocks.into_iter().enumerate() {
+        if block.is_empty() {
+            continue;
+        }
+        indices[offset..offset + block.len()].copy_from_slice(&block);
+        offset += block.len();
+        let x = i as u32 % width * BLOCK;
+        let z = i as u32 / width * BLOCK;
+        let lo = |v| axis(v as f32) - 2.;
+        let hi = |v: u32| axis((v + BLOCK).min(side - 1) as f32) + 2.;
+        let min = Vec3::new(lo(x), heights.0, lo(z));
+        let max = Vec3::new(hi(x), heights.1, hi(z));
+        patches.push(GridPatch {
+            center: (min + max) * 0.5,
+            extent: (max - min) * 0.5,
+            end: offset as u32,
+        });
+    }
+    patches
+}
+
+pub fn visible_ranges(
+    patches: &[GridPatch],
+    frustum: &Frustum,
+    origin: Vec2,
+    mut draw: impl FnMut(std::ops::Range<u32>),
+) {
+    let offset = Vec3::new(origin.x, 0., origin.y);
+    let mut start = 0;
+    let mut end = 0;
+    for patch in patches {
+        if !frustum.intersects(offset + patch.center, patch.extent) {
+            if start < end {
+                draw(start..end);
+            }
+            start = patch.end;
+        }
+        end = patch.end;
+    }
+    if start < end {
+        draw(start..end);
+    }
+}
+
 pub fn mountain_indices() -> Vec<u16> {
     const HALF: i32 = 124;
     const ROW: u16 = (2 * HALF + 1) as u16;
@@ -170,6 +236,27 @@ impl Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_culling_keeps_visible_quads_and_skips_hidden_blocks() {
+        let mut indices = mountain_mesh();
+        let axis = |cell: f32| (cell - 248.) * 128.;
+        let patches = grid_patches(&mut indices, 497, axis, (-640., 4096.));
+        let eye = Vec3::new(110., 120., -70.);
+        for direction in [Vec3::NEG_Z, Vec3::X, Vec3::new(-1., -0.7, 1.)] {
+            let frustum = Frustum::new(camera(eye, direction));
+            let mut visible = vec![false; indices.len()];
+            visible_ranges(&patches, &frustum, Vec2::ZERO, |range| {
+                visible[range.start as usize..range.end as usize].fill(true);
+            });
+            assert!(visible.contains(&false));
+            assert!(visible.contains(&true));
+            for (i, &vertex) in indices.iter().enumerate() {
+                let p = Vec3::new(axis((vertex % 497) as f32), 0., axis((vertex / 497) as f32));
+                assert!(visible[i] || !frustum.sphere(p, 0.));
+            }
+        }
+    }
 
     #[test]
     fn mountain_subdivision_preserves_area_and_bounds() {

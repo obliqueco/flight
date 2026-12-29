@@ -25,7 +25,7 @@ impl Airshow {
         let eye = deck(0) + carrier::rotate(mount);
         let forward = carrier::rotate(if pass % 4 < 2 { Vec3::NEG_Z } else { Vec3::Z });
         let heading = forward.x.atan2(-forward.z);
-        let speed = [235., 255., 214., 245.][pass as usize % MOUNTS.len()];
+        let speed = [235., 255., 390., 214.][pass as usize % MOUNTS.len()];
         let side = carrier::rotate(Vec3::X) * mount.x.signum();
         let start = eye + side * 63. - forward * (speed * 3.2);
         let count = if dogfight { 2 } else { count.clamp(1, BANDITS) };
@@ -106,7 +106,7 @@ impl Airshow {
             [25., 40., 51.][combat.fighters.len() - 1]
         };
         let span = width / aspect.min(1.85);
-        view.tan = (span / delta.length()).hypot(0.045);
+        view.tan = (span / delta.length()).hypot(0.045_f32.min(38. / delta.length()));
     }
 
     pub fn jets(combat: &Combat) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
@@ -116,6 +116,7 @@ impl Airshow {
             .map(|bot| (bot.jet.position, bot.jet.pose.velocity))
     }
 
+    #[cfg(test)]
     pub fn sound(&self, combat: &Combat) -> [f32; 4] {
         let jet = combat.fighters[0].jet;
         let delta = self.eye - jet.position;
@@ -129,11 +130,54 @@ impl Airshow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acoustics::{
+        Objects,
+        propagation::{Air, History},
+    };
     use crate::view::Rig;
     use glam::{Vec2, Vec3Swizzles};
     use std::sync::LazyLock;
 
     static SEA: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
+
+    #[test]
+    fn the_world_solver_receives_three_independent_shocks_and_water_returns() {
+        let mut combat = Combat::default();
+        let mut show = Airshow::start(&mut combat, 3, false, 2);
+        let mut histories: [History; BANDITS] = Default::default();
+        let mut booms = [0; BANDITS];
+        let objects = Objects::default();
+        let mut view = Rig::default().view(show.eye, 1.78, 8, 1.);
+        for tick in 0..480 {
+            show.step(&mut combat, 1. / 120., &SEA, Vec3::ZERO);
+            if tick % 2 != 0 {
+                continue;
+            }
+            show.aim(&combat, &mut view, 1.78, 1.);
+            let air = Air {
+                time: combat.time,
+                eye: view.eye,
+                listener: Vec3::ZERO,
+                speed: 340.,
+                wind: Vec3::ZERO,
+            };
+            for (i, jet) in combat.engines().enumerate() {
+                let data = histories[i].render(&air, Some(jet), &objects, &view, &SEA, true);
+                assert!(data.iter().all(|v| v.is_finite()));
+                if (jet.position - view.eye).dot(jet.velocity) < 0. {
+                    assert!(data.iter().all(|v| *v == 0.));
+                }
+                if data[crate::acoustics::POINT_SIZE + 3] > 1. {
+                    assert!(data[3] > 0. && data[8] > 0.);
+                    assert!(
+                        Vec3::from_slice(&data[5..8]).length() > Vec3::from_slice(&data).length()
+                    );
+                    booms[i] += 1;
+                }
+            }
+        }
+        assert_eq!(booms, [1; BANDITS]);
+    }
 
     #[test]
     fn a_deck_gimbal_tracks_the_rendered_lead_until_every_jet_has_passed() {
