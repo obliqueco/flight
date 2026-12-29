@@ -249,6 +249,10 @@ impl Fighter {
         self.lock >= dwell && self.burst <= 0.
     }
 
+    pub fn fire_origin(&self) -> Vec3 {
+        Vec3::new(if self.id.is_multiple_of(2) { 1. } else { -1. }, 0.25, 5.8)
+    }
+
     pub fn position(&self, fraction: f32) -> Vec3 {
         self.previous.position.lerp(self.jet.position, fraction)
     }

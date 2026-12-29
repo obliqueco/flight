@@ -144,16 +144,24 @@ impl Effects<'_> {
             }
             self.muzzle(bot.jet, bot.gun.flash);
             let position = bot.previous.position.lerp(bot.jet.position, fraction);
-            let aft = -bot.jet.nose();
             if bot.health < 35. {
-                let flicker = (combat.time * 43.).sin() * 0.6;
-                self.emit(
-                    position + aft * 9.,
-                    2.4 + flicker,
-                    aft * 4.,
-                    0.91,
-                    [0.6, 0.08, 3.],
-                );
+                let air = bot.jet.pose.velocity - self.wind;
+                let aft = -air.normalize_or(bot.jet.nose());
+                let root = position + bot.jet.pose.body * bot.fire_origin();
+                let severity = 1. - bot.health / 35.;
+                for j in 0..6 {
+                    let seed = (j as f32 * 0.618 + i as f32 * 0.37).fract();
+                    let u = (combat.time * (4.8 + seed) + j as f32 / 6.).fract();
+                    let drift = Vec3::new((seed * 17.).sin(), 0.65 + seed, (seed * 13.).cos());
+                    let travel = u * (4. + 7. * severity);
+                    self.emit(
+                        root + aft * travel + drift * u * u,
+                        (0.54 + u * 0.84) * (0.78 + 0.38 * severity),
+                        aft * (1.55 + u * 1.2),
+                        (1. - u * u) * 0.49,
+                        [seed, 0.12 + u * 0.65, 3.],
+                    );
+                }
             }
         }
         for round in combat.rounds.iter().filter(|r| r.tracer) {
@@ -170,17 +178,19 @@ impl Effects<'_> {
             let (width, rise, kind) = if plume.mist {
                 (0.16 + age * 1.65, 0.1, 17.)
             } else {
-                (0.52 + age * 3.2, 2.1, 16.)
+                (0.85 + age * 3.5, 2.1, 16.)
             };
-            let eddy = Vec3::new(phase.cos(), (phase + age).sin(), phase.sin()) * width * 0.32;
+            let eddy = Vec3::new(phase.cos(), (phase + age).sin(), phase.sin())
+                * width
+                * if plume.mist { 0.32 } else { 0.22 * age.min(1.) };
             let p = plume.position + self.wind * age + Vec3::Y * rise * age * age + eddy;
             let distance = p.distance(self.origin + self.view.eye);
             let fade = (1. - u).powi(2) * (distance / (width * 3.)).min(1.);
             self.emit(
                 p,
                 width,
-                plume.axis * 1.6,
-                plume.opacity * fade,
+                plume.axis * if plume.mist { 1.6 } else { 2.7 },
+                plume.opacity * fade * if plume.mist { 1. } else { 0.67 },
                 [plume.seed, age, kind],
             );
         }

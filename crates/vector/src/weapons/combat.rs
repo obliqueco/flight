@@ -340,7 +340,7 @@ impl Combat {
                     }
                 }
                 if bot.impact.is_none() && bot.health < 65. {
-                    emit(bot.jet, Vec3::Z * 7., 0.52 - bot.health * 0.005, false);
+                    emit(bot.jet, bot.fire_origin(), 0.52 - bot.health * 0.005, false);
                 }
             }
         }
