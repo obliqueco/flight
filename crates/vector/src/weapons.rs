@@ -92,6 +92,10 @@ struct Puff {
 
 struct Missile {
     target: usize,
+    seeker: Option<Kind>,
+    judged: u32,
+    lure: Option<u32>,
+    lateral_limit: f32,
     contact: Option<Aircraft>,
     /// The contact is a decoy, so the fuse cannot reach the player.
     decoyed: bool,
@@ -116,6 +120,14 @@ impl Missile {
             + Vec3::Y * 0.071;
         Self {
             target,
+            seeker: None,
+            judged: 0,
+            lure: None,
+            lateral_limit: if target == AIR + BANDITS {
+                5. * 9.81
+            } else {
+                f32::INFINITY
+            },
             contact: None,
             decoyed: false,
             section: 0,
@@ -198,13 +210,7 @@ impl Missile {
             };
             let turn = Quat::from_rotation_arc(direction, desired.normalize_or(forward));
             let limit = dt * (1.45 - 0.7 * (self.velocity.length() / 850.).min(1.));
-            // A finite lateral acceleration lets a crossing target out-turn
-            // a fast interceptor. Keep the player's Kite guidance unchanged.
-            let limit = if self.target == AIR + BANDITS {
-                limit.min(dt * 5. * 9.81 / self.velocity.length().max(1.))
-            } else {
-                limit
-            };
+            let limit = limit.min(dt * self.lateral_limit / self.velocity.length().max(1.));
             let steer = turn.to_scaled_axis().clamp_length_max(limit);
             self.velocity = Quat::from_scaled_axis(steer) * self.velocity;
             self.rotation = (Quat::from_rotation_arc(forward, self.velocity.normalize())
@@ -537,7 +543,19 @@ impl Weapons {
         for shot in &mut self.shots {
             if shot.target >= AIR && shot.impact.is_none() {
                 let bot = &self.combat.fighters[shot.target - AIR];
-                shot.contact = (bot.health > 0.).then_some(bot.jet);
+                if let (Some(kind), Some(kit)) = (shot.seeker, &bot.countermeasures) {
+                    shot.track_decoys(
+                        kind,
+                        kit,
+                        bot.jet,
+                        bot.health > 0.,
+                        f32::from(bot.throttle_cut <= 0.),
+                        self.combat.time,
+                        terrain,
+                    );
+                } else {
+                    shot.contact = (bot.health > 0.).then_some(bot.jet);
+                }
             }
             match shot.step(dt, wind, terrain) {
                 Some(Strike::Water) => splash(shot.position.xz(), shot.velocity),

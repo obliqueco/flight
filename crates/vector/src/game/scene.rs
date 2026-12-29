@@ -167,7 +167,7 @@ impl<R: Renderer> Game<R> {
         let models = |visible: bool| Models {
             region,
             deck_camera: self.airshow.is_some(),
-            launcher: self.airshow.as_ref().and_then(|show| show.launcher),
+            fired: self.airshow.as_ref().map_or([false; 2], |show| show.fired),
             hostiles,
             aircraft: visible.then_some(pos),
             gear: self.track.gear,

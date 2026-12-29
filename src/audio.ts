@@ -383,29 +383,23 @@ function spatialScene(context: AudioContext, output: GainNode) {
       speed: number,
       cut: boolean,
       leadTime = 0,
+      showcase = false,
     ) {
       const now = context.currentTime;
+      let buffered = 0;
       if (travel) {
         if (!frame[at + 3]) return;
         const distance = Math.hypot(frame[at], frame[at + 1], frame[at + 2]);
         leadTime = Math.min(travel.delayTime.maxValue, distance / speed);
+        buffered = showcase ? showDelay(leadTime) : leadTime;
         if (cut || !paths.length)
-          travel.delayTime.setValueAtTime(leadTime, now);
-        else travel.delayTime.setTargetAtTime(leadTime, now, 0.05);
+          travel.delayTime.setValueAtTime(buffered, now);
+        else travel.delayTime.setTargetAtTime(buffered, now, 0.05);
       }
       for (let i = 0; i < pointSize / 5; i++) {
         const offset = at + 5 * i;
         if (frame[offset + 3]) paths[i] ??= path(travel ?? input, bus, options);
-        paths[i]?.(
-          frame,
-          0,
-          speed,
-          now,
-          cut,
-          offset,
-          leadTime,
-          travel ? leadTime : 0,
-        );
+        paths[i]?.(frame, 0, speed, now, cut, offset, leadTime, buffered);
       }
     }
     return { input, update };
@@ -448,7 +442,7 @@ function spatialScene(context: AudioContext, output: GainNode) {
       echoes[i](frame, sourceCount + i, speed, now, cut);
     for (let i = 0; i < ambience.length; i++)
       ambience[i].update(frame, environment + pointSize * i, speed, cut);
-    motor.update(frame, points, speed, cut);
+    motor.update(frame, points, speed, cut, 0, view === 8);
     fire.update(frame, points + pointSize, speed, cut);
     hostile.update(frame, hostileGun, speed, cut);
     impact = frame.subarray(points + 2 * pointSize, points + 3 * pointSize);
@@ -950,6 +944,53 @@ function weaponGain(distance: number) {
   return 1 / Math.hypot(1, distance / 165);
 }
 
+function showDelay(seconds: number) {
+  return seconds / (1 + seconds / 0.18);
+}
+
+function showReport(ctx: AudioContext, kind: "cannon" | "launch" | "impact") {
+  const cannon = kind === "cannon";
+  const blast = kind === "impact";
+  const length = cannon ? 0.32 : blast ? 1.6 : 0.65;
+  const buffer = ctx.createBuffer(
+    1,
+    Math.ceil(length * ctx.sampleRate),
+    ctx.sampleRate,
+  );
+  const samples = buffer.getChannelData(0);
+  const rate = ctx.sampleRate;
+  const cadence = 0.0094 + Math.random() * 0.0014;
+  const resonance = 0.87 + Math.random() * 0.26;
+  const decay =
+    (cannon ? 36 : blast ? 4.5 : 11) * (0.83 + Math.random() * 0.34);
+  for (let shot = 0; shot < (cannon ? 8 : 1); shot++) {
+    const start = Math.round(shot * rate * cadence);
+    const strength = 0.78 + Math.random() * 0.22;
+    const pitch = (blast ? 38 : cannon ? 105 : 77) * strength * resonance;
+    let bass = 0,
+      mid = 0;
+    for (let i = start; i < samples.length; i++) {
+      const t = (i - start) / rate;
+      const noise = Math.random() * 2 - 1;
+      bass += (noise - bass) * (850 / rate);
+      mid += (noise - mid) * (7900 / rate);
+      const snap = (noise - mid) * Math.exp(-t * (cannon ? 550 : 110));
+      const body = Math.sin(
+        2 * Math.PI * (pitch * t + 1.8 * (1 - Math.exp(-75 * t))),
+      );
+      const wash = blast ? bass * 4.5 + mid * 0.4 : mid * 1.6 + bass * 1.8;
+      samples[i] +=
+        strength *
+        (snap +
+          (0.68 * body + wash) * Math.exp(-decay * t) +
+          bass * 1.8 * Math.exp(-decay * t * 0.6));
+    }
+  }
+  for (let i = 0; i < samples.length; i++)
+    samples[i] = Math.tanh(samples[i] * (cannon ? 0.65 : 1.2));
+  return buffer;
+}
+
 function spatialReport(
   ctx: AudioContext,
   output: AudioNode,
@@ -961,19 +1002,20 @@ function spatialReport(
   gain: number,
   cutoff: number,
   crack = 0,
-  duration = 0,
+  showAge?: number,
 ) {
   const now = ctx.currentTime;
+  const direct = weaponDistance(paths) / speed;
+  const advance =
+    showAge === undefined ? 0 : direct - showDelay(direct) + showAge;
   for (let at = 0; at < pointSize; at += 5) {
     const transmission = paths[at + 3];
     if (!transmission) continue;
     const [positionX, positionY, positionZ] = paths.subarray(at, at + 3);
     const distance = Math.hypot(positionX, positionY, positionZ);
-    const start = now + distance / speed;
+    const latency = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
+    const start = now + Math.max(0, distance / speed - advance - latency);
     const level = new GainNode(ctx, { gain: transmission * (gain + crack) });
-    if (duration) {
-      level.gain.setTargetAtTime(0, start + duration, 0.015);
-    }
     if (crack)
       level.gain.setTargetAtTime(transmission * gain, start + 0.25, 0.45);
     const source = new AudioBufferSourceNode(ctx, { buffer, playbackRate });
@@ -1003,7 +1045,6 @@ function spatialReport(
     active.add(source);
     source.onended = () => active.delete(source);
     source.start(start);
-    if (duration) source.stop(start + duration + 0.09);
   }
 }
 
@@ -1044,8 +1085,8 @@ async function weaponSounds(
   const fire = sampleLoop(ctx, flames, 8, scene.fire);
   const gun = cannonLoop(ctx, scene.body);
   const hostile = cannonLoop(ctx, scene.hostile);
-  let missileAway = false;
-  let detonated = false;
+  let lastLaunch = 0;
+  let lastImpact = -1;
   const flameMotion = loopMotion();
 
   function blast(gain: number, rate: number) {
@@ -1135,23 +1176,72 @@ async function weaponSounds(
         blast(0.56, 0.94 + 0.12 * Math.random());
       }
     },
-    showcaseMissile(paths: Float32Array, power: number, hit: number) {
-      const away = paths[3] > 0;
+    showcaseMissile(
+      paths: Float32Array,
+      rail: Float32Array,
+      power: number,
+      time: number,
+      launchTime: number,
+      impactAge: number,
+    ) {
+      const launchAge = time - launchTime;
+      const impactTime = impactAge >= 0 ? time - impactAge : -1;
       const gain = weaponGain(weaponDistance(paths));
-      if (away && !missileAway) {
+      if (launchTime > 0 && launchTime !== lastLaunch && rail[3]) {
+        const ignition = showReport(ctx, "launch");
+        motor.source.playbackRate.setTargetAtTime(
+          0.89 + Math.random() * 0.24,
+          ctx.currentTime,
+          0.05,
+        );
+        const level = weaponGain(weaponDistance(rail));
         spatialReport(
           ctx,
           output,
           active,
-          paths,
+          rail,
+          scene.speed,
+          ignition,
+          1,
+          level * 0.72,
+          11500,
+          0,
+          launchAge,
+        );
+        spatialReport(
+          ctx,
+          output,
+          active,
+          rail,
           scene.speed,
           launch,
-          1,
-          gain * 0.85,
-          12500,
+          1.04 + Math.random() * 0.26,
+          level * 0.48,
+          8800,
+          0,
+          launchAge,
         );
       }
-      if (hit && !detonated && scene.impact) {
+      if (
+        impactTime >= 0 &&
+        Math.abs(impactTime - lastImpact) > 0.004 &&
+        scene.impact
+      ) {
+        const detonation = showReport(ctx, "impact");
+        const level = weaponGain(weaponDistance(scene.impact));
+        spatialReport(
+          ctx,
+          output,
+          active,
+          scene.impact,
+          scene.speed,
+          detonation,
+          1,
+          level * 0.95,
+          10500,
+          0,
+          impactAge,
+        );
         spatialReport(
           ctx,
           output,
@@ -1159,13 +1249,15 @@ async function weaponSounds(
           scene.impact,
           scene.speed,
           impact,
-          0.96,
-          weaponGain(weaponDistance(scene.impact)) * 1.1,
-          13500,
+          0.8 + Math.random() * 0.26,
+          level * 0.63,
+          6400,
+          0,
+          impactAge,
         );
       }
-      missileAway = away;
-      detonated = !!hit;
+      lastLaunch = launchTime;
+      lastImpact = impactTime;
       motor.level.gain.setTargetAtTime(
         gain * power * 0.46,
         ctx.currentTime,
@@ -1173,7 +1265,8 @@ async function weaponSounds(
       );
     },
     reset() {
-      missileAway = detonated = false;
+      lastLaunch = 0;
+      lastImpact = -1;
       motor.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
       fire.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
       gun.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
@@ -1397,8 +1490,7 @@ export class EngineAudio {
   private weatherMix?: Awaited<ReturnType<typeof weatherSounds>>;
   private aircraft?: Awaited<ReturnType<typeof aircraftSounds>>;
   private weaponsMix?: Awaited<ReturnType<typeof weaponSounds>>;
-  private showGun?: AudioBuffer;
-  private showRounds = 0;
+  private lastGunTime = 0;
   private showReports = new Set<AudioBufferSourceNode>();
   private suspendTimer?: number;
   private enabled = false;
@@ -1534,31 +1626,31 @@ export class EngineAudio {
   showcase(frame: Float32Array) {
     const ctx = this.context;
     if (!this.active || !ctx || !this.output) return;
-    const [rounds, power, hit] = frame.subarray(-3);
+    const [gunTime, time, power, launchTime, impactAge] = frame.subarray(-5);
     const paths = frame.subarray(hostileGun, hostileGun + pointSize);
-    if (!rounds) this.showRounds = 0;
-    if (rounds > this.showRounds && paths[3]) {
-      this.showGun ??= cannonBuffer(ctx);
-      const packets = Math.ceil((rounds - this.showRounds) / 8);
+    if (gunTime !== this.lastGunTime && paths[3]) {
       spatialReport(
         ctx,
         this.output,
         this.showReports,
         paths,
         frame[listener],
-        this.showGun,
-        1,
-        0.68 * weaponGain(weaponDistance(paths)),
+        showReport(ctx, "cannon"),
+        0.97 + Math.random() * 0.06,
+        0.86 * weaponGain(weaponDistance(paths)),
         13000,
         0,
-        Math.min(0.45, packets * 0.08),
+        time - gunTime,
       );
-      this.showRounds += packets * 8;
     }
+    this.lastGunTime = gunTime;
     this.weaponsMix?.showcaseMissile(
       frame.subarray(points, points + pointSize),
+      frame.subarray(points + pointSize, points + 2 * pointSize),
       power,
-      hit,
+      time,
+      launchTime,
+      impactAge,
     );
   }
 
@@ -1567,7 +1659,7 @@ export class EngineAudio {
   }
 
   reset() {
-    this.showRounds = 0;
+    this.lastGunTime = 0;
     for (const source of this.showReports) source.stop();
     this.showReports.clear();
     this.aircraft?.reset();
@@ -1636,7 +1728,6 @@ export class EngineAudio {
     this.scene = undefined;
     this.proximity = undefined;
     this.weaponsMix = undefined;
-    this.showGun = undefined;
     this.weatherMix = undefined;
     this.aircraft = undefined;
     this.impacts = undefined;

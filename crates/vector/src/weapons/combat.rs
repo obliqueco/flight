@@ -103,7 +103,9 @@ impl Combat {
     pub fn engines(&self) -> impl Iterator<Item = Jet> + '_ {
         self.fighters.iter().map(|bot| {
             let pose = bot.jet.pose;
-            let load = if let Some(launch) = &bot.launch {
+            let load = if bot.throttle_cut > 0. {
+                0.32
+            } else if let Some(launch) = &bot.launch {
                 0.18 + 0.82 * (launch.time / 2.4).min(1.)
             } else {
                 let turn = 1. - (pose.body * Vec3::Y).y.abs();
@@ -361,7 +363,11 @@ impl Combat {
                 if bot.health <= 0. || !bot.jet.struck(from, round.position, dt) {
                     return true;
                 }
-                bot.damage(16.);
+                bot.damage(if bot.countermeasures.is_some() {
+                    6.
+                } else {
+                    16.
+                });
             } else if round.player {
                 let Some(bot) = self
                     .fighters

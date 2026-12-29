@@ -39,7 +39,7 @@ pub fn carrier_maps<T>(map: impl Fn(&[u8]) -> T) -> Vec<T> {
         .collect()
 }
 pub struct Models {
-    pub launcher: Option<usize>,
+    pub fired: [bool; 2],
     pub region: Vec2,
     pub deck_camera: bool,
     pub aircraft: Option<Vec3>,
@@ -553,7 +553,7 @@ impl Mesh {
                 for (part, [_, range]) in (id..).zip(&self.jet[..end]) {
                     pass.draw_indexed(range.clone(), 0, part..part + 1);
                 }
-                let remaining = STATIONS - usize::from(models.launcher == Some(i));
+                let remaining = STATIONS - usize::from(models.fired.get(i) == Some(&true));
                 pass.draw_indexed(self.stores[remaining].clone(), 0, id..id + 1);
                 continue;
             }

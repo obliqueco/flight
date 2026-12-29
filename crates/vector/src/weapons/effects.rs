@@ -200,7 +200,13 @@ impl Effects<'_> {
     }
 
     fn decoys(&mut self, weapons: &Weapons, fraction: f32) {
-        for decoy in &weapons.countermeasures.decoys {
+        let fighters = weapons
+            .combat
+            .fighters
+            .iter()
+            .filter_map(|bot| bot.countermeasures.as_ref())
+            .flat_map(|kit| &kit.decoys);
+        for decoy in weapons.countermeasures.decoys.iter().chain(fighters) {
             let t = decoy.age;
             let life = decoy.kind.lifetime();
             let seed = (decoy.id as f32 * 0.618).fract();

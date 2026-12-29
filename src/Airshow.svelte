@@ -11,9 +11,8 @@
 <section class="airshow" aria-labelledby="airshow-title">
   <h3 id="airshow-title">Watch the formation</h3>
   <p>
-    Sit on the carrier deck while AI fighters cross the scene through a
-    rotating sequence of deck-mounted cameras. Choose a formation flyby or put
-    two aircraft into a turning dogfight.
+    Watch from the carrier deck as the jets split, roll, skim the water and
+    climb away. Or follow two AI pilots in a live dogfight.
   </p>
 
   <h3 id="count-title">Aircraft</h3>
@@ -36,7 +35,7 @@
       onclick={() => (mode = "flyby")}
     >
       <Plane />Flybys
-      <small>Formation passes</small>
+      <small>Four aerobatic passes</small>
     </button>
     <button
       class={{ active: mode === "dogfight" }}

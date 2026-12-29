@@ -72,6 +72,7 @@ pub struct Game<R> {
     weapons: Weapons,
     airshow: Option<weapons::Airshow>,
     show_ticks: f64,
+    show_seed: u32,
     wake: Wake,
     spray: Spray,
     runoff: Runoff,
@@ -238,6 +239,7 @@ impl<R: Renderer> Game<R> {
             weapons: Weapons::default(),
             airshow: None,
             show_ticks: 0.,
+            show_seed: seed.x.to_bits() ^ seed.y.to_bits().rotate_left(13),
             wake: Wake::default(),
             spray: Spray::default(),
             runoff,
@@ -397,7 +399,12 @@ impl<R: Renderer> Game<R> {
 
     pub fn showcase(&mut self, count: usize, dogfight: bool) {
         self.reset(self.wind.x, -self.wind.y);
-        let show = weapons::Airshow::start(&mut self.weapons.combat, count, dogfight, 0);
+        self.show_seed = self.show_seed.wrapping_add(0x9e3779b9);
+        let show = if dogfight {
+            weapons::Airshow::duel(&mut self.weapons.combat, self.show_seed)
+        } else {
+            weapons::Airshow::display(&mut self.weapons.combat, count, 0)
+        };
         self.track.pos = show.eye;
         self.airshow = Some(show);
         self.view_mode = 8;
@@ -447,11 +454,15 @@ impl<R: Renderer> Game<R> {
         let aspect = self.viewport.aspect();
         let fraction = self.show_ticks as f32;
         let camera = self.camera(aspect, fraction);
-        let (events, sources) = self.weapons.showcase_audio();
+        let show = self.airshow.as_ref().unwrap();
+        let (events, sources) = self.weapons.showcase_audio(show);
+        let gun = show
+            .gun_report
+            .filter(|(_, t)| events[1] - t < 0.5)
+            .map(|(p, _)| p);
         let mut cues = self.camera_frame(&camera, aspect, audio, sources, events.len());
         if audio {
             let origin = weapons::origin(&self.track);
-            let (gun, _, _) = self.weapons.combat.gun_source(&camera, origin);
             if gun.is_some() {
                 let path = self.scatterers.point(&camera, &self.terrain, origin, gun);
                 let start = cues.len() - path.len();

@@ -26,9 +26,53 @@ pub(super) struct Threat {
     dwell: f32,
     cooldown: f32,
     pub missile: Option<Missile>,
-    /// Decoy release the missile last judged, and the decoy it follows.
-    judged: u32,
-    lure: Option<u32>,
+}
+
+impl Missile {
+    pub(super) fn track_decoys(
+        &mut self,
+        kind: Kind,
+        kit: &Countermeasures,
+        target: Aircraft,
+        airborne: bool,
+        burner: f32,
+        time: f32,
+        terrain: &Terrain,
+    ) -> bool {
+        if self.contact.is_none() || self.impact.is_some() {
+            return false;
+        }
+        let forward = self.rotation * Vec3::NEG_Z;
+        if let Some(id) = self.lure {
+            self.contact = kit
+                .decoys
+                .iter()
+                .find(|d| d.id == id && forward.dot(d.position - self.position) > 0.)
+                .map(|d| d.contact());
+            return false;
+        }
+        let delta = target.position - self.position;
+        let tracking = airborne
+            && (delta.length() < 35. || forward.dot(delta.normalize_or_zero()) > 0.55)
+            && clear_sky(self.position, target.position, terrain);
+        self.contact = tracking.then_some(target);
+        if tracking && let Some(decoy) = kit.fresh(kind, self.judged, self.position, forward) {
+            self.judged = decoy.salvo;
+            let mut chance = kind.chance(target, burner, self.position);
+            if self.seeker.is_some() {
+                chance *= 0.78;
+            }
+            let seed = time * 12.9898 + decoy.salvo as f32 * 78.233;
+            let roll = (seed.sin() * 43758.547).rem_euclid(1.);
+            if delta.length() > TOO_LATE && roll < chance {
+                self.lure = Some(decoy.id);
+                self.contact = Some(decoy.contact());
+                self.decoyed = true;
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl Threat {
@@ -42,7 +86,6 @@ impl Threat {
         wind: Vec3,
         dt: f32,
     ) -> bool {
-        let mut fooled = false;
         let player = combat.player;
         let airborne =
             track.contact.is_none() && player.position.y > surface(player.position, terrain) + 4.;
@@ -52,44 +95,20 @@ impl Threat {
             *spent &= bot.launch.is_none();
         }
         if let Some(shot) = &mut self.missile {
-            let delta = player.position - shot.position;
-            // Once the seeker loses sight, the missile coasts without reacquiring.
-            if let Some(id) = self.lure {
-                // Fly on blind once the decoy burns out or falls behind.
-                let forward = shot.rotation * Vec3::NEG_Z;
-                shot.contact = countermeasures
-                    .decoys
-                    .iter()
-                    .find(|d| d.id == id && forward.dot(d.position - shot.position) > 0.)
-                    .filter(|_| shot.contact.is_some())
-                    .map(|d| d.contact());
-            } else if shot.contact.is_some() && shot.impact.is_none() {
-                let forward = shot.rotation * Vec3::NEG_Z;
-                let tracking = airborne
-                    && (delta.length() < 35. || forward.dot(delta.normalize_or_zero()) > 0.55)
-                    && clear_sky(shot.position, player.position, terrain);
-                shot.contact = tracking.then_some(player);
-                let kind = if self.source.is_some_and(|i| i >= BANDITS) {
-                    Kind::Chaff
-                } else {
-                    Kind::Flare
-                };
-                if tracking
-                    && let Some(decoy) =
-                        countermeasures.fresh(kind, self.judged, shot.position, forward)
-                {
-                    self.judged = decoy.salvo;
-                    let chance = kind.chance(player, combat.burner, shot.position);
-                    let seed = combat.time * 12.9898 + decoy.salvo as f32 * 78.233;
-                    let roll = (seed.sin() * 43758.547).rem_euclid(1.);
-                    if delta.length() > TOO_LATE && roll < chance {
-                        self.lure = Some(decoy.id);
-                        shot.contact = Some(decoy.contact());
-                        shot.decoyed = true;
-                        fooled = true;
-                    }
-                }
-            }
+            let kind = if self.source.is_some_and(|i| i >= BANDITS) {
+                Kind::Chaff
+            } else {
+                Kind::Flare
+            };
+            let fooled = shot.track_decoys(
+                kind,
+                countermeasures,
+                player,
+                airborne,
+                combat.burner,
+                combat.time,
+                terrain,
+            );
             if shot.step(dt, wind, terrain) == Some(Strike::Player) {
                 let local = player.pose.body.conjugate() * (shot.position - player.position);
                 combat.missile_hit(local);
@@ -155,8 +174,6 @@ impl Threat {
             let mut shot = Missile::new(AIR + BANDITS, jet.position, jet.pose, station, Vec3::ZERO);
             shot.contact = Some(player);
             self.missile = Some(shot);
-            self.lure = None;
-            self.judged = 0;
             self.cooldown = REATTACK;
         }
         false

@@ -692,7 +692,7 @@
         if (dirty || !stopped) {
           const frame = sim.showcaseFrame(stopped ? 0 : dt, audio.active);
           if (!stopped && audio.active) {
-            audio.position(frame.subarray(0, -3), 8, sky);
+            audio.position(frame.subarray(0, -5), 8, sky);
             audio.showcase(frame);
           }
           dirty = false;
