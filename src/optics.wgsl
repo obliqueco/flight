@@ -45,6 +45,12 @@ fn scatter(uv:vec2f,level:f32)->vec3f {
     return textureSampleLevel(bloom,linear_repeat,uv,level).rgb;
 }
 
+override extended_range:bool=false;
+
+fn display_range(rgb:vec3f)->vec3f {
+    return clamp(rgb,vec3f(0.),vec3f(select(1.,1.825,extended_range)));
+}
+
 fn filmic(radiance:vec3f)->vec3f {
     let x=max(vec3f(0.),radiance);
     return x*(x+.068)/(x*(x+.269)+.18);
@@ -104,13 +110,20 @@ fn bokeh(rgb:vec3f,point:vec2f,size:vec2f)->vec3f {
     let inset=.5/vec2f(textureDimensions(bloom));
     let glow=scatter(clamp(uv,inset,1.-inset),0.)+.18*scatter(uv,1.)+.14*scatter(uv,2.)+.15*scatter(uv,3.)+.16*scatter(uv,4.);
     rgb+=glow*select(1.,f.bloom_strength*.01,f.focus>0.);
-    var color=to_srgb(grade(filmic(rgb*(1.22*exp2(f.exposure)))));
+    let exposed=rgb*(1.22*exp2(f.exposure));
+    var graded=grade(filmic(exposed));
+    if(extended_range){
+        let peak=max(exposed.r,max(exposed.g,exposed.b));
+        let excess=max(peak-1.,0.);
+        graded*=1.+3.*excess/(excess+6.);
+    }
+    var color=to_srgb(graded);
     if(f.focus>0.){
         let balance=vec3f(.14,.018,-.19)*f.warmth*.01;
-        color+=balance*(4.*color*(1.-color));
+        color+=balance*(4.*color*max(vec3f(0.),1.-color));
         let luma=dot(color,vec3f(.2126,.7152,.0722));
         color=mix(vec3f(luma),color,f.saturation*.01);
-        color=saturate((color-.5)*(f.contrast*.01)+.5);
+        color=display_range((color-.5)*(f.contrast*.01)+.5);
     }
     let dither=(hash(floor(v.pos.xy))-.5)/255.;
     return vec4f(color+dither,saturate(2.*sample.a));
@@ -214,7 +227,7 @@ fn filtered_history(uv:vec2f)->vec3f{
         }
     }
     if(f.temporal.x==0.){
-        let rgb=saturate(rgb_from_ycocg(centered));
+        let rgb=display_range(rgb_from_ycocg(centered));
         return Resolved(print_color(rgb*lens,v.pos.xy),vec4f(rgb,depth));
     }
     let mean=sum/9.;
@@ -244,9 +257,9 @@ fn filtered_history(uv:vec2f)->vec3f{
             result=mix(current,clipped,weight);
         }
     }
-    let color=saturate(rgb_from_ycocg(result));
+    let color=display_range(rgb_from_ycocg(result));
     let detail=clamp(result.x-mean.x,-.085,.085)*.36;
-    var display=saturate(color+detail);
+    var display=display_range(color+detail);
     let velocity=uv*size-v.pos.xy;
     let speed=length(velocity);
     if(f.focus==0. && prev.w>0. && speed>2. && speed<.3*size.x){

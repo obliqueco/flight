@@ -11,7 +11,8 @@ const SPAN: f32 = 5. * PERIOD;
 const ORIGIN_RANGE: f32 = 1500.;
 const CELLS: usize = 3;
 pub const SIZE: usize = 512;
-pub const UNIFORMS: usize = 24 + 8 * CELLS;
+const FLOW: usize = 24 + 8 * CELLS;
+pub const UNIFORMS: usize = FLOW + 12;
 /// Cloud base and top in metres, as in `weather.wgsl`.
 const BASE: f32 = 670.;
 const TOP: f32 = 2680.;
@@ -22,6 +23,7 @@ const FALL: f32 = 9.;
 const FLASH: f32 = 0.8;
 /// Rows of eight texels in the cached sunlight volume.
 pub const ROWS: u32 = 32;
+pub const BLEND: u32 = 8;
 
 fn wrapped(p: Vec2) -> Vec2 {
     p - (p / SPAN).round() * SPAN
@@ -139,6 +141,10 @@ pub struct Storm {
     pub raindrops: u32,
     /// How far the clouds have drifted since the start of the flight.
     pub drift: Vec2,
+    shear: Vec2,
+    roll: f32,
+    last_drift: Vec2,
+    pub blending: u32,
     fallen: Vec3,
     bolt: Option<Bolt>,
     seed: f32,
@@ -190,7 +196,7 @@ impl Storm {
     pub fn focus(&mut self, position: Vec2) {
         let local = self.precipitation(position);
         self.lens_rain =
-            self.peak_rain * (local.x * (1. - self.convection) + local.y * self.convection);
+            (self.peak_rain - self.convection).max(0.) * local.x + self.convection * local.y;
     }
 
     pub fn set(&mut self, cover: f32, rain: f32, wet: f32, cut: bool) {
@@ -249,7 +255,11 @@ impl Storm {
 
     /// Begin a new flight under the same sky.
     pub fn restart(&mut self) {
+        self.fresh |= self.roll != 0. || self.shear != Vec2::ZERO;
         self.drift = Vec2::ZERO;
+        self.last_drift = Vec2::ZERO;
+        self.shear = Vec2::ZERO;
+        self.roll = 0.;
         self.bolt = None;
         self.skin = 0.;
     }
@@ -280,6 +290,17 @@ impl Storm {
                 self.bolt = None;
             }
         }
+    }
+
+    pub fn evolve(&mut self, dt: f32) {
+        if dt <= 0. {
+            return;
+        }
+        let extra = self.steering * 0.32 - self.steering.perp() * 0.18;
+        self.shear = wrapped(self.shear + dt * extra);
+        self.roll = (self.roll + dt * (0.018 + 0.001 * self.steering.length()))
+            .rem_euclid(std::f32::consts::TAU);
+        self.pending_rows = ROWS;
     }
 
     /// Rain at this height. None falls above the clouds.
@@ -315,10 +336,19 @@ impl Storm {
         if self.lighting.replace(inputs) != Some(inputs) {
             self.pending_rows = ROWS;
         }
+        self.blending = (self.blending << 1) & ((1 << BLEND) - 1);
         if !self.fresh && self.pending_rows == 0 {
+            if self.blending != 0 {
+                self.row = (self.row + 1) % ROWS;
+            }
             return (0, 0);
         }
         let update = self.refresh();
+        self.blending = if update.1 == ROWS {
+            0
+        } else {
+            self.blending | 1
+        };
         self.pending_rows = self.pending_rows.saturating_sub(update.1);
         update
     }
@@ -335,7 +365,7 @@ impl Storm {
     }
 
     pub fn uniforms(
-        &self,
+        &mut self,
         data: &mut [f32],
         eye: Vec3,
         velocity: Vec3,
@@ -343,7 +373,7 @@ impl Storm {
         region: Vec2,
         row: u32,
     ) {
-        let deck = self.cover * (1. - self.convection);
+        let deck = (self.cover - self.convection).max(0.);
         data[..4].copy_from_slice(&[deck, self.lens_rain, self.wet, row as f32]);
         data[5] = wind.length();
         if let Some(bolt) = &self.bolt {
@@ -369,7 +399,25 @@ impl Storm {
                 c.center.x, c.center.y, c.radius, c.top, c.axis.x, c.axis.y, c.aspect, c.maturity,
             ]
         });
-        data[24..UNIFORMS].copy_from_slice(cells.as_flattened());
+        data[24..FLOW].copy_from_slice(cells.as_flattened());
+        let direction = self.steering.normalize_or_zero();
+        let roll = Vec2::from_angle(self.roll);
+        let delta = wrapped(self.drift - self.last_drift);
+        self.last_drift = self.drift;
+        data[FLOW..UNIFORMS].copy_from_slice(&[
+            direction.x,
+            direction.y,
+            roll.x,
+            roll.y,
+            self.shear.x,
+            self.shear.y,
+            self.row as f32,
+            self.blending as f32,
+            delta.x,
+            delta.y,
+            self.roll / std::f32::consts::TAU,
+            0.,
+        ]);
         data[11] = self.origin.x / ORIGIN_RANGE;
         data[15] = self.origin.y / ORIGIN_RANGE;
     }
@@ -378,6 +426,54 @@ impl Storm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_layers_keep_their_phase_and_reproject_across_the_world_seam() {
+        let mut storm = Storm {
+            steering: Vec2::new(5., 16.),
+            drift: Vec2::splat(SPAN / 2. - 1.),
+            ..Default::default()
+        };
+        let mut data = [0.; UNIFORMS];
+        let draw = |storm: &mut Storm, data: &mut [f32]| {
+            storm.uniforms(data, Vec3::ZERO, Vec3::ZERO, Vec2::ZERO, Vec2::ZERO, 0);
+        };
+        draw(&mut storm, &mut data);
+        storm.advance(0.25, Vec2::ZERO);
+        storm.evolve(0.25);
+        draw(&mut storm, &mut data);
+        assert_eq!(&data[FLOW + 8..FLOW + 10], &[1.25, 4.]);
+        assert!(storm.shear.dot(storm.steering) > 0.);
+        let phase = (storm.shear, storm.roll);
+        storm.evolve(0.);
+        draw(&mut storm, &mut data);
+        assert_eq!(&data[FLOW + 8..FLOW + 10], &[0., 0.]);
+        assert_eq!((storm.shear, storm.roll), phase);
+        storm.restart();
+        assert_eq!((storm.shear, storm.roll), (Vec2::ZERO, 0.));
+    }
+
+    #[test]
+    fn only_live_strips_blend_and_a_cut_discards_their_history() {
+        let mut storm = Storm::default();
+        let key = Vec3::Y;
+        assert_eq!(storm.light_rows(key), (0, ROWS));
+        storm.evolve(0.1);
+        for i in 1..=ROWS {
+            assert_eq!(storm.light_rows(key), (i % ROWS, 1));
+            assert_eq!(storm.blending, (1 << i.min(BLEND)) - 1);
+        }
+        for i in 1..=BLEND {
+            assert_eq!(storm.light_rows(key), (0, 0));
+            assert_eq!(storm.blending, (1 << BLEND) - (1 << i));
+        }
+        storm.evolve(0.1);
+        assert_eq!(storm.light_rows(key).1, 1);
+        assert_eq!(storm.blending, 1);
+        storm.redraw();
+        assert_eq!(storm.light_rows(key), (0, ROWS));
+        assert_eq!(storm.blending, 0);
+    }
 
     #[test]
     fn storm_groups_vary_and_leave_most_of_the_world_dry() {

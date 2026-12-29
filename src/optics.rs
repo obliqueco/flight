@@ -8,6 +8,14 @@ use wgpu::{util::DeviceExt, *};
 
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 
+fn developed_format(config: &SurfaceConfiguration) -> TextureFormat {
+    if config.format == HDR {
+        HDR
+    } else {
+        TextureFormat::Rgba8Unorm
+    }
+}
+
 pub struct Optics {
     passes: [RenderPipeline; 7],
     pub scene: TextureView,
@@ -49,7 +57,7 @@ impl Optics {
         let passes = [
             ("screen", "highlights", HDR),
             ("screen", "diffusion", HDR),
-            ("screen", "develop", TextureFormat::Rgba8Unorm),
+            ("screen", "develop", developed_format(config)),
             ("screen", "temporal", config.format),
             ("flare_bounds", "flare", HDR),
             ("mark_bounds", "glass", config.format),
@@ -64,6 +72,12 @@ impl Optics {
             }
             let targets = [Some(color), Some(history)];
             let display = matches!(name, "temporal" | "glass" | "rain");
+            let mut options = PipelineCompilationOptions::default();
+            let constants;
+            if config.format == HDR && matches!(name, "develop" | "temporal") {
+                constants = [("extended_range".to_owned(), 1.)].into();
+                options.constants = &constants;
+            }
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(name),
                 layout: None,
@@ -81,7 +95,7 @@ impl Optics {
                     module,
                     entry_point: Some(name),
                     targets: &targets[..if display { 2 } else { 1 }],
-                    compilation_options: Default::default(),
+                    compilation_options: options,
                 }),
                 primitive: Default::default(),
                 multisample: Default::default(),
@@ -131,7 +145,7 @@ impl Optics {
             texture(label, size(1), format, samples, 1).create_view(&Default::default())
         };
         let scene = full("Linear radiance and heat", HDR, 1);
-        let developed = full("Display referred color", TextureFormat::Rgba8Unorm, 1);
+        let developed = full("Display referred color", developed_format(config), 1);
         let motion = full("Signed view depth", TextureFormat::R16Float, SAMPLES);
         let history = std::array::from_fn(|_| full("Temporal color and depth", HDR, 1));
         let sampler = device.create_sampler(&SamplerDescriptor {

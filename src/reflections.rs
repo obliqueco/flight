@@ -3,6 +3,7 @@ use wgpu::*;
 
 const SKY_SIZE: (u32, u32) = (MIRROR_SIZE.0 / 4, MIRROR_SIZE.1 / 4);
 const PROBE_SIZE: (u32, u32) = (384, 192);
+const SLOPE_SIZE: (u32, u32) = (256, 256);
 const LEVELS: u32 = 6;
 
 pub struct Radiance {
@@ -82,6 +83,7 @@ impl Radiance {
 }
 
 pub struct Reflections {
+    pub slopes: Radiance,
     pub mirror: Radiance,
     pub probe: Radiance,
     pub clouds: TextureView,
@@ -151,6 +153,7 @@ impl Reflections {
             entries: &entries,
         });
         Self {
+            slopes: Radiance::new(device, &filter, "Wave slopes", SLOPE_SIZE),
             mirror,
             probe,
             clouds,
@@ -160,6 +163,10 @@ impl Reflections {
             inputs,
             filter,
         }
+    }
+
+    pub fn filter_slopes(&self, pass: &mut ComputePass<'_>) {
+        self.slopes.prefilter(pass, &self.filter, SLOPE_SIZE);
     }
 
     pub fn reflect_clouds(&self, pass: &mut ComputePass<'_>, area: (u32, u32)) {

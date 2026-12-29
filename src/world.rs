@@ -43,7 +43,12 @@ pub fn height(p: Vec2, seed: Vec2) -> f32 {
         + 8. * noise(t, 587);
     let crest = (1. - noise(q, 14).abs()).powi(3);
     let wild = shelf - 75. + peaks * (crest * 490. + detail) + detail * 0.35;
-    let coast = -68. + 22. * noise(t, 24) + 9. * noise(t, 59);
+    let along = Vec2::new(seed.x, t.y);
+    let coast = -69.
+        + 24. * noise(along, 24)
+        + 23. * noise(along, 81)
+        + 13. * noise(along, 193)
+        + 6. * noise(along, 401);
     let plain = 28. + 2. * noise(t, 18);
     let toe = 950. + 255. * noise(t, 8) + 82. * noise(t, 19);
     let inland = (-p.x - toe).max(0.);
@@ -51,7 +56,7 @@ pub fn height(p: Vec2, seed: Vec2) -> f32 {
     let rise = inland * (0.34 + 0.13 * noise(t + 911., 7));
     let spurs = shoulder * (145. * ribs + 535. * ridge + detail);
     let west = plain + (rise + spurs).max(0.);
-    let channel = west.min((coast - p.x) * 0.54).max(-120.);
+    let channel = west.min((coast.max(-100.) - p.x) * 0.54).max(-120.);
     let inlet = 660. + 290. * noise(t, 9) + 93. * noise(t, 24);
     let east = ((p.x - inlet) * (0.49 + 0.23 * ribs)).max(-120.).min(wild);
     let valley = channel.max(east);

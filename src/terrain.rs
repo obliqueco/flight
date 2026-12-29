@@ -146,7 +146,14 @@ fn beaches(grid: &mut [f32], distance: &mut [f32], heights: &mut [f32]) -> Vec<[
         let outside = Vec2::new((p.x - FIELD_X).abs() - 224., p.y.abs() - RUNWAY_END - 128.)
             .max(Vec2::ZERO)
             .length();
-        let sand = (1. - ramp(21., 69., ridge + 11. * drift)) * ramp(0., 28., outside);
+        let headland = adjacent(5)
+            .into_iter()
+            .map(|k| distance[k] - d)
+            .sum::<f32>()
+            * 0.5;
+        let rock = ramp(1., 16., headland + 5. * drift);
+        let sand =
+            (1. - ramp(21., 69., ridge + 11. * drift)) * ramp(0., 28., outside) * (1. - rock);
         coast[i][1] = (if d > 0. { exposure } else { sand } * 255.).round() as u8;
         let width = 54. + 13. * drift;
         let blend = if d < 0. {
@@ -263,6 +270,23 @@ impl Terrain {
     pub fn at(&self, x: usize, z: usize) -> f32 {
         self.grid[index(x, z)]
     }
+    pub fn elevation_map(&self) -> Vec<[u8; 4]> {
+        self.grid
+            .iter()
+            .enumerate()
+            .map(|(i, &height)| {
+                let (x, z) = (i % SIZE, i / SIZE);
+                let [lo, hi] = ((height.max(0.) * 16.) as u16).to_le_bytes();
+                let slope = |a: f32, b: f32| (128. + (a - b) * (64. / (6. * CELL))).round() as u8;
+                [
+                    lo,
+                    hi,
+                    slope(self.at(x + SIZE - 3, z), self.at(x + 3, z)),
+                    slope(self.at(x, z + SIZE - 3), self.at(x, z + 3)),
+                ]
+            })
+            .collect()
+    }
     pub fn grass_in_reach(&self, eye: glam::Vec3) -> bool {
         let x = (eye.x / CELL).floor() as i32 + SIZE as i32 / 2;
         let z = (eye.z / CELL).floor() as i32 + SIZE as i32 / 2;
@@ -372,6 +396,24 @@ impl Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn elevation_preserves_height_and_wraps_slopes() {
+        let mut terrain = Terrain {
+            grid: vec![0.; SIZE * SIZE],
+            hostiles: false,
+        };
+        terrain.grid[0] = 921.75;
+        terrain.grid[SIZE - 3] = 96.;
+        terrain.grid[3 * SIZE] = 48.;
+        terrain.grid[1] = -34.;
+        let map = terrain.elevation_map();
+        let [lo, hi, x, z] = map[0];
+        assert_eq!(u16::from_le_bytes([lo, hi]) as f32 / 16., 921.75);
+        assert_eq!([x, z], [192, 96]);
+        assert_eq!(map[1][..2], [0, 0]);
+        assert_eq!(map[SIZE * 10], [0, 0, 128, 128]);
+    }
+
     #[test]
     fn breakers_follow_the_subcell_shore_across_map_edges() {
         let mut grid = vec![-3.; SIZE * SIZE];

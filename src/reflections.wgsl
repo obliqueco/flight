@@ -34,7 +34,7 @@ fn reflected_air(origin:vec3f,d:vec3f,limit:f32,background:vec3f,steps:f32,trave
         if(density<.0001){continue;}
         let opacity=1.-exp(-cloud_extinction*density*step);
         let visibility=illumination(p);
-        let lit=cloud_light(p,h,visibility,dot(visibility,vec2f(.78,.22)),forward,mu);
+        let lit=cloud_light(p,h,visibility,dot(visibility,vec2f(.78,.22)),forward,mu,density,t+travel);
         light+=trans*opacity*mix(lit,mist_light(),smoothstep(6000.,26000.,t)*.64);
         trans*=1.-opacity;
         if(trans<.015){break;}
@@ -117,20 +117,22 @@ fn environment_light(r:vec3f,roughness:f32)->vec3f{
     return textureSampleLevel(surroundings,linear_repeat,vec2f(uv.x,clamp(uv.y,margin,1.-margin)),level).rgb;
 }
 
-fn planar_reflection(d:vec3f,r:vec3f,footprint:f32,depth:f32,dist:f32)->vec4f{
+fn planar_reflection(d:vec3f,r:vec3f,footprint:f32,depth:f32,dist:f32,rough_sea:f32)->vec4f{
     let ceiling=vec3f(1.45,1.32,1.22);
     if(f.mirror_size.x==0. || dist>=10000.){return vec4f(min(sky(r),ceiling),0.);}
     let up=vec3f(0.,1.,0.);
     let distance_lod=smoothstep(350.,8000.,dist);
-    let distortion=mix(.16,.43,smoothstep(25.,105.,dist))*(1.-.54*distance_lod);
-    let bent=mix(d,reflect(r,up),distortion*smoothstep(.1,11.,depth));
-    let projected=bent/max(.01,dot(bent,f.look.xyz));
+    let distortion=mix(.58,.43,smoothstep(25.,105.,dist))*(1.-.54*distance_lod);
+    let bent=mix(d,reflect(r,up),distortion*mix(.36,1.,smoothstep(.1,11.,depth)));
+    let forward=f.look.xyz-f.right.xyz*f.temporal.y-f.up.xyz*f.temporal.z;
+    let projected=bent/max(.01,dot(bent,forward));
     let ndc=vec2f(dot(projected,f.right.xyz)/dot(f.right.xyz,f.right.xyz),
                   dot(projected,f.up.xyz)/dot(f.up.xyz,f.up.xyz))-vec2f(f.mirror_shift_x,f.mirror_shift_y);
-    let uv=.5+ndc*vec2f(.5,-.5)*f.temporal.w;
-    let rim=min(uv,1.-uv);
-    let fade=max(smoothstep(5500.,10000.,dist),1.-smoothstep(.002,.052,min(rim.x,rim.y)));
-    let roughness=.32+.7*smoothstep(.02,.19,distance(r,reflect(d,up)));
+    let offset=ndc*vec2f(.5,-.5)*f.temporal.w;
+    let excess=max(abs(offset)-.44,vec2f(0.));
+    let uv=.5+sign(offset)*(min(abs(offset),vec2f(.44))+.06*excess/(.06+excess));
+    let fade=max(smoothstep(5500.,10000.,dist),smoothstep(.01,.15,max(excess.x,excess.y)));
+    let roughness=.32+1.25*rough_sea+.7*smoothstep(.02,.19,distance(r,reflect(d,up)));
     let level=min(5.,roughness+log2(1.+footprint*.73)+1.48*distance_lod);
     let inset=vec2f(.5*exp2(ceil(level)));
     let texel=clamp(uv*f.mirror_size,inset,f.mirror_size-inset);

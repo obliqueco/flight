@@ -15,6 +15,7 @@ export const weatherConfig = {
     ["overcast", 50],
   ] as const,
   blend: 30,
+  presetBlend: 20,
   // Ships and the runway face north. Keep the wind near the bow.
   windFrom: -0.3,
   wander: 0.35,
@@ -81,6 +82,16 @@ export class Sky implements Wind {
   private mode: WeatherMode = "Changing";
   private stage = 0;
   private elapsed = weatherConfig.blend;
+  private transition?: {
+    name: SkyName;
+    cover: number;
+    rain: number;
+    wind: number;
+    gust: number;
+    lightning: number;
+    storm: number;
+  };
+  private meanGust = 0;
   private clock = 0;
   private quiet = 0;
   private random: () => number;
@@ -92,6 +103,7 @@ export class Sky implements Wind {
 
   /** Switch at once. "Changing" begins with clear skies. */
   choose(mode: WeatherMode, cell = core) {
+    this.transition = undefined;
     this.mode = mode;
     this.stage = 0;
     this.elapsed = weatherConfig.blend;
@@ -100,12 +112,32 @@ export class Sky implements Wind {
     this.wet = Math.min(1, this.peakRain * 2);
   }
 
+  transitionTo(mode: WeatherMode) {
+    if (mode === this.mode) return;
+    this.transition = {
+      name: this.name,
+      cover: this.cover,
+      rain: this.peakRain,
+      wind: Math.hypot(this.driftNorth, this.driftEast),
+      gust: this.meanGust,
+      lightning: this.lightning,
+      storm: this.storm,
+    };
+    this.mode = mode;
+    this.stage = 0;
+    this.elapsed = 0;
+  }
+
   /** Advance the weather and report any lightning. */
   step(seconds: number, cell = core, heading = 0): Strike | undefined {
     const c = weatherConfig;
     this.clock += seconds;
     this.elapsed += seconds;
-    if (this.mode === "Changing" && this.elapsed >= c.cycle[this.stage][1]) {
+    if (this.transition && this.elapsed >= c.presetBlend) {
+      this.elapsed += c.blend - c.presetBlend;
+      this.transition = undefined;
+    }
+    while (this.mode === "Changing" && this.elapsed >= c.cycle[this.stage][1]) {
       this.elapsed -= c.cycle[this.stage][1];
       this.stage = (this.stage + 1) % c.cycle.length;
     }
@@ -145,24 +177,31 @@ export class Sky implements Wind {
       this.mode === "Changing"
         ? c.cycle[(this.stage + stages - 1) % stages][0]
         : name;
-    const x = Math.min(1, this.elapsed / c.blend);
+    const x = Math.min(
+      1,
+      this.elapsed / (this.transition ? c.presetBlend : c.blend),
+    );
     const t = x * x * (3 - 2 * x);
-    const [from, to] = [c.skies[before], c.skies[name]];
+    const from = this.transition ?? c.skies[before];
+    const to = c.skies[name];
     const mix = (key: keyof typeof to) => from[key] + (to[key] - from[key]) * t;
-    this.name = t < 0.5 ? before : name;
+    this.name = t < 0.5 ? (this.transition?.name ?? before) : name;
     this.cover = mix("cover");
     this.peakRain = mix("rain");
     this.lightning = mix("lightning");
     this.storm =
-      Number(before === "storm") * (1 - t) + Number(name === "storm") * t;
+      (this.transition?.storm ?? Number(before === "storm")) * (1 - t) +
+      Number(name === "storm") * t;
     const d = Math.hypot(east, north) / radius;
     const rain = coreRain ?? falloff(0.42, 1, d);
     const gust = falloff(0.48, 1.36, d);
     const shelter = this.storm * (1 - gust);
-    this.rain = this.peakRain * (deck * (1 - this.storm) + rain * this.storm);
+    const cellRain = c.skies.storm.rain * this.storm;
+    this.rain = Math.max(0, this.peakRain - cellRain) * deck + cellRain * rain;
     this.summit =
       c.windTop + (top - c.windTop) * this.storm * falloff(0.2, 0.75, d);
-    this.gust = mix("gust") * (1 - shelter) + c.skies.clear.gust * shelter;
+    this.meanGust = mix("gust");
+    this.gust = this.meanGust * (1 - shelter) + c.skies.clear.gust * shelter;
     const bearing =
       c.windFrom +
       c.wander * Math.sin((2 * Math.PI * this.clock) / c.wanderPeriod);

@@ -4,6 +4,7 @@ use crate::{
     terrain::{FIELD_X, RUNWAY_END, Terrain},
     view::{Pose, View},
     wake::Billboard,
+    water::Wash,
     world::Track,
 };
 use glam::{Vec3, Vec3Swizzles};
@@ -19,7 +20,7 @@ struct Particle {
     seed: f32,
     age: f32,
     radius: f32,
-    mist: bool,
+    mist: f32,
 }
 
 #[derive(Default)]
@@ -62,11 +63,11 @@ impl Spray {
     }
 
     pub fn emit(&mut self, material: Material, position: Vec3, velocity: Vec3) {
-        self.spawn(material, position, velocity, 0., false);
+        self.spawn(material, position, velocity, 0., 0.);
     }
 
     pub fn drip(&mut self, position: Vec3, velocity: Vec3, radius: f32) {
-        self.spawn(Material::Water, position, velocity, radius, false);
+        self.spawn(Material::Water, position, velocity, radius, 0.);
     }
 
     fn spawn(
@@ -75,7 +76,7 @@ impl Spray {
         position: Vec3,
         velocity: Vec3,
         radius: f32,
-        mist: bool,
+        mist: f32,
     ) {
         if self.airborne.len() == MAX_SPRAY {
             self.airborne.pop_front();
@@ -158,6 +159,33 @@ impl Spray {
         }
     }
 
+    pub fn exhaust(&mut self, velocity: Vec3, jets: [Wash; 2]) {
+        let motion = velocity.with_y(0.);
+        let right = motion.normalize_or_zero().cross(Vec3::Y);
+        for (jet, side) in jets.into_iter().zip([-1., 1.]) {
+            if jet.strength < 0.01 {
+                continue;
+            }
+            let source = Vec3::new(jet.point[0], 0.4, jet.point[1]);
+            let lift = jet.strength.sqrt().min(1.25);
+            let speed = motion.length().clamp(80., 280.);
+            for i in 0..3 {
+                let s = (i as f32 + self.random()) / 3.;
+                let spread = right * side;
+                let point = source - motion * (s / 60.) + spread * jet.width * (0.6 + 1.4 * s);
+                let lift_speed = speed * (0.16 + 0.14 * self.random()) * lift;
+                let outward = speed * (0.13 + 0.17 * s) * lift;
+                let kick = spread * outward + Vec3::Y * lift_speed - motion * 0.08;
+                let opacity = (0.46 + 0.32 * self.random()) * jet.strength;
+                self.spawn(Material::Water, point, kick, 0., opacity);
+                for _ in 0..(5. * jet.strength).min(7.) as usize {
+                    let drop = kick * (0.64 + self.random()) + spread * (self.random() - 0.5) * 14.;
+                    self.emit(Material::Water, point, drop);
+                }
+            }
+        }
+    }
+
     pub fn flyby(&mut self, pos: Vec3, velocity: Vec3, pressure: f32) {
         if pressure <= 0. {
             return;
@@ -176,7 +204,7 @@ impl Spray {
                 point,
                 kick * lift + motion * 0.12,
                 0.,
-                true,
+                0.48,
             );
         }
     }
@@ -209,9 +237,17 @@ impl Spray {
         self.airborne.retain_mut(|p| {
             let from = p.position;
             p.age += dt;
+            if p.mist > 0. && p.mist * (1. - p.age / LIFE).powi(4) < 0.004 {
+                return false;
+            }
             let drag = if p.radius > 0. {
                 let relative = (wind - p.velocity).length();
                 1. - 1. / (1. + dt * 0.00028 * relative / p.radius)
+            } else {
+                drag
+            };
+            let drag = if p.mist > 0. {
+                1. - (-8. * dt).exp()
             } else {
                 drag
             };
@@ -221,7 +257,7 @@ impl Spray {
                 && (p.radius == 0.
                     || carrier::height(p.position.xz()).is_none_or(|h| p.position.y > h))
                 && p.position.y > terrain.surface(p.position.xz())
-                && (p.mist
+                && (p.mist > 0.
                     || p.radius > 0.
                     || !lens.intercept(from, p.position, p.material, p.seed))
         });
@@ -232,15 +268,15 @@ impl Spray {
         for p in &self.airborne {
             let pos = p.position - p.velocity * lag;
             let depth = relative(pos, view.eye).dot(view.look);
-            if p.age < lag || depth < 0.5 || (!p.mist && depth >= 120.) {
+            if p.age < lag || depth < 0.5 || (p.mist == 0. && depth >= 120.) {
                 continue;
             }
             let center = relative(pos, view.position);
-            if p.mist {
+            if p.mist > 0. {
                 let age = p.age - lag;
-                let radius = 0.75 + 0.75 * p.seed + age * 3.5;
-                let axis = p.velocity * 0.16;
-                let opacity = 0.48 * (1. - age / LIFE).powi(3);
+                let radius = 0.45 + 0.52 * p.seed + age * 5.;
+                let axis = p.velocity * (0.03 + 0.025 * p.seed);
+                let opacity = p.mist * (1. - age / LIFE).powi(6) * (depth / (5. * radius)).min(1.);
                 output.push([
                     center.x, center.y, center.z, radius, axis.x, axis.y, axis.z, opacity, p.seed,
                     age, 17., depth,

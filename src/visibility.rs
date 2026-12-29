@@ -39,6 +39,47 @@ impl Frustum {
 }
 
 pub const WIDTH: f32 = 1024.;
+
+pub fn mountain_indices() -> Vec<u16> {
+    const HALF: i32 = 124;
+    const ROW: u16 = (2 * HALF + 1) as u16;
+    let mut indices = Vec::with_capacity(280_000);
+    for z in -HALF..HALF {
+        for x in -HALF..HALF {
+            let center = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * 256.;
+            if !(7000.0_f32.powi(2)..=31400.0_f32.powi(2)).contains(&center.length_squared()) {
+                continue;
+            }
+            let a = (z + HALF) as u16 * ROW + (x + HALF) as u16;
+            indices.extend([a, a + ROW, a + 1, a + 1, a + ROW, a + ROW + 1]);
+        }
+    }
+    indices
+}
+
+pub fn mountain_mesh() -> Vec<u32> {
+    const ROW: u32 = 497;
+    let mut indices = Vec::with_capacity(400_000);
+    for quad in mountain_indices().chunks_exact(6) {
+        let start = u32::from(quad[0]);
+        let (x, z) = (start % 249, start / 249);
+        let center = Vec2::new(x as f32, z as f32) - 123.5;
+        let step = if center.length_squared() < 52. * 52. {
+            1
+        } else {
+            2
+        };
+        for j in (0..2).step_by(step) {
+            for i in (0..2).step_by(step) {
+                let a = (2 * z + j) * ROW + 2 * x + i;
+                let b = a + ROW * step as u32;
+                indices.extend([a, b, a + step as u32, a + step as u32, b, b + step as u32]);
+            }
+        }
+    }
+    indices
+}
+
 pub const MIRROR_SIZE: (u32, u32) = (1024, 640);
 
 pub fn mirror_extent(altitude: f32, lowest_ray_y: f32, focal_pixels: f32) -> (u32, u32) {
@@ -129,6 +170,40 @@ impl Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mountain_subdivision_preserves_area_and_bounds() {
+        let indices = mountain_mesh();
+        assert!(indices.len() < 3 * 135_000);
+        let mut area = 0;
+        for quad in indices.chunks_exact(6) {
+            let step = quad[2] - quad[0];
+            assert!(matches!(step, 1 | 2));
+            assert_eq!(quad[1] - quad[0], 497 * step);
+            assert!(quad[5] < 497 * 497);
+            area += step * step;
+        }
+        assert_eq!(area as usize, mountain_indices().len() / 6 * 4);
+    }
+
+    #[test]
+    fn mountain_grid_covers_the_annulus_even_between_snap_points() {
+        let indices = mountain_indices();
+        assert!(indices.len() <= 3 * 92_000);
+        let mut covered = vec![false; 249 * 249];
+        for quad in indices.chunks_exact(6) {
+            let a = quad[0];
+            assert_eq!(quad, [a, a + 249, a + 1, a + 1, a + 249, a + 250]);
+            covered[a as usize] = true;
+        }
+        for (index, present) in covered.into_iter().enumerate() {
+            let p = (Vec2::new((index % 249) as f32, (index / 249) as f32) - 123.5) * 256.;
+            let margin = 256. * std::f32::consts::SQRT_2;
+            if (7440. - margin..=31000. + margin).contains(&p.length()) {
+                assert!(present, "{p}");
+            }
+        }
+    }
 
     #[test]
     fn reflection_area_tracks_visible_water_and_keeps_exact_mip_extents() {

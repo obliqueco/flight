@@ -1,4 +1,4 @@
-use crate::{crash::Crash, terrain::Terrain, visibility::Frustum, world::wrap};
+use crate::{crash::Crash, terrain::Terrain, view::Pose, visibility::Frustum, world::wrap};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 
 const SIZE: usize = 256;
@@ -23,6 +23,15 @@ pub fn pressure(pos: Vec3, velocity: Vec3, thrust: f32, terrain: &Terrain) -> f3
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct Wash {
+    pub point: [f32; 2],
+    pub strength: f32,
+    pub width: f32,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
 struct Step {
@@ -34,11 +43,13 @@ struct Step {
     radius: f32,
     impact: f32,
     dt: f32,
+    jets: [Wash; 2],
 }
 
 #[derive(Default)]
 pub struct Field {
     origin: Vec2,
+    wash: f32,
     remaining: u32,
     elapsed: f32,
     wreck_step: u32,
@@ -57,7 +68,7 @@ impl Field {
         }
         let corner = center - HALF;
         let fade = (self.remaining as f32 / 60.).min(1.);
-        [corner.x, corner.y, fade, SIZE as f32 - 1.]
+        [corner.x, corner.y, fade, self.wash]
     }
 
     fn step(
@@ -70,6 +81,7 @@ impl Field {
         hit: f32,
     ) {
         let old = self.origin;
+        self.wash = 0.;
         let mut reset = self.remaining == 0;
         if pressure > 0. || hit > 0. {
             self.origin = center.round() - HALF;
@@ -99,6 +111,7 @@ impl Field {
             radius,
             impact: hit,
             dt: DT,
+            jets: [Wash::default(); 2],
         });
     }
 
@@ -129,6 +142,41 @@ impl Field {
             0.,
         );
         pressure
+    }
+
+    pub fn powered_flyby(
+        &mut self,
+        dt: f32,
+        pos: Vec3,
+        pose: Pose,
+        thrust: f32,
+        terrain: &Terrain,
+    ) -> (f32, [Wash; 2]) {
+        let pressure = self.flyby(dt, pos, pose.velocity, thrust, terrain);
+        if pressure <= 0. || thrust <= 0. {
+            return (pressure, [Wash::default(); 2]);
+        }
+        let power = (thrust / 130000.).min(1.3);
+        let jets = [-1.04, 1.04].map(|x| {
+            let nozzle = pos + pose.body * Vec3::new(x, 0., 6.97);
+            let reach = (nozzle.y * 0.57).clamp(1., 10.);
+            let target = nozzle + pose.body * Vec3::Z * reach;
+            let coupling = (1. - target.y / 19.).clamp(0., 1.);
+            if coupling == 0. || terrain.surface(target.xz()) > 0. {
+                return Wash::default();
+            }
+            Wash {
+                point: target.xz().to_array(),
+                strength: pressure.sqrt() * power * coupling * coupling,
+                width: 0.95 + reach * 0.14,
+            }
+        });
+        self.wash = (0.5 * (jets[0].strength + jets[1].strength)).min(1.);
+        self.steps.last_mut().unwrap().jets = jets.map(|jet| Wash {
+            point: relative(Vec2::from(jet.point) - self.origin).to_array(),
+            ..jet
+        });
+        (pressure, jets)
     }
 
     pub fn impact(&mut self, point: Vec2, velocity: Vec3) {
@@ -309,6 +357,30 @@ mod tests {
     use std::sync::LazyLock;
 
     static SEA: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
+
+    #[test]
+    fn exhaust_tracks_both_nozzles_and_stops_when_power_or_coupling_is_lost() {
+        let mut field = Field::default();
+        let mut pose = Pose {
+            velocity: Vec3::NEG_Z * 180.,
+            ..Default::default()
+        };
+        let pos = Vec3::Y * 5.;
+        let (_, jets) = field.powered_flyby(DT, pos, pose, 110000., &SEA);
+        assert!(jets[0].point[0] < 0. && jets[1].point[0] > 0.);
+        assert!(jets[0].point[1] > 6.97 && jets[0].strength > 0.);
+        for (jet, cell) in jets.iter().zip(field.steps[0].jets) {
+            assert!((Vec2::from(cell.point) + field.origin).abs_diff_eq(jet.point.into(), 1e-5));
+        }
+        pose.body = Quat::from_rotation_z(0.6);
+        let (_, banked) = field.powered_flyby(DT, pos, pose, 110000., &SEA);
+        assert!(banked[0].strength > banked[1].strength);
+        let (pressure, idle) = field.powered_flyby(DT, pos, pose, 0., &SEA);
+        assert!(pressure > 0. && field.wash == 0.);
+        assert_eq!(idle, [Wash::default(); 2]);
+        let (_, high) = field.powered_flyby(DT, pos.with_y(24.), pose, 110000., &SEA);
+        assert_eq!(high, [Wash::default(); 2]);
+    }
 
     #[test]
     fn flyby_sweeps_two_flight_ticks_and_fades_with_altitude() {

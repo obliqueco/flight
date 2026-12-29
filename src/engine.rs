@@ -137,6 +137,10 @@ fn map_texture(
 
 #[wasm_bindgen]
 pub struct Engine {
+    canvas: web_sys::HtmlCanvasElement,
+    sdr_format: TextureFormat,
+    hdr_requested: bool,
+    module: ShaderModule,
     surface: Surface<'static>,
     device: Device,
     queue: Queue,
@@ -162,6 +166,9 @@ pub struct Engine {
     epic: bool,
     probe_interval: f32,
     sky: RenderPipeline,
+    mountains: RenderPipeline,
+    mountain_bindings: [BindGroup; 2],
+    mountain_grid: Buffer,
     solid: RenderPipeline,
     reflection: RenderPipeline,
     mirror_sky: RenderPipeline,
@@ -251,9 +258,35 @@ fn attachment(
         })
         .create_view(&Default::default())
 }
+#[wasm_bindgen(module = "/src/display.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = extendRange)]
+    fn extend_range(canvas: &web_sys::HtmlCanvasElement) -> bool;
+}
+
+fn configure_display(
+    surface: &Surface<'_>,
+    device: &Device,
+    canvas: &web_sys::HtmlCanvasElement,
+    config: &mut SurfaceConfiguration,
+    sdr_format: TextureFormat,
+    hdr: bool,
+) {
+    if hdr {
+        config.format = HDR;
+        surface.configure(device, config);
+        if extend_range(canvas) {
+            return;
+        }
+    }
+    config.format = sdr_format;
+    surface.configure(device, config);
+}
+
 #[wasm_bindgen]
 pub async fn start(
     canvas: web_sys::HtmlCanvasElement,
+    hdr: bool,
     materials: &[u8],
     jet_materials: &[u8],
     deck_paint: &[u8],
@@ -288,8 +321,8 @@ pub async fn start(
     let mut config = surface
         .get_default_config(&adapter, canvas.width(), canvas.height())
         .ok_or("Unsupported display")?;
-    config.format = config.format.remove_srgb_suffix();
-    surface.configure(&device, &config);
+    let sdr_format = config.format.remove_srgb_suffix();
+    configure_display(&surface, &device, &canvas, &mut config, sdr_format, hdr);
     let seed = Vec2::new(js_sys::Math::random() as f32, js_sys::Math::random() as f32);
     let (terrain, coast) = Terrain::seeded(seed * crate::world::PERIOD);
     let daylight = Daylight::default();
@@ -389,22 +422,6 @@ pub async fn start(
     };
     let uniform = make_uniform();
     let reflected = make_uniform();
-    let water = device
-        .create_texture(&TextureDescriptor {
-            label: None,
-            size: Extent3d {
-                width: 256,
-                height: 256,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&Default::default());
     let sampler = device.create_sampler(&SamplerDescriptor {
         address_mode_u: AddressMode::Repeat,
         address_mode_v: AddressMode::Repeat,
@@ -463,8 +480,17 @@ pub async fn start(
         1,
         TextureFormat::Rg8Unorm,
     );
+    let elevation = map_texture(
+        &device,
+        &queue,
+        bytemuck::cast_slice(&terrain.elevation_map()),
+        (SIZE as u32, SIZE as u32),
+        1,
+        1,
+        TextureFormat::Rgba8Unorm,
+    );
     let weather = Weather::new(
-        &device, &queue, &module, &uniform, &sampler, &relief, &coverage,
+        &device, &queue, &module, &uniform, &sampler, &relief, &coverage, &elevation,
     );
     let precipitation = BindGroupEntry {
         binding: 40,
@@ -539,6 +565,19 @@ pub async fn start(
         })
     };
     let sky = pipeline("screen", Some("atmosphere"), &[], false, false, None);
+    let mountains = pipeline(
+        "mountain_grid",
+        Some("mountain_surface"),
+        &[],
+        true,
+        false,
+        None,
+    );
+    let mountain_grid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Distant terrain"),
+        contents: bytemuck::cast_slice(&crate::visibility::mountain_mesh()),
+        usage: BufferUsages::INDEX,
+    });
     let water_grid = pipeline("water_grid", Some("water_fragment"), &[], true, false, None);
     let geometry = [layout];
     let solid = pipeline("geometry", Some("surface"), &geometry, true, false, None);
@@ -697,18 +736,6 @@ pub async fn start(
         binding: 14,
         resource: BindingResource::Sampler(&compare),
     };
-    let elevations: Vec<u16> = (0..SIZE * SIZE)
-        .map(|i| (terrain.at(i % SIZE, i / SIZE).max(0.) * 16.) as u16)
-        .collect();
-    let elevation = map_texture(
-        &device,
-        &queue,
-        bytemuck::cast_slice(&elevations),
-        (SIZE as u32, SIZE as u32),
-        1,
-        1,
-        TextureFormat::Rg8Unorm,
-    );
     let reflected_view = BindGroupEntry {
         binding: 0,
         resource: reflected.as_entire_binding(),
@@ -763,6 +790,21 @@ pub async fn start(
         binding: 20,
         resource: BindingResource::TextureView(&elevation),
     };
+    let mountain_bindings = scattering.each_ref().map(|air| {
+        bind(
+            mountains.get_bind_group_layout(0),
+            &[
+                u.clone(),
+                sample.clone(),
+                textures.clone(),
+                relief.clone(),
+                heights.clone(),
+                sunlight.clone(),
+                air.clone(),
+                habitat.clone(),
+            ],
+        )
+    });
     let reflections = Reflections::new(
         &device,
         &module,
@@ -782,6 +824,7 @@ pub async fn start(
             field.clone(),
             sunlight.clone(),
             precipitation.clone(),
+            heights.clone(),
         ],
     );
     let environment = BindGroupEntry {
@@ -790,7 +833,7 @@ pub async fn start(
     };
     let ocean = BindGroupEntry {
         binding: 2,
-        resource: BindingResource::TextureView(&water),
+        resource: BindingResource::TextureView(&reflections.slopes.filtered),
     };
     let sea_mirror = BindGroupEntry {
         binding: 4,
@@ -872,7 +915,7 @@ pub async fn start(
                         u.clone(),
                         BindGroupEntry {
                             binding: 1,
-                            resource: BindingResource::TextureView(&water),
+                            resource: BindingResource::TextureView(&reflections.slopes.base),
                         },
                     ],
                 ),
@@ -881,8 +924,7 @@ pub async fn start(
                     solid.get_bind_group_layout(0),
                     &[
                         u.clone(),
-                        ocean.clone(),
-                        sea_mirror.clone(),
+                        heights.clone(),
                         sample.clone(),
                         textures.clone(),
                         relief.clone(),
@@ -908,6 +950,7 @@ pub async fn start(
                     reflection.get_bind_group_layout(0),
                     &[
                         reflected_view.clone(),
+                        heights.clone(),
                         sample.clone(),
                         textures.clone(),
                         relief.clone(),
@@ -1090,6 +1133,10 @@ pub async fn start(
         detail_pixels: 0.,
         sweep: 0,
         high_refresh: false,
+        canvas,
+        sdr_format,
+        hdr_requested: hdr,
+        module,
         surface,
         device,
         queue,
@@ -1110,6 +1157,9 @@ pub async fn start(
         epic: false,
         probe_interval: 1. / 20.,
         sky,
+        mountains,
+        mountain_bindings,
+        mountain_grid,
         solid,
         reflection,
         reflections,
@@ -1264,14 +1314,27 @@ impl Engine {
         self.history = History::default();
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
-        if (width, height) == (self.config.width, self.config.height) {
+    pub fn resize(&mut self, width: u32, height: u32, hdr: bool) {
+        if (width, height) == (self.config.width, self.config.height) && hdr == self.hdr_requested {
             return;
         }
+        self.reconfigure(width, height, hdr);
+    }
+
+    fn reconfigure(&mut self, width: u32, height: u32, hdr: bool) {
+        let previous = self.config.format;
+        self.hdr_requested = hdr;
         self.config.width = width;
         self.config.height = height;
         self.rendered = (width, height);
-        self.surface.configure(&self.device, &self.config);
+        configure_display(
+            &self.surface,
+            &self.device,
+            &self.canvas,
+            &mut self.config,
+            self.sdr_format,
+            hdr,
+        );
         self.depth = attachment(
             &self.device,
             &self.config,
@@ -1280,12 +1343,22 @@ impl Engine {
         );
         self.color = attachment(&self.device, &self.config, HDR, SAMPLES);
         self.history = History::default();
-        self.optics.resize(
-            &self.device,
-            &self.config,
-            &self.uniform,
-            &self.weather.sunlight,
-        );
+        if previous == self.config.format {
+            self.optics.resize(
+                &self.device,
+                &self.config,
+                &self.uniform,
+                &self.weather.sunlight,
+            );
+        } else {
+            self.optics = Optics::new(
+                &self.device,
+                &self.config,
+                &self.module,
+                &self.uniform,
+                &self.weather.sunlight,
+            );
+        }
     }
     /// Shade fewer pixels than the canvas holds. The temporal pass rebuilds the
     /// full image, so changing this allocates nothing and keeps the history.
@@ -1716,14 +1789,15 @@ impl Engine {
                 self.storm.airframe_rain(altitude),
                 |offset, speed, radius| self.spray.drip(self.track.pos + offset, speed, radius),
             );
-            let pressure = self.ripples.field.flyby(
+            let (pressure, jets) = self.ripples.field.powered_flyby(
                 dt as f32,
                 self.track.pos,
-                velocity,
+                aircraft,
                 pose[8],
                 &self.terrain,
             );
             self.spray.sea(self.track.pos, velocity, pressure);
+            self.spray.exhaust(velocity, jets);
             self.spray.roll(
                 dt as f32,
                 &self.track,
@@ -1800,6 +1874,7 @@ impl Engine {
         let eye = camera.eye;
         self.lens.advance(dt, camera, aspect, wind);
         self.storm.advance(dt, self.wind);
+        self.storm.evolve(dt);
         if dt > 0. {
             self.storm
                 .soak(self.track.pos.y, self.rig.pose().airspeed, dt);
@@ -1984,10 +2059,10 @@ impl Engine {
             ..
         } = camera;
         let Ok(frame) = self.surface.get_current_texture() else {
-            self.surface.configure(&self.device, &self.config);
+            self.reconfigure(self.config.width, self.config.height, self.hdr_requested);
             return false;
         };
-        let projection = Mat4::perspective_rh(2. * f32::atan(tan), aspect, 0.5, 19000.)
+        let projection = Mat4::perspective_rh(2. * f32::atan(tan), aspect, 0.5, 48000.)
             * Mat4::look_to_rh(Vec3::ZERO, look, up);
         let offset = self.history.advance(
             Frame {
@@ -2260,14 +2335,13 @@ impl Engine {
                 timestamp_writes: self.timer.as_mut().and_then(Timer::begin),
             });
             self.ripples.integrate(&self.queue, &mut pass);
-            if rows > 0 {
-                self.weather.rebuild(&mut pass, rows);
-            }
+            self.weather.rebuild(&mut pass, rows, self.storm.blending);
             if water && self.wave_time != Some(self.time) {
                 self.wave_time = Some(self.time);
                 pass.set_pipeline(&self.waves);
                 pass.set_bind_group(0, &self.bindings[volume][0], &[]);
                 pass.dispatch_workgroups(32, 32, 1);
+                self.reflections.filter_slopes(&mut pass);
             }
             if redraw_mirror {
                 self.reflections.reflect_clouds(&mut pass, area);
@@ -2416,9 +2490,15 @@ impl Engine {
                     pass.set_bind_group(0, &self.grass_bindings[volume], &[]);
                     pass.draw_indexed(0..6, 0, 0..2 * 192 * 192);
                 }
-                if water && (patch[2] > 0. || eye.y < 276. * (-lowest).min(1.)) {
+                if water && (patch[2] > 0. || eye.y < 208. * (-lowest).min(1.)) {
                     self.ripples
                         .draw(&mut pass, &self.water_grid, &self.water_bindings[volume]);
+                }
+                if lowest < 0. || eye.y < 2400. {
+                    pass.set_pipeline(&self.mountains);
+                    pass.set_bind_group(0, &self.mountain_bindings[volume], &[]);
+                    pass.set_index_buffer(self.mountain_grid.slice(..), IndexFormat::Uint32);
+                    pass.draw_indexed(0..(self.mountain_grid.size() / 4) as u32, 0, 0..1);
                 }
                 pass.set_pipeline(&self.sky);
                 pass.set_bind_group(0, &self.bindings[volume][1], &[]);

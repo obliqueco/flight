@@ -22,6 +22,7 @@ struct Flight {
     // Cover, rain, wetness, volume row. Flash, wind, bolt seed, bolt ground.
     sky:vec4f, storm:vec4f, bolt:vec4f, fallen:vec4f, rainfall:vec4f,
     front:vec4f, cells:array<StormCell,3>,
+    flow:vec4f, shear:vec4f, advection:vec4f,
     // The key light is the sun by day and the moon by night. Its color and the
     // ambient color are relative to a low morning sun. `light.w` is night.
     key:vec4f, light:vec4f, ambient:vec4f, solar:vec4f,
@@ -31,7 +32,7 @@ struct Flight {
     ship_x:vec3f, mirror_shift_x:f32, ship_y:vec3f, mirror_shift_y:f32, ship_depth:vec4f
 }
 @group(0) @binding(0) var<uniform> f: Flight;
-@group(0) @binding(1) var wave_out: texture_storage_2d<rgba8unorm,write>;
+@group(0) @binding(1) var wave_out: texture_storage_2d<rgba16float,write>;
 @group(0) @binding(2) var ocean: texture_2d<f32>;
 @group(0) @binding(3) var linear_repeat: sampler;
 
@@ -94,13 +95,13 @@ fn biomes(p:vec3f,n:vec3f,region:vec4f)->Biomes{
         shore=coast.x*255.-96.;
         let inland=-shore+17.*warp+7.*streak;
         let deposit=coast.y*(1.-smoothstep(43.,79.,inland));
-        let pockets=.61*(1.-smoothstep(1.,9.,p.y+3.*streak));
+        let pockets=.61*coast.y*(1.-smoothstep(1.,9.,p.y+3.*streak));
         beach=max(deposit,pockets)*smoothstep(.72,.96,n.y)*(1.-smoothstep(7.,18.,p.y));
     }
     let marsh=smoothstep(.51,.76,moisture)*(1.-smoothstep(10.,56.,p.y))*smoothstep(.77,.96,up);
     let woodland=region.g;
     let alpine=smoothstep(380.,730.,height+110.*(1.-moisture)+85.*(region.a-.5));
-    let turf=max(woodland,smoothstep(.62,.89,up)*(1.-alpine)*smoothstep(1.,11.,p.y));
+    let turf=max(woodland,smoothstep(.62,.89,up)*(1.-alpine)*smoothstep(1.,11.,p.y))*smoothstep(1.,32.,-shore+9.*streak);
     let drift=height+95.*n.z+160.*(.5-region.a)+199.*streak;
     let snow=smoothstep(745.,865.,drift)*smoothstep(.52,.72,up+.27*streak+.11*smoothstep(990.,1250.,height));
     let damp=1.-smoothstep(10.,23.,-shore+streak*3.);
@@ -174,7 +175,7 @@ fn waves(@builtin(global_invocation_id) id:vec3u){
         swell+=normalize(k)*cos(phase)*.054;
         chop+=normalize(l)*cos(ripples)*.056;
     }
-    textureStore(wave_out,id.xy,vec4f(.5+swell,.5+chop));
+    textureStore(wave_out,id.xy,vec4f(swell,chop));
 }
 
 struct Ray { @builtin(position) pos:vec4f, @location(0) direction:vec3f }
@@ -247,11 +248,13 @@ fn stars(d:vec3f)->vec3f{
 
 fn high_country(d:vec3f,dist:f32,water:vec3f)->vec3f{
     let p=f.eye.xz+d.xz*dist;
-    let ground=textureSampleLevel(relief,linear_repeat,p/period+.50048828125,0.);
-    let local=select(24.-127.5*ground.r,max(24.,2040.*ground.g),ground.r<.004)-subsidence(p);
     let q=(p+f.region)*.000022;
-    let shelf=fbm(q+vec2f(.76,.43)*noise(q*3.1));
-    let height=mix(local,1900.*(shelf-.54),smoothstep(22000.,48000.,dist));
+    let reach=length(d.xz)*dist;
+    var height=-120.;
+    if(reach>24000.){
+        let shelf=fbm(q+vec2f(.76,.43)*noise(q*3.1));
+        height=mix(height,1900.*(shelf-.54),smoothstep(24000.,42000.,reach));
+    }
     let coastline=smoothstep(-12.,14.,height);
     let shoal=vec3f(.014,.23,.26)*exp(-abs(height)*.029)*f.ambient.rgb;
     let normal=normalize(vec3f(d.x*dist,6371000.+f.eye.y+d.y*dist,d.z*dist));
@@ -308,17 +311,129 @@ struct ScenePixel {
     @location(0) radiance:vec4f,
     @location(1) depth:f32,
 }
+struct Mountain {
+    @builtin(position) clip:vec4f,
+    @location(0) world:vec3f,
+}
+fn ridge_height(p:vec2f)->f32{
+    let cell=(vec2i(p/16.)+512)&vec2i(1023);
+    let land=dot(textureLoad(elevation,cell,0).rg,vec2f(1.,256.))*(255./16.);
+    let bed=24.-127.5*textureLoad(relief,cell,0).r;
+    return land+min(0.,bed)-subsidence(p);
+}
+fn ridge_plane(p:vec2f,spacing:f32)->f32{
+    let grid=p/spacing;
+    let uv=fract(grid);
+    let upper=uv.x+uv.y>1.;
+    let origin=(floor(grid)+select(0.,1.,upper))*spacing;
+    let delta=vec2f(select(spacing,-spacing,upper),0.);
+    let weights=select(uv,1.-uv,upper);
+    let h=ridge_height(origin);
+    return h+dot(weights,vec2f(ridge_height(origin+delta),ridge_height(origin+delta.yx))-h);
+}
+@vertex fn mountain_grid(@builtin(vertex_index) index:u32)->Mountain{
+    let cell=vec2u(index%497u,index/497u);
+    let p=round(f.eye.xz/256.)*256.+(vec2f(cell)-248.)*128.;
+    var h=ridge_height(p);
+    if(((cell.x|cell.y)&1u)!=0u){
+        let blend=smoothstep(10500.,12900.,distance(p,f.eye.xz));
+        if(blend>0.){h=mix(h,ridge_plane(p,256.),blend);}
+    }
+    let world=vec3f(p.x,h,p.y);
+    return Mountain(f.vp*vec4f(world,1.),world);
+}
+fn relief_height(uv:vec2f)->f32{
+    return dot(textureSampleLevel(elevation,linear_repeat,uv,0.).rg,vec2f(1.,256.))*(255./16.);
+}
+fn ridge_light(p:vec3f,radius:f32,footprint:f32)->vec3f{
+    let uv=p.xz/period+.50048828125;
+    let ground=textureSampleLevel(elevation,linear_repeat,uv,0.);
+    var slope=(ground.ba*255.-128.)/64.;
+    if(footprint<58.){
+        let dx=vec2f(1./1024.,0.);
+        let fine=vec2f(relief_height(uv-dx)-relief_height(uv+dx),
+                       relief_height(uv-dx.yx)-relief_height(uv+dx.yx))/32.;
+        slope=mix(fine,slope,smoothstep(12.,58.,footprint));
+    }
+    let coast=textureSampleLevel(relief,linear_repeat,uv,0.);
+    let h=dot(ground.rg,vec2f(1.,256.))*(255./16.);
+    let measured=h+min(0.,24.-127.5*coast.r)-subsidence(p.xz);
+    let correction=smoothstep(1750.,4500.,max(radius,abs(f.eye.y-p.y)));
+    let overhead=smoothstep(.18,.72,f.eye.y/max(1.,radius));
+    if(mix(p.y,measured,correction*overhead)<0.){discard;}
+    let altitude=max(0.,mix(p.y,measured,correction));
+    let region=habitat_at(p.xz);
+    let face_normal=normalize(vec3f(slope.x,1.,slope.y));
+    let rock=max(smoothstep(340.,720.,altitude+130.*(.5-region.r)),1.-smoothstep(.55,.9,face_normal.y));
+    let strata=(p.xz+vec2f(.29,-.63)*p.y+vec2f(72.,-48.)*(region.b-.5))/period;
+    let lod=log2(max(.25,footprint)*1024./period);
+    let fracture=textureSampleLevel(maps,linear_repeat,strata*15.,16,lod+3.6).rgb*2.-1.;
+    let texture_uv=mat2x2f(23.,17.,-17.,23.)*strata;
+    let grit=textureSampleLevel(maps,linear_repeat,texture_uv,17,lod+4.45).rgb*2.-1.;
+    let face_uv=(p.xz+vec2f(-.65,.24)*p.y+vec2f(-37.,22.)*(region.b-.5))/period;
+    let crag=textureSampleLevel(maps,linear_repeat,face_uv*12.,0,lod+3.2).rgb;
+    let seams=clamp(dot(pow(crag,vec3f(2.2)),vec3f(1.44,2.31,4.17))-1.,-.68,.58);
+    let texture_height=.21*fracture.z+.47*grit.z+.85*seams;
+    let relief_strength=mix(.2,.84,rock);
+    let normal=normalize(vec3f(slope.x,1.,slope.y)+relief_strength*
+        vec3f(fracture.x+.6*grit.x,0.,fracture.y+.6*grit.y));
+    let drift=altitude+120.*face_normal.z+135.*(.5-region.a)+185.*texture_height;
+    let snow=smoothstep(765.,910.,drift)*smoothstep(.53,.79,face_normal.y+.17*texture_height);
+    let grass=mix(vec3f(.132,.109,.057),vec3f(.061,.091,.042),region.r);
+    let woods=mix(grass,vec3f(.024,.053,.033),region.g);
+    let stone=mix(vec3f(.084,.086,.089),vec3f(.19,.174,.148),face_normal.y);
+    let beach=(1.-smoothstep(1.,10.,altitude))*smoothstep(.82,.99,face_normal.y);
+    let soil=mix(mix(woods,stone,rock),vec3f(.32,.25,.154),beach);
+    let grain=clamp(.8+.43*region.b+texture_height,.38,1.62);
+    let albedo=mix(soil*grain,vec3f(.71,.79,.87),snow);
+    let open_sky=clamp(.54+.71*region.a+.21*texture_height,.28,1.);
+    let fill=vec3f(.30,.40,.54)*skylight(altitude)*open_sky*(.42+.58*face_normal.y);
+    let visibility=dot(illumination(moving(vec3f(p.x,altitude,p.z))),vec2f(.72,.28));
+    let shadow=smoothstep(-24.,0.,h-coast.g*2040.);
+    let sun=visibility*shadow*saturate(dot(normal,f.key.xyz))*smoothstep(-.19,.16,dot(face_normal,f.key.xyz));
+    let direct=mix(vec3f(2.35,1.78,1.28),vec3f(1.93,1.87,1.75),smoothstep(.14,.5,f.key.y));
+    let lit=albedo*(fill+direct*f.light.rgb*sun);
+    let extra=max(0.,length(p-f.eye.xyz)-far_air);
+    let haze=1.-exp(-extra*.000048*exp(-altitude*.00055));
+    return mix(lit,vec3f(.148,.285,.54)*skylight(altitude),haze);
+}
+@fragment fn mountain_surface(v:Mountain)->ScenePixel{
+    let ray=v.world-f.eye.xyz;
+    let radius=length(ray.xz);
+    let footprint=max(length(dpdx(v.world)),length(dpdy(v.world)));
+    if(v.world.y< -100. || radius<7440. || radius>=31000.){discard;}
+    let dist=length(ray);
+    var col=ridge_light(v.world,radius,footprint);
+    if(radius>23000.){
+        col=mix(col,distant_sky(ray/dist),smoothstep(23000.,31000.,radius));
+    }
+    let uv=v.clip.xy/vec2f(f.right.w,f.up.w);
+    return ScenePixel(vec4f(composite(col,uv,min(dist,far_air)),0.),1./v.clip.w);
+}
 @fragment fn atmosphere(v:Ray)->ScenePixel{
     return background(v);
 }
 fn background(v:Ray)->ScenePixel{
     let d=normalize(v.direction);
     let uv=v.pos.xy/vec2f(f.right.w,f.up.w);
-    let dist=max(1.,f.eye.y)/max(.000001,-d.y);
+    let dist=max(.01,f.eye.y)/max(.000001,-d.y);
     if(d.y>=0. || dist>far_air){return ScenePixel(vec4f(composite(distant_sky(d)+stars(d),uv,far_air),0.),0.);}
     let p=f.eye.xz+dist*d.xz;
     let col=sea_color(d,dist,vec3f(p.x,0.,p.y),vec3f(0));
     return ScenePixel(vec4f(composite(col,uv,dist),0.),dist/length(v.direction));
+}
+fn sea_noise(p:vec2f,cells:vec2f)->f32{
+    let q=p*(cells/period);
+    let lo=floor(q)-floor(p/period)*cells;
+    let hi=select(lo+1.,vec2f(0.),lo+1.>=cells);
+    let u=smoothstep(vec2f(0.),vec2f(1.),fract(q));
+    return mix(mix(hash(lo),hash(vec2f(hi.x,lo.y)),u.x),mix(hash(vec2f(lo.x,hi.y)),hash(hi),u.x),u.y);
+}
+fn foam_noise(p:vec2f)->f32{
+    return .55*sea_noise(p,vec2f(20480.))+.3*sea_noise(p,vec2f(43622.))+.15*sea_noise(p,vec2f(90112.));
+}
+fn wave_sample(p:vec2f,cycles:f32,lod:f32)->vec4f{
+    return textureSampleLevel(ocean,linear_repeat,p*(cycles/period),lod+log2(cycles/period));
 }
 fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
     let p=water_point.xz;
@@ -331,8 +446,11 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
     let fade=tile_fade(p);
     let drop=subsidence(p);
     let depth=mix(bed_info.r*127.5-24.+drop,103.5,fade)+water_point.y;
-    let offshore=max(0.,bed_info.b*255.-96.+drop*2.);
-    let footprint=pixel/sqrt(max(.001,-d.y));
+    let shore=bed_info.b*255.-96.+drop*2.;
+    let offshore=max(0.,shore);
+    let incidence_y=abs(d.y+dot(d.xz,state.xy));
+    let footprint=pixel/max(.001,max(abs(d.y),incidence_y));
+    let lod=log2(max(.001,footprint)*256.);
     let broad=(1.-smoothstep(2000.,12000.,dist))*(1.-smoothstep(2.8,26.,footprint));
     let resolved=(1.-smoothstep(590.,4500.,dist))*(1.-smoothstep(.41,4.6,footprint));
     let fine=(1.-smoothstep(125.,1020.,dist))*(1.-smoothstep(.08,.86,footprint));
@@ -342,62 +460,66 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
     var slope=state.xy+ripples(p,footprint)*.5;
     let sea=mix(smoothstep(6.,22.,f.storm.y),rain_field(p-f.drift),f.front.x);
     if(broad>0.){
-        warp=(vec2f(noise(p/86.),noise(p.yx/117.))-.5)*broad;
-        w=textureSampleLevel(ocean,linear_repeat,(p+warp*24.)/839.,0.).xy-.5;
+        warp=vec2f(sea_noise(p,vec2f(191.)),sea_noise(p.yx,vec2f(140.)))-.5;
+        w=wave_sample(p+warp*24.,20.,lod).xy;
         slope+=w*(.223+.14*sea)*broad;
     }
     let q=p+warp*17.+w*3.;
     let gust=.65+.64*smoothstep(-.47,.48,warp.x-.57*warp.y);
     if(resolved>0.){
-        c=textureSampleLevel(ocean,linear_repeat,q/119.,0.).zw-.5;
-        slope+=c*(.194+.1*sea)*resolved*gust;
+        c=wave_sample(q,138.,lod).zw;
+        slope+=c*(.245+.12*sea)*resolved*gust;
     }
     if(fine>0.){
-        let rot=mat2x2f(.798,.603,-.603,.798);
-        let micro=transpose(rot)*(textureSampleLevel(ocean,linear_repeat,rot*(q+w*3.)/31.7,0.).zw-.5);
-        slope+=micro*.16*fine*gust;
+        let rot=mat2x2f(.8,.6,-.6,.8);
+        let micro=transpose(rot)*wave_sample(rot*(q+w*3.),515.,lod).zw;
+        slope+=micro*.21*fine*gust;
         if(footprint<.29){
             let drift=vec2f(-.26,.18)*f.eye.w;
-            let capillary=textureSampleLevel(ocean,linear_repeat,(q+c*.31+drift)/9.7,0.).zw-.5;
+            let capillary=wave_sample(q+c*.31+drift,1689.,lod).zw;
             slope+=capillary*(.12+.08*sea)*gust*fine*(1.-smoothstep(.035,.29,footprint));
             if(footprint<.045){
                 let ripple=rot*(p+drift*.53+capillary*.046);
-                let grain=textureSampleLevel(ocean,linear_repeat,ripple/2.65,0.).zw-.5;
+                let grain=wave_sample(ripple,6185.,lod).zw;
                 slope+=transpose(rot)*grain*(.047+.03*sea)*gust*(1.-smoothstep(.005,.045,footprint));
             }
         }
     }
     var foam_cover=0.;
-    var crest_light=0.;
+    var crest_light=.44*smoothstep(.14,1.2,water_point.y)*saturate(.5+dot(d,f.key.xyz));
     if(offshore<125. && fade<1.){
         let wave=shore_wave(p,offshore);
-        let surf=whitewater(p,offshore,wave,footprint);
+        let surf=whitewater(p,shore,wave,footprint);
         let power=wave.energy*bed_info.a*(1.-fade)*smoothstep(0.,12.,offshore);
         let steepness=(.258-.00158*offshore)*(.67*sin(wave.phase)+.32*sin(2.*wave.phase));
         slope+=shore_normal(coast_uv,bed_info.b)*power*steepness*(1.-smoothstep(3.,14.,footprint));
-        foam_cover=surf.x*(1.-fade)*mix(.14,1.,bed_info.a);
-        crest_light=power*smoothstep(.04,.99,cos(wave.phase));
+        foam_cover=surf.x*(1.-fade)*mix(1.,mix(.14,1.,bed_info.a),smoothstep(0.,8.,shore));
+        let impact=smoothstep(1.2,4.8,depth)*bed_info.a*(1.-smoothstep(3.,16.,offshore));
+        foam_cover=max(foam_cover,impact*wave.energy*(.52+.35*cos(wave.phase))*(1.-fade));
+        crest_light+=power*smoothstep(.04,.99,cos(wave.phase));
     }
     if((f.epic>0. || fine>0.) && resolved>0.){
         let crosswind=vec2f(-.72,.69);
-        let phase=dot(q,crosswind)*.57-f.eye.w*2.36+warp.y*7.+w.y*6.;
+        let phase=dot(q,vec2f(-1070.,1026.)*(6.2831853/period))-f.eye.w*2.36+warp.y*7.+w.y*6.;
         let breaker=sin(phase)+.32*sin(phase*2.);
         let energy=gust*resolved*max(f.epic,fine)*smoothstep(0.,7.,depth);
         slope+=crosswind*(.027+.04*sea)*breaker*energy;
         let steep=smoothstep(.14,.32,dot(w+c,crosswind))*smoothstep(.68,1.,cos(phase));
         crest_light+=steep*energy*(.23+.41*sea);
-        foam_cover=max(foam_cover,steep*energy*(.047+.53*sea)*smoothstep(.27,.63,noise(q*.73)));
+        foam_cover=max(foam_cover,steep*energy*(.047+.53*sea)*smoothstep(.27,.63,sea_noise(q,vec2f(11960.))));
     }
     let n=normalize(vec3f(slope.x,1.,slope.y));
     let r=reflect(d,n);
     let incidence=saturate(dot(-d,n));
     let fresnel=.0204+.9796*pow(1.-incidence,5.)*(1.-.14*sea);
-    let reflected=planar_reflection(d,r,footprint,depth,dist);
+    let variance=(1.-fine*fine)*.36+(1.-resolved*resolved)*.64;
+    let rough_sea=variance*gust*(.75+.5*sea);
+    let reflected=planar_reflection(d,r,footprint,depth,dist,rough_sea);
     let jet=saturate(-reflected.a);
     var patches=.5;
     if(broad>0.){
-        let uv=(p+warp*90.)/496.;
-        patches+=broad*(.68*noise(uv)+.32*noise(uv*2.53)-.5);
+        let uv=p+warp*90.;
+        patches+=broad*(.68*sea_noise(uv,vec2f(33.))+.32*sea_noise(uv,vec2f(84.))-.5);
     }
     let deep=mix(mix(vec3f(.002,.024,.056),vec3f(.005,.076,.108),patches),vec3f(.013,.041,.054),.74*gloom(0.));
     let thickness_m=max(0.,depth);
@@ -411,18 +533,18 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
         let ray=refract(d,n,.7502);
         let path=thickness_m/max(.42,-ray.y);
         let bed_uv=p+ray.xz*path;
-        let floor_mat=material(bed_uv/53.,6,log2(max(1.,footprint*19.3)));
-        let caustic=textureSampleLevel(ocean,linear_repeat,(bed_uv+c*1.4)/61.,0.).zw-.5;
+        let floor_mat=material(bed_uv*(309./period),6,log2(max(1.,footprint*19.3)));
+        let caustic=wave_sample(bed_uv+c*1.4,269.,lod).zw;
         let filaments=min(abs(caustic.x+.065),abs(caustic.y-.04));
         let focus=(1.-smoothstep(.008,.057,filaments))*resolved*light*smoothstep(.1,1.2,path);
         let bed=floor_mat.base*(floor_mat.arm.r+.18*floor_mat.normal.y);
         var bottom=mix(bed*vec3f(1.24,1.32,1.41),vec3f(.46,.39,.265),.54*bed_info.a)*(.84+.76*focus);
         if(f.epic>0.){
-            let reef=textureSampleLevel(maps,linear_repeat,bed_uv/84.,19,log2(max(1.,footprint*12.2))).rgb;
-            let pools=smoothstep(.39,.7,noise(bed_uv/37.)+.32*(reef.b-.5))*(1.-.68*bed_info.a);
+            let reef=textureSampleLevel(maps,linear_repeat,bed_uv*(195./period),19,log2(max(1.,footprint*12.2))).rgb;
+            let pools=smoothstep(.39,.7,sea_noise(bed_uv,vec2f(443.))+.32*(reef.b-.5))*(1.-.68*bed_info.a);
             let kelp=vec3f(.032,.074,.035)*(.36+1.7*reef.b);
             bottom=mix(bottom*(.57+.86*reef.b),kelp,pools);
-            let rays=textureSampleLevel(ocean,linear_repeat,(bed_uv.yx+1.8*w)/38.,0.).zw-.5;
+            let rays=wave_sample(bed_uv.yx+1.8*w,431.,lod).zw;
             let network=1.-smoothstep(.007,.046,abs(rays.x+caustic.y));
             bottom*=1.+(network+.42*focus)*resolved*light*smoothstep(.12,1.8,path);
         }
@@ -433,30 +555,48 @@ fn sea_color(d:vec3f,dist:f32,water_point:vec3f,state:vec3f)->vec3f{
     let scatter=water*(.31*skylight(0.)+.69*light*f.light.rgb)*(1.-.46*jet);
     var col=mix(scatter,reflected.rgb,fresnel)*(1.-.42*shadow);
     let shine=saturate(dot(r,f.key.xyz));
-    let spread=1./(1.+2.4*min(12.,footprint*footprint)+1.8*sea);
+    let spread=1./(1.+min(18.,6.*footprint)+12.*rough_sea+1.8*sea);
     col+=headlight(water_point,n)*(.012+.05*water+.5*fresnel);
-    let glint=.094*pow(shine,57.)+.84*pow(shine,625.)+21.*spread*pow(shine,10240.*spread);
+    let glint=.047*pow(shine,57.)+.55*pow(shine,625.)+34.*spread*pow(shine,10240.*spread);
     col+=vec3f(1.,.89,.74)*f.light.rgb*glint*(1.-abs(reflected.a))*light;
     col=mix(col,surf_light(light),foam_cover);
     if(sea>0. && broad>0. && offshore>40.){
         // Whitecaps ride the steepest crests and drift downwind.
         let q=p+vec2f(3.,-5.)*f.eye.w*.6+w*30.;
-        let ridge=1.-abs(2.*noise(q*vec2f(.055,.17))-1.);
-        let group=smoothstep(.5,.78,noise(q*.031+7.));
+        let ridge=1.-abs(2.*sea_noise(q,vec2f(901.,2785.))-1.);
+        let group=smoothstep(.5,.78,sea_noise(q+226.,vec2f(508.)));
         let detail=1.-smoothstep(.8,6.,footprint);
-        let cap=sea*group*smoothstep(.84,.98,ridge)*broad;
+        let cap=sea*group*smoothstep(.84,.98,ridge)*broad*detail;
         if(cap>.01){
-            let froth=smoothstep(.36,.62,fbm(q*vec2f(.7,1.1)+f.eye.w*.4));
+            let froth=smoothstep(.36,.62,foam_noise(q+f.eye.w*.32));
             col=mix(col,surf_light(light)*.8,.7*cap*mix(.3,froth,detail));
         }
     }
     if(state.z>.005){
         let foam_uv=p+1.8*(c+w)+state.xy*.65;
-        let froth=fbm(foam_uv*1.25+f.eye.w*.55);
-        let bubbles=noise(foam_uv*6.7-f.eye.w*1.4);
-        let cover=saturate(state.z*(.32+1.1*smoothstep(.32,.73,froth*.72+bubbles*.28)));
+        let froth=foam_noise(foam_uv+f.eye.w*.44);
+        let bubbles=sea_noise(foam_uv-f.eye.w*.209,vec2f(109773.));
+        let cover=saturate(state.z*(.12+1.2*smoothstep(.31,.76,froth*.63+bubbles*.37)));
         let white=vec3f(.84,1.02,1.12)*(.32*skylight(0.)+.75*light*f.light.rgb)*(.6+.7*froth);
         col=mix(col,white,cover);
+    }
+    if(f.water.w>0. && f.impact.y==0.){
+        let delta=water_point-f.model[3].xyz;
+        let along=dot(delta,f.model[2].xyz);
+        let across=abs(dot(delta,f.model[0].xyz));
+        if(along>6. && along<38. && across<10.){
+            let tail=along-6.;
+            let reach=smoothstep(0.,4.,tail)*(1.-smoothstep(12.,32.,tail));
+            let uv=vec2f(across,along-f.eye.w*16.);
+            let grain=noise(uv*vec2f(7.,.73)+w*2.);
+            let wash=reach*f.water.w*smoothstep(.1,1.2,depth);
+            let radius=(across-1.04)/(.72+.12*tail);
+            let streak=exp(-radius*radius);
+            let fan=(across-1.-.32*tail)/(.65+.09*tail);
+            let spray=exp(-fan*fan)*smoothstep(.39,.74,grain);
+            col=mix(col,surf_light(light),wash*(.29*spray+.15*streak*grain));
+            col+=vec3f(1.,.39,.105)*streak*wash*(.06+.24*augmentation())*grain;
+        }
     }
     if(dist>12000.){col=mix(col,distant_sky(d),smoothstep(12000.,far_air,dist));}
     return col;
@@ -635,7 +775,7 @@ fn landscape(p:vec3f,n:vec3f,view:vec3f,dist:f32,beam:f32,px:vec3f,py:vec3f,habi
     let color=albedo*max(grain,vec3f(.12));
     var lit=color*(fill*mix(arm.r,1.,region.snow)+headlight(p,normal))+sun*sunlight_brdf(color,normal,view,rough,arm.b,nl);
     if(region.shore> -20. && p.y<2.6){
-        let wave=shore_wave(p.xz,0.);
+        let wave=shore_wave(p.xz,max(0.,region.shore));
         let wash=whitewater(p.xz,region.shore,wave,footprint);
         let glint=pow(1.-saturate(view.y),4.);
         let sheet=mix(lit*vec3f(.55,.91,.97),mist_light(),.13+.48*glint);
@@ -851,6 +991,10 @@ fn component(id:u32)->mat4x4f {
         normal=mix(n,vec3f(slope.x,n.y,slope.y),blend);
     }
     local.y-=subsidence(local.xz+offset);
+    let radius=distance(local.xz+offset,f.eye.xz);
+    if(radius>5550. && p.y> -124.){
+        local.y=mix(local.y,ridge_plane(local.xz+offset,128.),smoothstep(5550.,7050.,radius));
+    }
     let point=local+vec3f(offset.x,0.,offset.y);
     return Varyings(f.vp*vec4f(point,1),point,normal,c,local,c.rg,habitat_at(p.xz),vec3f(0));
 }
@@ -895,7 +1039,7 @@ fn shade(v:Varyings,dist:f32)->vec3f{
         }
         if((is_ship || f.impact.y>0.) && h<0.){
             let cell=v.world.xz-f.water.xy;
-            if(f.eye.y<0. || f.water.z==0. || any(cell<vec2f(0)) || any(cell>vec2f(f.water.w))){discard;}
+            if(f.eye.y<0. || f.water.z==0. || any(cell<vec2f(0)) || any(cell>vec2f(255.))){discard;}
         }
         if(dot(n,view)<0.){n=-n;}
         let beam=direct_light(v.world)*aircraft_shadow(v.world+.024*n)*carrier_shadow(v.world+.08*n);
@@ -1039,30 +1183,34 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             let r=length(q);
             let vane=cos(21.*atan2(q.x,q.y))*smoothstep(3.,9.,r/footprint);
             let ring=exp(-1700.*pow(abs(r-.45),2.))+.55*exp(-1300.*pow(abs(r-.262),2.));
-            let liner=.37+.13*vane+.12*cos(76.*r);
-            let metal=incandescence(f.look.w)*(liner+1.6*ring);
+            let liner=.12+.06*vane+.035*cos(76.*r);
+            let hot=incandescence(f.look.w);
+            let metal=hot*liner+vec3f(hot.r,.33*hot.r+.4*hot.g,.045*hot.r+.6*hot.b)*ring*(.68+.32*vane);
             let flame=vec3f(1.,.44,.105)*burn*2.2*(liner+1.16*ring);
             let core=metal+flame;
-            col=vec3f(.012,.015,.021)+core*(1.-smoothstep(.55,.7,r));
+            col=vec3f(.012,.015,.021)+core*(1.-smoothstep(.42,.59,r));
         }
         if(finish==4.){
             let rib=.5+.5*cos(48.*atan2(q.x,q.y))*(1.-smoothstep(.035,.105,footprint));
             let ring=.68+.2*rib+.12*cos(59.*p.z);
             let exit=smoothstep(6.1,7.,p.z);
-            col=ring*(vec3f(.034,.039,.053)*exit+incandescence(f.look.w*mix(.94,.78,exit))
-                +vec3f(1.,.219,.041)*burn*(.7-.3*exit));
+            col=ring*(vec3f(.034,.039,.053)*exit+incandescence(f.look.w*mix(.84,.52,exit))
+                +vec3f(1.,.31,.06)*burn*(.64-.57*exit));
         }
-        if(finish==8.){col+=.7*incandescence(f.look.w*.97);}
-        if(finish==9.){col+=incandescence(f.look.w*mix(.4,.62,smoothstep(6.3,6.97,p.z)));}
+        if(finish==8.){col+=.28*incandescence(f.look.w*.81);}
+        if(finish==9.){col+=incandescence(f.look.w*mix(.42,.32,smoothstep(6.3,6.97,p.z)));}
         if(!is_ship && !bandit && finish>=0. && f.impact.y>0.){
             if(finish==5. || finish==7.){col=vec3f(.01);}
             col*=1.-.82*smoothstep(0.,.6,f.impact.x)*f.impact.w*(1.-.65*f.impact.z);
         }
     }else{
-        if(h<0. || tile_fade(v.world.xz)>=1.){discard;}
-        let ground_light=direct_light(v.world)*aircraft_shadow(v.world);
+        let radius=distance(f.eye.xz,v.world.xz);
+        if(radius>=7440. || h< -100. || (h<0. && radius<4800.)){discard;}
         let field=v.world.xz+f.region-vec2f(f.field.x,0.);
         let edge=max(abs(field.x)-208.,abs(field.y)-f.field.y-84.);
+        let blend=smoothstep(1600.,3650.,dist/f.scenery_scale)*smoothstep(0.,46.,edge);
+        if(blend>=1. || h<0.){return ridge_light(v.world,radius,max(length(px),length(py)));}
+        let ground_light=direct_light(v.world)*aircraft_shadow(v.world);
         var paved=0.;
         if(edge<=0.){
             let field_color=airfield(field,view,ground_light,px,py);
@@ -1079,7 +1227,9 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             let wet=wet_ground(col,v.world,n,view,footprint,paved);
             col=mix(wet,col,smoothstep(1500.,2500.,dist));
         }
-        col=mix(col,mist_light(),smoothstep(4900.,7700.,distance(f.eye.xz,v.world.xz))*.44);
+        if(blend>0.){
+            col=mix(col,ridge_light(v.world,radius,max(length(px),length(py))),blend);
+        }
     }
     if(f.impact.y>0. && f.impact.z==0.){
         col=impact_light(col,v.world-f.model[3].xyz,n);
@@ -1105,6 +1255,7 @@ fn shade(v:Varyings,dist:f32)->vec3f{
     return col;
 }
 @fragment fn reflection(v:Varyings)->@location(0) vec4f{
+    if(v.world.y<0.){discard;}
     let dist=distance(v.world,f.eye.xyz);
     let behind=dist*v.world.y/max(.1,v.world.y-f.eye.y);
     let fog=1.-exp(-behind*.000113);
@@ -1116,11 +1267,6 @@ fn shade(v:Varyings,dist:f32)->vec3f{
 @fragment fn surface(v:Varyings)->ScenePixel{
     let dist=distance(v.world,f.eye.xyz);
     let rgb=composite(shade(v,dist),v.clip.xy/vec2f(f.right.w,f.up.w),dist);
-    var color=vec4f(rgb,0.);
-    let fade=tile_fade(v.world.xz);
-    if(fade>0.){
-        let behind=background(Ray(v.clip,v.world-f.eye.xyz));
-        color=mix(color,behind.radiance,fade);
-    }
+    let color=vec4f(rgb,0.);
     return ScenePixel(color,select(1.,-1.,v.color.a>0. && v.params.x>=0. && v.params.x<10.)/v.clip.w);
 }

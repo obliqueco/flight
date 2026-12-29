@@ -35,8 +35,9 @@ fn ripples(p:vec2f,footprint:f32)->vec2f{
     if(detail<=0.){return vec2f(0.);}
     var slope=vec2f(0.);
     for(var i=0;i<3;i++){
-        let q=p*(1.7+.6*f32(i))+f32(i)*vec2f(17.3,9.1);
-        let cell=floor(q);
+        let count=round((1.7+.6*f32(i))*period);
+        let q=p*(count/period)+f32(i)*vec2f(17.3,9.1);
+        let cell=floor(q)-floor(q/count)*count;
         let beat=f.eye.w*1.6+hash(cell)*7.;
         let turn=floor(beat);
         let age=fract(beat);

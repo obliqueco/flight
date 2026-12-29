@@ -1,11 +1,15 @@
+use crate::storm::{BLEND, ROWS};
 use wgpu::{util::DeviceExt, *};
 
 const NOISE: u32 = 128;
-const LIGHT: u32 = 256;
+const LIGHT: u32 = ROWS * 8;
+const LAYERS: u32 = 48;
 pub const VIEW: (u32, u32) = (1152, 648);
 
 pub struct Weather {
+    snapshot: (ComputePipeline, BindGroup),
     bake: (ComputePipeline, BindGroup),
+    blend: (ComputePipeline, BindGroup),
     march: ComputePipeline,
     reproject: ComputePipeline,
     inputs: [[BindGroup; 2]; 2],
@@ -23,6 +27,7 @@ impl Weather {
         sampler: &Sampler,
         relief: &TextureView,
         coverage: &TextureView,
+        elevation: &TextureView,
     ) -> Self {
         let volume = |label, width, height, depth_or_array_layers, format| {
             device
@@ -53,7 +58,7 @@ impl Weather {
             "Sun transmittance",
             LIGHT,
             LIGHT,
-            48,
+            LAYERS,
             TextureFormat::Rgba8Unorm,
         );
         let scattering = [0, 1].map(|_| {
@@ -90,19 +95,36 @@ impl Weather {
             resource: BindingResource::Sampler(sampler),
         };
         let (noise, output) = compute("weather_noise", &[texture(7, &field)]);
-        let (light, density) = compute(
+        let strips = device.create_buffer(&BufferDescriptor {
+            label: Some("Cloud strip transitions"),
+            size: u64::from(LIGHT * 8 * BLEND * LAYERS * 8),
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let frame = BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
+        };
+        let history = BindGroupEntry {
+            binding: 44,
+            resource: strips.as_entire_binding(),
+        };
+        let snapshot = compute(
+            "snapshot_clouds",
+            &[frame.clone(), texture(10, &sunlight), history.clone()],
+        );
+        let bake = compute(
             "sunlight_volume",
             &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                },
+                frame.clone(),
                 linear.clone(),
                 texture(8, &field),
                 texture(9, &sunlight),
                 texture(40, coverage),
+                history.clone(),
             ],
         );
+        let blend = compute("blend_clouds", &[frame, texture(9, &sunlight), history]);
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
@@ -142,6 +164,7 @@ impl Weather {
                     resource: rainbow.as_entire_binding(),
                 },
                 texture(40, coverage),
+                texture(20, elevation),
                 texture(27, &scattering[1 - i]),
             ];
             [&march, &reproject].map(|pipeline| {
@@ -154,7 +177,9 @@ impl Weather {
             })
         });
         Self {
-            bake: (light, density),
+            snapshot,
+            bake,
+            blend,
             march,
             reproject,
             inputs,
@@ -166,10 +191,21 @@ impl Weather {
 
     /// Rebuild rows of the sunlight volume for the current cloud cover, from
     /// the row in the uniforms.
-    pub fn rebuild(&self, pass: &mut ComputePass<'_>, rows: u32) {
-        pass.set_pipeline(&self.bake.0);
-        pass.set_bind_group(0, &self.bake.1, &[]);
-        pass.dispatch_workgroups(LIGHT / 8, rows, 1);
+    pub fn rebuild(&self, pass: &mut ComputePass<'_>, rows: u32, blending: u32) {
+        let mut dispatch = |(pipeline, group): &(ComputePipeline, BindGroup), count, layers| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(LIGHT / 8, count, layers);
+        };
+        if rows == 1 {
+            dispatch(&self.snapshot, 1, LAYERS);
+        }
+        if rows > 0 {
+            dispatch(&self.bake, rows, 1);
+        }
+        if blending != 0 {
+            dispatch(&self.blend, BLEND, LAYERS);
+        }
     }
 
     pub fn integrate(

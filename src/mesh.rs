@@ -711,7 +711,7 @@ impl Mesh {
         let scale = if mirror {
             (focal_pixels / 1150.).clamp(0.42, 0.85)
         } else {
-            (focal_pixels / 880.).clamp(0.86, 1.32)
+            (focal_pixels / 790.).clamp(1.08, 1.45).max(eye.y / 6500.)
         };
         for tile in &mut self.tiles {
             if let Some((level, id)) = tile.visible(frustum, eye, scale, mirror) {

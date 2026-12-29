@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     devicePixelRatio,
     innerHeight,
     innerWidth,
   } from "svelte/reactivity/window";
-  import { SvelteSet } from "svelte/reactivity";
+  import { MediaQuery, SvelteSet } from "svelte/reactivity";
   import {
     Aperture,
     Volume2,
@@ -82,6 +82,7 @@
   let studio = $state<PhotoMode>();
   let capture = $state.raw<{ width: number; height: number }>();
   const output = $derived(capture ?? resolution);
+  const hdr = new MediaQuery("(dynamic-range: high)");
   const cameras = ["Chase", "Nose", "Flyby", "Wake", "Gear", "Wide"];
   const wideCamera = cameras.indexOf("Wide");
   const keys = new SvelteSet<string>();
@@ -260,7 +261,7 @@
   });
   $effect(() => {
     if (!ready || !sim) return;
-    sim.resize(output.width, output.height);
+    sim.resize(output.width, output.height, !capture && hdr.current);
     sim.setRenderScale(capture ? 1 : pacing.scale, pacing.highRefresh);
     pacing.restart();
     dirty = true;
@@ -273,6 +274,10 @@
   }
   $effect(() => {
     if (!ready) return;
+    if (!untrack(() => menu)) {
+      sky.transitionTo(settings.weather);
+      return;
+    }
     sky.choose(settings.weather, sim?.stormCell());
     applyWeather(true);
     audio.resetWeather();
@@ -805,7 +810,13 @@
         ],
       );
       if (disposed) return;
-      sim = await start(canvas, materials, jetMaterials, ...shipMaterials);
+      sim = await start(
+        canvas,
+        hdr.current,
+        materials,
+        jetMaterials,
+        ...shipMaterials,
+      );
       if (disposed) {
         sim.free();
         return;

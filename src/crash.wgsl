@@ -127,6 +127,14 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
     }
     let q=vec3f(uv*vec2f(.24,.29)-vec2f(0,age*.14),age*.08)+seed*9.7;
     let a=textureSampleLevel(shapes,linear_repeat,q,0.);
+    if(kind==17.){
+        let fine=textureSampleLevel(shapes,linear_repeat,q*vec3f(8.,3.,2.)+.14*a.gbr,0.);
+        let grain=dot(a.rgb-.5,vec3f(.53,.78,.46))+.75*(fine.g-.5);
+        let body=1.-smoothstep(.03,1.,r2+grain);
+        let edge=(1.-smoothstep(.58,1.,r2))*smoothstep(.02,.68,v.height);
+        let mist=mix(vec3f(.38,.49,.58),vec3f(1.28,1.36,1.42),saturate(.57+.24*uv.y+grain));
+        return vec4f(mist*murk(),opacity*edge*body);
+    }
     let b=textureSampleLevel(shapes,linear_repeat,q*2.54+.19*a.brg,0.);
     let c=textureSampleLevel(shapes,linear_repeat,q*7.2+.17*b.gbr,0.);
     let d=textureSampleLevel(shapes,linear_repeat,q*16.3,0.);
@@ -135,11 +143,10 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
     let density=(1.-smoothstep(.08,1.,edge))*(1.-smoothstep(.72,1.,r2));
     let light=clamp(.6+.26*uv.y+grain+.38*(a.r-.5),.05,1.);
     // Airborne soot and atomized fluid scatter daylight without emitting light.
-    if(kind==16. || kind==17.){
+    if(kind==16.){
         let soot=mix(vec3f(.006,.007,.009),vec3f(.073,.079,.086),light*light);
-        let mist=mix(vec3f(.21,.24,.27),vec3f(.63,.68,.71),light);
         let body=(1.-smoothstep(.06,1.,r2+.52*grain))*(1.-smoothstep(.68,1.,r2));
-        return vec4f(select(soot,mist,kind==17.)*murk(),opacity*(1.-exp(-body*select(2.1,1.48,kind==17.))));
+        return vec4f(soot*murk(),opacity*(1.-exp(-body*2.1)));
     }
     if(kind==14.){
         let soot=mix(vec3f(.009,.012,.018),vec3f(.18,.169,.16),light*light);

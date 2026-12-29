@@ -16,6 +16,8 @@ A browser flight simulator built with WebGPU and JSBSim. Launch from a carrier, 
 
 Use Node.js 24, stable Rust and a browser with WebGPU enabled.
 
+Flight automatically enables HDR when the display reports high dynamic range and the browser supports extended WebGPU tone mapping. Moving the window to an SDR display restores standard output. Photo mode previews follow the display; PNG exports remain SDR.
+
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.131 --locked
