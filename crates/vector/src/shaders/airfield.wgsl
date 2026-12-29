@@ -95,6 +95,8 @@ fn fillet(a:f32,b:f32,r:f32)->f32{
     return min(a,b)-.25*overlap*overlap/r;
 }
 
+const runway_half_width=43.;
+
 fn pavement_distance(p:vec2f)->f32{
     let z=abs(p.y);
     let route=turnout(p);
@@ -102,11 +104,32 @@ fn pavement_distance(p:vec2f)->f32{
     let apron=apron_distance(p);
     let ramp=max(abs(route.x)-12.,max(abs(p.x-61.)-52.,abs(z-875.)-250.));
     let crossing=max(abs(p.x-61.)-61.,z-13.);
-    let strip=-fillet(43.-abs(p.x),f.scene.field.y+76.-z,30.);
+    let strip=-fillet(runway_half_width-abs(p.x),f.scene.field.y+76.-z,30.);
     let link=min(crossing,ramp);
     let spine=fillet(taxi,apron,26.);
     let joined=fillet(strip,spine,36.*smoothstep(1940.,1990.,z)+1.);
     return min(fillet(joined,link,24.),service_lane(p));
+}
+
+fn pavement_coverage(p:vec2f,verge:f32,px:vec2f,py:vec2f,footprint:f32)->f32{
+    let aa=clamp(.48*footprint,.12,2.5);
+    let local=1.-smoothstep(-aa,aa,verge);
+    if(footprint<=3.){return local;}
+    let axis=select(px,py,dot(px,px)<dot(py,py))*min(.5,60./footprint);
+    let ends=vec2f(pavement_distance(p-axis),pavement_distance(p+axis));
+    let slope=abs(ends-verge);
+    let width=clamp(2.*max(slope.x,slope.y),aa,60.);
+    let coverage=1.-smoothstep(vec3f(-width),vec3f(width),vec3f(ends,verge));
+    return mix(local,dot(coverage,vec3f(.25,.25,.5)),smoothstep(3.,8.,footprint));
+}
+
+fn wet_pavement(color:vec3f,view:vec3f,footprint:f32,paved:f32,water:f32)->vec3f{
+    let damp=color*mix(vec3f(1.),vec3f(.61,.64,.69),water*(.56+.44*paved));
+    let rough=mix(.17,.38,smoothstep(3.,48.,footprint));
+    let sky=environment_light(vec3f(-view.x,abs(view.y),-view.z),rough);
+    let fresnel=.02+.98*pow(1.-saturate(view.y),5.);
+    let film=.32*water*(1.+water*water)/(1.+.008*footprint);
+    return mix(damp,sky,fresnel*film*paved);
 }
 
 fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f,wet:f32)->vec4f{
@@ -130,10 +153,10 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f,wet:f32)->vec4f{
     var route=vec2f(1e4);
     let bend=z>=2000. && p.x>=0.;
     let ramp=z>660. && z<1100. && p.x>1.;
-    if(bend || ramp || (p.x>28. && p.x<=43.)){
+    if(bend || ramp || (p.x>28. && p.x<=runway_half_width)){
         route=turnout(p);
     }
-    let taxiway=!road && (p.x>43. || (p.x>28. && (z<16. || any(abs(route)<vec2f(14.)))));
+    let taxiway=!road && (p.x>runway_half_width || (p.x>28. && (z<16. || any(abs(route)<vec2f(14.)))));
     let runway=x<36. && end>=0.;
     var lights=vec3f(0);
     var film=wet;

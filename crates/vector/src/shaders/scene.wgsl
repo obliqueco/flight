@@ -87,18 +87,23 @@ fn shade_ground(v:Ground,dist:f32)->vec3f{
     if(radius>=7440. || h< -100. || (h<0. && radius<4800.)){discard;}
     let field=v.world.xz+f.region-vec2f(f.scene.field.x,0.);
     let edge=max(abs(field.x)-208.,abs(field.y)-f.scene.field.y-84.);
+    let unresolved=smoothstep(2.,10.,footprint);
+    var pavement=field;
     var verge=100.;
-    if(abs(field.x)<39. && abs(field.y)<f.scene.field.y+40.){
+    var paved=0.;
+    if(footprint<=3. && abs(field.x)<runway_half_width-4. && abs(field.y)<f.scene.field.y+40.){
         verge=-4.;
+        paved=1.;
     }else if(edge<100.){
-        verge=pavement_distance(field)+.36*(noise(field*.51)-.5);
+        let jitter=f.temporal.yz*vec2f(f.right.w,f.up.w)*vec2f(.5,-.5);
+        pavement-=(px.xz*jitter.x+py.xz*jitter.y)*unresolved*min(1.,runway_half_width/footprint);
+        verge=pavement_distance(pavement)+.36*(noise(pavement*.51)-.5)*(1.-unresolved);
+        paved=pavement_coverage(pavement,verge,px.xz,py.xz,footprint);
     }
     let blend=smoothstep(1600.,3650.,dist/f.scenery_scale)*smoothstep(8.,96.,verge);
     if(blend>=1. || h<0.){return ridge_light(v.world,radius,max(length(px),length(py)));}
     var ground_light=direct_light(v.world);
     if(ground_light>0.){ground_light*=subject_shadow(v.world)*airfield_shadow(field);}
-    let aa=clamp(.48*footprint,.12,2.5);
-    let paved=1.-smoothstep(-aa,aa,verge);
     var rain=surface_rain(v.world.xz);
     if(paved<1.){
         col=landscape(p,n,view,dist,ground_light,px,py,v.habitat,v.horizon);
@@ -111,12 +116,15 @@ fn shade_ground(v:Ground,dist:f32)->vec3f{
         }
     }
     if(paved>0.){
-        let asphalt=airfield(field,view,ground_light,px,py,rain.x);
+        let asphalt=airfield(pavement,view,ground_light,px,py,rain.x);
         col=mix(col,asphalt.rgb,paved);
         rain.x=mix(rain.x,asphalt.a,paved);
     }
-    if(f.sky.z>0. && f.eye.y>=0. && dist<2500.){
-        let wet=wet_ground(col,v.world,n,view,footprint,paved,rain);
+    if(rain.x>0. && f.eye.y>=0. && dist<2500.){
+        let fade=unresolved*smoothstep(0.,.1,paved);
+        var wet=col;
+        if(fade<1.){wet=wet_ground(col,v.world,n,view,footprint,paved,rain);}
+        if(fade>0.){wet=mix(wet,wet_pavement(col,view,footprint,paved,rain.x),fade);}
         col=mix(wet,col,smoothstep(1500.,2500.,dist));
     }
     col*=yard_contact(field);
