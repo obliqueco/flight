@@ -99,7 +99,8 @@ impl Airshow {
         *combat = Combat::default();
         let outward = carrier::rotate(Vec3::X) * MOUNTS[pass as usize].x.signum();
         let heading = show.forward.x.atan2(-show.forward.z);
-        let bearing = heading + (roll() - 0.5) * 0.52;
+        let low = seed.count_ones().is_multiple_of(2);
+        let bearing = heading + (roll() - 0.5) * if low { 0.025 } else { 0.52 };
         let axis = Vec3::new(bearing.sin(), 0., -bearing.cos());
         let center = (show.eye + outward * (140. + 310. * roll()) - axis * (380. + 510. * roll()))
             .with_y(250. + 380. * roll());
@@ -112,14 +113,36 @@ impl Airshow {
         } else {
             330. + separation * 660.
         };
-        let angle = offset_angle * if crossing { 0.45 } else { 1.3 };
+        let angle = offset_angle
+            * if low {
+                0.035
+            } else if crossing {
+                0.45
+            } else {
+                1.3
+            };
         for id in 0..2 {
             let sign = if id == first { 1. } else { -1. };
             let offset = axis * (sign * gap * 0.5) + outward * ((roll() - 0.5) * 240.);
-            let position = center + offset + Vec3::Y * ((roll() - 0.5) * 145.);
+            let mut position = center + offset + Vec3::Y * ((roll() - 0.5) * 145.);
+            if low {
+                let along = if crossing {
+                    sign * gap * 0.5
+                } else if id == first {
+                    -175.
+                } else {
+                    -175. - gap
+                };
+                let lane = if id == first { 51. } else { 104. };
+                position = (show.eye + outward * lane + axis * along).with_y(if id == first {
+                    11. + separation * 6.
+                } else {
+                    29. + separation * 12.
+                });
+            }
             let course = bearing
                 + sign * angle
-                + (roll() - 0.5) * 0.22
+                + (roll() - 0.5) * if low { 0.025 } else { 0.22 }
                 + if crossing && id == first {
                     std::f32::consts::PI
                 } else {
@@ -320,6 +343,21 @@ impl Airshow {
         } else {
             lead.normalize()
         };
+        let mut focus = 0.;
+        let mut subject = lead;
+        if self.dogfight {
+            let other = combat.fighters[1].position(fraction) - self.eye;
+            let separation = lead.normalize().dot(other.normalize());
+            let blend = ((0.62 - separation) / 0.56).clamp(0., 1.);
+            focus = blend * blend * (3. - 2. * blend);
+            if other.length_squared() < lead.length_squared() {
+                subject = other;
+            }
+            view.look = view
+                .look
+                .lerp(subject.normalize(), focus)
+                .normalize_or(self.forward);
+        }
         view.right = view.look.cross(Vec3::Y).normalize_or(self.forward);
         view.up = view.right.cross(view.look);
         if group {
@@ -330,6 +368,10 @@ impl Airshow {
                     1.28 * horizontal.max(vertical) / ray.dot(view.look).max(1.)
                 })
                 .fold(if self.dogfight { 0.018 } else { 0.045 }, f32::max);
+            if self.dogfight {
+                let close = (32. / subject.length()).hypot(0.045).min(0.93);
+                view.tan = view.tan.min(0.93) * (1. - focus) + close * focus;
+            }
         } else {
             let span = [25., 40., 51.][combat.fighters.len() - 1] / aspect.min(1.85);
             view.tan = (span / lead.length()).hypot(0.045_f32.min(38. / lead.length()));
@@ -366,6 +408,44 @@ mod tests {
     use strata_engine::math::{Vec2, Vec3Swizzles};
 
     static SEA: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
+
+    #[test]
+    fn duels_skim_water_beside_the_carrier_without_clipping() {
+        let mut close = 0;
+        let mut nearest = f32::INFINITY;
+        let mut lowest = f32::INFINITY;
+        let mut jump = 0_f32;
+        for seed in 1u32..=40 {
+            let mut weapons = Weapons::default();
+            let mut show = Airshow::duel(&mut weapons.combat, seed.wrapping_mul(0x9e3779b9));
+            let mut skim = false;
+            for _ in 0..120 * 45 {
+                let dt = 1. / 120.;
+                if show.step(&mut weapons.combat, dt, &SEA, Vec3::ZERO) {
+                    break;
+                }
+                show.ordnance(&mut weapons, Vec3::new(-5., -1., 0.), dt, &SEA, Vec3::ZERO);
+                for bot in &weapons.combat.fighters {
+                    if bot.health <= 0. {
+                        continue;
+                    }
+                    let p = bot.jet.position;
+                    let height = p.y - super::super::surface(p, &SEA);
+                    jump = jump.max((p.y - bot.previous.position.y).abs());
+                    assert!(height >= 7.99);
+                    if p.y < carrier::DECK {
+                        let distance = p.distance(show.eye);
+                        nearest = nearest.min(distance);
+                        lowest = lowest.min(p.y);
+                        skim |= distance < 100.;
+                    }
+                }
+            }
+            close += usize::from(skim);
+        }
+        println!("close {close} nearest {nearest} lowest {lowest} max vertical step {jump}");
+        assert!(close >= 10 && jump < 3.);
+    }
 
     #[test]
     fn display_keeps_the_formation_in_frame_and_clear_of_the_deck() {

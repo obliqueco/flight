@@ -435,19 +435,22 @@ impl<R: Renderer> Game<R> {
                 wind,
             );
             self.advance_lens(DT);
-            let mut jets = weapons::Airshow::jets(&self.weapons.combat);
-            let (pos, velocity) = jets.next().unwrap();
+            let (pos, velocity) = weapons::Airshow::jets(&self.weapons.combat)
+                .min_by(|a, b| a.0.y.total_cmp(&b.0.y))
+                .unwrap();
             let clearance = self.spray.over_water(pos, &self.track, &self.terrain);
             let pressure = self
                 .ripples
                 .flyby(DT, clearance, velocity, 90000., &self.terrain);
             if pressure > 0. {
                 self.spray.flyby(pos, velocity, pressure);
-                for (pos, velocity) in jets {
-                    let clearance = self.spray.over_water(pos, &self.track, &self.terrain);
-                    let pressure =
-                        crate::water::pressure(clearance, velocity, 90000., &self.terrain);
-                    self.spray.flyby(pos, velocity, pressure);
+                for (other, airspeed) in weapons::Airshow::jets(&self.weapons.combat) {
+                    if other != pos && other.y < 48. {
+                        let clearance = self.spray.over_water(other, &self.track, &self.terrain);
+                        let pressure =
+                            crate::water::pressure(clearance, airspeed, 90000., &self.terrain);
+                        self.spray.flyby(other, airspeed, pressure);
+                    }
                 }
             }
         }

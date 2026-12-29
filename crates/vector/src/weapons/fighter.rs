@@ -340,18 +340,29 @@ impl Fighter {
     fn clearance(&self, turn: f32, terrain: &Terrain) -> f32 {
         let mut pitch: f32 = -0.68;
         let speed = self.jet.pose.airspeed;
+        let duel = self.countermeasures.is_some();
         let samples = if self.low_pass { 4 } else { 16 };
+        let deck = super::deck(0);
+        let starboard = carrier::rotate(Vec3::X);
+        let bow = carrier::rotate(Vec3::NEG_Z);
         for i in 1..=samples {
             let t = i as f32 * 0.42;
             let range = speed * t;
             let direction = orientation(self.heading + 0.5 * turn * t, 0., 0.);
             let p = self.jet.position + direction * Vec3::NEG_Z * range;
-            let margin = if self.low_pass {
+            let ground = surface(p, terrain);
+            let ship = p - deck;
+            let near_deck = duel && ship.dot(starboard).abs() < 62. && ship.dot(bow).abs() < 225.;
+            let margin = if near_deck {
+                95. + speed * (-self.pitch).max(0.)
+            } else if duel && ground == 0. {
+                9. + speed * (-self.pitch).max(0.).powi(2) / 0.85
+            } else if self.low_pass {
                 4. + 1.5 * t
             } else {
                 135. + 13. * t + speed * (-self.pitch).max(0.) * 1.25
             };
-            let rise = surface(p, terrain) + margin - self.jet.position.y;
+            let rise = ground + margin - self.jet.position.y;
             pitch = pitch.max(rise.atan2(range));
         }
         pitch
@@ -416,7 +427,7 @@ impl Fighter {
             self.blocked = 0.;
         }
         let tighten = self.blocked > 1.5 + self.initiative * 2.;
-        let disengage = duel && self.blocked > 2. && self.extend_first && range < 1350.;
+        let disengage = duel && self.blocked > 1.7 && self.extend_first && range < 1350.;
         if tighten {
             desired.y = if self.jet.pose.airspeed > 195. {
                 0.4
@@ -445,9 +456,26 @@ impl Fighter {
         } else {
             self.defensive_climb = 0.;
         }
-        if duel && self.jet.position.y > 850. && self.defensive_climb == 0. {
-            let descent = ((self.jet.position.y - 850.) / 500.).min(0.35);
-            desired.y = desired.y.min(0.22 - descent);
+        if duel && self.defensive_climb == 0. {
+            let home = super::deck(0) - self.jet.position;
+            let distance = home.with_y(0.).length();
+            let pull = ((distance - 1850.) / 1250.).clamp(0., 0.85);
+            desired = desired.lerp(home.with_y(0.).normalize_or_zero(), pull);
+            if self.jet.position.y > 850. {
+                let descent = ((self.jet.position.y - 850.) / 500.).min(0.35);
+                desired.y = desired.y.min(0.22 - descent);
+            }
+            if on_tail && self.reversal == 0. {
+                desired.y = ((16. - self.jet.position.y) / 380.).clamp(-0.36, 0.05);
+            }
+            if self.jet.position.y < carrier::DECK && distance < 470. {
+                let bow = carrier::rotate(Vec3::NEG_Z);
+                let alignment = nose.dot(bow);
+                if alignment.abs() > 0.92 {
+                    let lane = bow * alignment.signum();
+                    desired = lane.with_y(((13. - self.jet.position.y) / 170.).clamp(-0.06, 0.06));
+                }
+            }
         }
         let mut clear = true;
         let mut avoiding = false;
@@ -544,8 +572,15 @@ impl Fighter {
             airspeed: speed,
         };
         self.jet.position += self.jet.pose.velocity * dt;
-        let minimum =
-            surface(self.jet.position, fight.terrain) + if self.low_pass { 5. } else { 65. };
+        let ground = surface(self.jet.position, fight.terrain);
+        let minimum = ground
+            + if self.low_pass {
+                5.
+            } else if duel && ground == 0. {
+                8.
+            } else {
+                65.
+            };
         if self.jet.position.y < minimum {
             self.jet.position.y = minimum;
             self.pitch = self.pitch.max(0.35);
