@@ -6,22 +6,24 @@ use glam::Vec2;
 #[cfg(test)]
 use glam::Vec3;
 
-const SPACING: f32 = 8.5;
+const SPACING: f32 = 7.8;
 pub const REACH: f32 = 2450.;
 #[cfg(target_arch = "wasm32")]
 pub const CANOPY_SIZE: u32 = 4096;
 
 #[cfg(target_arch = "wasm32")]
-pub fn canopy_map(trees: &[Instance]) -> Vec<u8> {
+pub fn canopy_map(trees: &[Instance], terrain: &Terrain) -> Vec<u8> {
     let size = CANOPY_SIZE as usize;
     let cell = crate::world::PERIOD / size as f32;
     let mut field = Vec::with_capacity(size * size * 4 / 3);
     field.resize(size * size, 0u8);
-    for &[x, _, z, _] in trees {
+    for &[x, y, z, _] in trees {
         let p = Vec2::new(x, z) / cell + (size as f32 * 0.5 - 0.5);
         let center = p.round().as_ivec2();
         let seed = x.to_bits().wrapping_mul(1664525) ^ z.to_bits().wrapping_mul(1013904223);
-        let height = 6. + 12. * (seed >> 16) as f32 / 65536.;
+        let woods = ecology::Habitat::at(terrain, Vec2::new(x, z), y).woodland;
+        let height = (3. + 15. * (seed >> 16) as f32 / 65536.)
+            * (0.38 + 0.62 * smoothstep(0.05, 0.42, woods));
         let radius = (1.7 + height * 0.28) / cell;
         for j in center.y - 2..=center.y + 2 {
             for i in center.x - 2..=center.x + 2 {
@@ -57,7 +59,8 @@ pub fn density(distance: f32) -> f32 {
 
 pub fn plant(terrain: &Terrain) -> (Vec<Instance>, Vec<Grove>) {
     ecology::scatter(terrain, (TILE / SPACING) as u32, 12. ..620., |region, _| {
-        region.woodland
+        let scrub = smoothstep(0.37, 0.52, region.patch) * (1. - region.woodland);
+        region.woodland + 0.11 * scrub * smoothstep(0.68, 0.91, region.up)
     })
 }
 

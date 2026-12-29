@@ -44,7 +44,8 @@ const WEATHER: usize = CATAPULT + 4;
 const DAYLIGHT: usize = WEATHER + storm::UNIFORMS;
 const GRADING: usize = DAYLIGHT + daylight::UNIFORMS;
 const SHIP_LIGHT: usize = GRADING + 12;
-const UNIFORMS: usize = SHIP_LIGHT + 12;
+const SCARS: usize = SHIP_LIGHT + 12;
+const UNIFORMS: usize = SCARS + crash::SCAR_UNIFORMS;
 
 struct MirrorFrame {
     eye: Vec3,
@@ -193,6 +194,7 @@ pub struct Engine {
     mirror_depth: TextureView,
     reflected: Buffer,
     terrain: Terrain,
+    scatterers: crate::acoustics::Objects,
     uniform: Buffer,
     mesh: Mesh,
     rig: Rig,
@@ -757,6 +759,7 @@ pub async fn start(
                 sample.clone(),
                 field.clone(),
                 textures.clone(),
+                relief.clone(),
             ],
         );
         (program, group)
@@ -891,7 +894,7 @@ pub async fn start(
     let canopy = map_texture(
         &device,
         &queue,
-        &forest::canopy_map(&trees.0),
+        &forest::canopy_map(&trees.0, &terrain),
         (forest::CANOPY_SIZE, forest::CANOPY_SIZE),
         1,
         forest::CANOPY_SIZE.ilog2() + 1,
@@ -1088,6 +1091,8 @@ pub async fn start(
             ],
         )
     });
+    let rocks = rocks::scatter(&terrain);
+    let scatterers = crate::acoustics::Objects::new(&trees.0, &rocks.0);
     let scenery = [
         make_scenery(
             "tree",
@@ -1099,7 +1104,7 @@ pub async fn start(
         make_scenery(
             "rock",
             "rocks",
-            rocks::scatter(&terrain),
+            rocks,
             rocks::density,
             &[textures, shadow_map, comparison, precipitation],
         ),
@@ -1180,6 +1185,7 @@ pub async fn start(
         mirror_depth,
         reflected,
         terrain,
+        scatterers,
         uniform,
         mesh,
         rig: Rig::default(),
@@ -1417,9 +1423,11 @@ impl Engine {
         peak_rain: f32,
         drift_east: f32,
         drift_north: f32,
+        cell_share: f32,
     ) {
         self.storm.convection = convection;
         self.storm.peak_rain = peak_rain;
+        self.storm.cell_share = cell_share;
         self.storm.steering = Vec2::new(drift_east, -drift_north);
     }
 
@@ -1460,15 +1468,27 @@ impl Engine {
     }
 
     /// Lightning, in radians clockwise from the direction of flight.
-    pub fn strike(&mut self, offset: f32, distance: f32) {
+    pub fn strike(&mut self, offset: f32, distance: f32, audio: bool) -> Vec<f32> {
         let ahead = self.rig.pose().body * Vec3::NEG_Z;
         let bearing = ahead.x.atan2(-ahead.z) + offset;
-        self.storm.strike(
+        let source = self.storm.strike(
             self.track.pos,
             Vec2::new(bearing.sin(), -bearing.cos()) * distance,
             &self.terrain,
             self.track.sector,
         );
+        if !audio {
+            return Vec::new();
+        }
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        self.scatterers
+            .point(
+                &self.camera(aspect, 1.),
+                &self.terrain,
+                weapons::origin(&self.track),
+                Some(source),
+            )
+            .to_vec()
     }
 
     #[wasm_bindgen(js_name = setArmed)]
@@ -1503,7 +1523,7 @@ impl Engine {
     }
 
     #[wasm_bindgen(js_name = showcaseFrame)]
-    pub fn showcase_frame(&mut self, elapsed: f64) -> Vec<f32> {
+    pub fn showcase_frame(&mut self, elapsed: f64, audio: bool) -> Vec<f32> {
         const DT: f32 = 1. / 120.;
         self.show_ticks += elapsed * 120.;
         let wind = Vec3::new(self.wind.x, 0., self.wind.y);
@@ -1537,12 +1557,23 @@ impl Engine {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let fraction = self.show_ticks as f32;
         let camera = self.camera(aspect, fraction);
-        self.draw(camera, &[0.; 6], fraction, None);
-        self.airshow
+        let mut cues = self
+            .airshow
             .as_ref()
             .unwrap()
             .sound(&self.weapons.combat)
-            .to_vec()
+            .to_vec();
+        if audio {
+            let lead = weapons::Airshow::jets(&self.weapons.combat)
+                .next()
+                .map(|(p, _)| p);
+            cues.extend(
+                self.scatterers
+                    .point(&camera, &self.terrain, Vec3::ZERO, lead),
+            );
+        }
+        self.draw(camera, &[0.; 6], fraction, None);
+        cues
     }
 
     #[wasm_bindgen(js_name = nextStation)]
@@ -1797,7 +1828,7 @@ impl Engine {
                 &self.terrain,
             );
             self.spray.sea(self.track.pos, velocity, pressure);
-            self.spray.exhaust(velocity, jets);
+            self.spray.exhaust(self.track.pos, velocity, pressure, jets);
             self.spray.roll(
                 dt as f32,
                 &self.track,
@@ -1807,6 +1838,11 @@ impl Engine {
             );
         }
         self.crash.is_some()
+    }
+
+    #[wasm_bindgen(js_name = fatalImpact)]
+    pub fn fatal_impact(&self) -> bool {
+        self.crash.as_ref().is_some_and(Crash::fatal)
     }
 
     #[wasm_bindgen(js_name = waterImpact)]
@@ -1898,30 +1934,39 @@ impl Engine {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let camera = self.camera(aspect, fraction);
         let origin = weapons::origin(&self.track);
-        let stores = self.weapons.cues(&camera, aspect, origin);
+        let (stores, sources) = self.weapons.signals(&camera, aspect, origin);
         let mut cues = Vec::with_capacity(
             stores.len()
                 + 17
                 + weapons::BANDITS * 8
                 + weapons::FLEET_CUES
                 + if audio {
-                    crate::acoustics::FRAME_SIZE
+                    crate::acoustics::WORLD_FRAME_SIZE + 4 * crate::acoustics::POINT_SIZE
                 } else {
                     5
                 },
         );
         cues.extend(camera.cues(aspect));
         if audio {
-            crate::acoustics::append(
+            self.scatterers.append_world(
                 &mut cues,
                 &camera,
                 &self.wheels,
                 &self.terrain,
                 self.crash.is_some(),
+                origin,
             );
+            for source in sources {
+                cues.extend(
+                    self.scatterers
+                        .point(&camera, &self.terrain, origin, source),
+                );
+            }
+            cues.extend([0.; crate::acoustics::POINT_SIZE]);
         }
+        let gun_end = cues.len();
         cues.extend(self.weapons.support_cues());
-        self.weapons.combat.cues(
+        let gun = self.weapons.combat.cues(
             &camera,
             aspect,
             origin,
@@ -1929,6 +1974,10 @@ impl Engine {
             Vec3::new(self.wind.x, 0., self.wind.y),
             &mut cues,
         );
+        if audio && gun.is_some() {
+            let path = self.scatterers.point(&camera, &self.terrain, origin, gun);
+            cues[gun_end - path.len()..gun_end].copy_from_slice(&path);
+        }
         cues.extend(self.weapons.threat_cues());
         cues.extend(stores);
         self.draw(camera, surfaces, fraction, None);
@@ -2044,6 +2093,7 @@ impl Engine {
         let (width, height) = (self.rendered.0 as f32, self.rendered.1 as f32);
         if let Some(crash) = &self.crash {
             crash.uniforms(&mut data[100..WHEELS]);
+            crash.scar_uniforms(&mut data[SCARS..]);
         } else {
             self.weapons.combat.wing_transforms(&mut data[108..156]);
         }

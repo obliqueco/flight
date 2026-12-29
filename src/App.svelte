@@ -102,7 +102,8 @@
   let ready = $state(false),
     paused = $state(false),
     help = $state(false),
-    crashed = $state<Report["surface"]>(),
+    fatal = $state(false),
+    replay = $state(false),
     settled = $state(false),
     fullscreen = $state(false);
   let menu = $state<"home" | "roam" | "scenarios" | "airshow">();
@@ -126,6 +127,8 @@
   let captured = $state(false);
   let dragging = false;
   let report = $state.raw<Report>();
+  const crashed = $derived(!!report);
+  const blackout = $derived(fatal && !replay);
   const freshRecord = () => ({
     ticks: 0,
     topSpeed: 0,
@@ -159,9 +162,9 @@
     record.topLoad = Math.max(record.topLoad, flight.load);
   }
   function toggleHud() {
-    if (!ready || crashed || help) return;
+    if (!ready || blackout || help) return;
     hidden = !hidden;
-    if (!hidden && flight) {
+    if (!hidden && flight && !crashed) {
       updateInstruments(flight);
       dirty = true;
     }
@@ -269,7 +272,7 @@
   function applyWeather(cut: boolean) {
     const { cover, rain, wet, storm, peakRain, driftEast, driftNorth } = sky;
     const { east, north } = windAt(sky, flight?.altitude ?? 0);
-    sim?.setFront(storm, peakRain, driftEast, driftNorth);
+    sim?.setFront(storm, peakRain, driftEast, driftNorth, sky.cellShare);
     sim?.setWeather(cover, rain, wet, east, north, cut);
   }
   $effect(() => {
@@ -290,7 +293,9 @@
     dark = clock.dark;
     dirty = true;
   });
-  const soundActive = $derived(ready && settings.sound && !stopped && !settled);
+  const soundActive = $derived(
+    ready && settings.sound && !stopped && !settled && !fatal,
+  );
   function audioUnavailable() {
     settings.sound = false;
     notice = "Audio unavailable";
@@ -301,7 +306,7 @@
   $effect(() => {
     if (!settings.sound) audio.stopImpact();
     void audio
-      .setVolume(soundActive ? settings.volume / 100 : 0)
+      .setVolume(soundActive ? settings.volume / 100 : 0, fatal)
       .catch(audioUnavailable);
   });
   function openSettings() {
@@ -374,8 +379,8 @@
     previous = 0;
     record = freshRecord();
     recordFlight(flight, 0);
-    crashed = report = undefined;
-    paused = settled = help = false;
+    report = undefined;
+    replay = fatal = paused = settled = help = false;
     camera = start === "cruise" ? 3 : 0;
     keys.clear();
   }
@@ -511,6 +516,7 @@
   let heardFlight: typeof record | undefined;
   // Every new flight replaces the record, whichever control started it.
   function click(name: Click) {
+    if (fatal) return;
     if (record !== heardFlight && !menu) name = "launch";
     heardFlight = record;
     if (settings.sound) clicks.play(name, settings.volume / 100);
@@ -547,6 +553,13 @@
     }
     const action = actionFor(e);
     if (!action) return;
+    if (blackout && action === "camera" && !e.repeat) {
+      previous = 0;
+      replay = true;
+      return;
+    }
+    if (fatal && !isStart(action) && action !== "pause" && action !== "interface")
+      return;
     if (settingsOpen) {
       if (action === "settings" && !e.repeat) settingsOpen = false;
       return;
@@ -582,7 +595,7 @@
       return;
     }
     resumeAudio();
-    if (e.code === "Escape" && hidden) return toggleHud();
+    if (e.code === "Escape" && hidden && !crashed) return toggleHud();
     if (action === "carrier") return lineUp();
     if (isStart(action)) return reset(action);
     switch (action) {
@@ -641,7 +654,7 @@
     }
     function loop(now: number) {
       if (!sim || !flight) return;
-      if (!stopped && previous && sim.gpuBusy()) {
+      if (blackout || (!stopped && previous && sim.gpuBusy())) {
         id = requestAnimationFrame(loop);
         return;
       }
@@ -678,15 +691,15 @@
         sim.setTime(clock.phase, false);
         dark = clock.dark;
         if (strike) {
-          sim.strike(strike.offset, strike.distance);
-          audio.thunder(strike, flight.altitude);
+          const path = sim.strike(strike.offset, strike.distance, audio.active);
+          audio.thunder(strike, flight.altitude, path);
         }
         audio.weather(sky, flight, camera);
       }
       if (airshow) {
         if (dirty || !stopped) {
-          const [pass, until, distance, speed] = sim.showcaseFrame(stopped ? 0 : dt);
-          if (!stopped) audio.flyby(pass, until, distance, speed);
+          const pass = sim.showcaseFrame(stopped ? 0 : dt, audio.active);
+          if (!stopped) audio.flyby(pass);
           dirty = false;
         }
       } else if (photo) {
@@ -732,19 +745,20 @@
             return;
           }
         }
-        const projection = render(sim, flight, flight.fraction);
+        fatal = flight.crashed && sim.fatalImpact();
+        const projection = fatal ? undefined : render(sim, flight, flight.fraction);
         if (flight.crashed) {
           const water = sim.waterImpact();
-          crashed = water
-            ? "Water"
-            : sim.carrierImpact()
-              ? "Carrier"
-              : "Terrain";
+          idleShowcase = following = false;
           hidden = false;
           report = {
             ...record,
             seconds: record.ticks / flightConfig.hz,
-            surface: crashed,
+            surface: water
+              ? "Water"
+              : sim.carrierImpact()
+                ? "Carrier"
+                : "Terrain",
             speed: flight.worldSpeed,
             sink: (-flight.climb * 60) / 0.3048,
             shotDown:
@@ -758,8 +772,9 @@
             hits: stores?.strikes ?? 0,
           };
           keys.clear();
-          audio.impact(water, settings.sound);
-        } else if (!hidden && camera < 2) cues = projection;
+          if (fatal) clicks.close();
+          else audio.impact(water, settings.sound);
+        } else if (projection && !hidden && camera < 2) cues = projection;
         if (!crashed && (dirty || now - last > 32)) {
           dirty = false;
           if (!hidden) updateInstruments(flight);
@@ -914,6 +929,16 @@
 {/if}
 
 <style>
+  button.blackout {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    border: none;
+    border-radius: 0;
+    cursor: none;
+  }
   .showcase-banner {
     position: fixed;
     left: 50%;
@@ -967,6 +992,12 @@
 {/if}
 {#if !ready}
   <Loading steps={loading} {error} />
+{:else if blackout}
+  <button
+    class="blackout"
+    aria-label="Fatal impact. Return to main menu"
+    onclick={openMenu}
+  ></button>
 {:else if photo && sim && flight}
   <PhotoMode
     bind:this={studio}
@@ -980,7 +1011,15 @@
   />
 {:else}
   {#if report && !help && !menu}
-    <FlightReport {report} onstart={reset} onmenu={openMenu} />
+    <div inert={hidden} style:visibility={hidden ? "hidden" : "visible"}>
+      <FlightReport
+        {report}
+        {replay}
+        onstart={reset}
+        onretry={() => reset(current)}
+        onmenu={openMenu}
+      />
+    </div>
   {:else if hud && !hidden && !help && !menu}
     {#if settings.markers && camera < 2 && !following && !stores?.total}
       {#if !gunsight || !settings.armed}

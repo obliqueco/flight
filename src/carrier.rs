@@ -109,7 +109,7 @@ pub fn wire(hook: Vec2, motion: Vec2) -> u8 {
     0
 }
 
-fn ship_height(p: Vec2) -> Option<f32> {
+pub(crate) fn ship_height(p: Vec2) -> Option<f32> {
     let grid = (p * 2. + Vec2::new(WIDTH as f32, LENGTH as f32) * 0.5)
         .floor()
         .as_ivec2();

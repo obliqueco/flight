@@ -3,17 +3,74 @@ fn murk()->vec3f{
     return min(vec3f(1.),.55*f.ambient.rgb+.45*f.light.rgb);
 }
 
+fn skid_at(world:vec3f)->vec4f {
+    let p=world-f.model[3].xyz;
+    let along=dot(p.xz,f.scar.xy);
+    var hi=u32(f.scar.z)-1u;
+    let clear=vec4f(1e4,along,1e4,-1.);
+    if(along< -16. || along>dot(f.skid[hi].xz,f.scar.xy)+16.){return clear;}
+    var lo=0u;
+    while(hi>lo+1u){
+        let mid=(lo+hi)/2u;
+        if(dot(f.skid[mid].xz,f.scar.xy)<along){lo=mid;}else{hi=mid;}
+    }
+    let a=f.skid[lo];
+    let b=f.skid[hi];
+    let ab=b.xz-a.xz;
+    let len2=dot(ab,ab);
+    var u=saturate(dot(p.xz-a.xz,ab)/max(.001,len2));
+    if(len2>225.){u=step(.5,u);}
+    let hit=mix(a,b,u);
+    if(abs(hit.y-p.y)>3.){return clear;}
+    let offset=p.xz-hit.xz;
+    return vec4f(dot(offset,vec2f(-f.scar.y,f.scar.x)),along,length(offset),f.impact.x-hit.w);
+}
+
+fn scar_surface(color:vec3f,world:vec3f,paved:f32)->vec3f {
+    let track=skid_at(world);
+    if(track.z>16. || track.w<0.){return color;}
+    let d=f.impact.w;
+    let t=track.w;
+    let uv=track.xy;
+    let clump=noise(uv*.63)+.48*noise(uv*2.7)+.26*noise(uv*11.);
+    let cut=noise(uv*vec2f(9.,.31))+.46*noise(uv*vec2f(29.,1.5));
+    let crash=1.-smoothstep(0.,6.+8.*d,length(uv));
+    let width=1.25+1.35*d+crash*(.8+3.*d);
+    let dist=track.z+(clump-.85)*1.43+(cut-.72)*.51;
+    let rut=1.-smoothstep(width*.72,width+.45,dist);
+    let ridge=1.-smoothstep(.0,.83,abs(dist-width-.45));
+    let slashes=smoothstep(.68,1.2,cut)*(1.-smoothstep(2.,5.+2.*d,dist));
+    let side=sign(uv.x)*dot(f.key.xz,vec2f(-f.scar.y,f.scar.x));
+    let sun=.34+.66*murk();
+    let soil=vec3f(.119,.063,.028)*(.28+clump*cut)*sun;
+    let asphalt=color*(.19+.32*cut)+vec3f(.009,.007,.005);
+    var base=mix(color,mix(soil,asphalt,paved),max(rut,slashes));
+    base=mix(base,soil*(1.34+side*.62+clump*.41),ridge*(1.-paved));
+    base*=1.-.71*slashes;
+    let spread=f.scar.w*smoothstep(.05,1.1,t);
+    let spill=clump*.95+noise(uv*.22)+.47*cut;
+    let burn=1.-smoothstep(1.,3.2,dist-(spill-.8)*4.3*spread-crash*3.);
+    let soot=burn*saturate(1.45*spread)*(.38+.62*smoothstep(.62,1.84,spill));
+    let charred=base*(.036+.12*clump)+vec3f(.005,.004,.003)*cut;
+    let coal=smoothstep(1.13,1.45,clump)*smoothstep(.62,.96,cut);
+    let hot=coal*soot*exp(-.23*t)*(.76+.24*sin(9.*t+uv.y));
+    return mix(base,charred,soot)+vec3f(.72,.064,.006)*hot;
+}
+
 fn impact_light(color:vec3f,p:vec3f,n:vec3f)->vec3f {
     let t=f.impact.x;
-    if(f.impact.w<.12){return color;}
-    let delta=f.wreck.xyz+vec3f(0,3,0)-p;
+    if(f.scar.w<=0.){return color;}
+    let delta=f.wreck.xyz+vec3f(0,2,0)-p;
+    let start=vec3f(f.wreck.x*.68,3.+f.wreck.y*.68,f.wreck.z*.68)-p;
     let r2=dot(delta,delta);
-    if(r2>3600.){return color;}
-    let flash=6.*exp(-7.*max(0.,t-.08));
-    let flicker=.75+.14*sin(17.*t)+.1*sin(31.*t+1.);
-    let light=(flash+flicker)*f.impact.y*smoothstep(.025,.1,t)*(.18+saturate(dot(n,normalize(delta))));
-    let scorch=smoothstep(.0,.6,t)*(1.-smoothstep(12.,100.,r2));
-    return color*(1.-.85*scorch)+vec3f(1.,.16,.023)*light*16./(12.+r2);
+    let first=dot(start,start);
+    if(min(r2,first)>3600.){return color;}
+    let flash=8.*exp(-4.6*max(0.,t-.24))*smoothstep(.12,.23,t);
+    let flicker=1.+.18*sin(17.*t)+.12*sin(31.*t+1.)+.08*sin(49.*t);
+    let blaze=flicker*smoothstep(.14,.46,t)*(1.-smoothstep(13.,20.,t));
+    let glow=blaze*(.15+saturate(dot(n,normalize(delta))))*24./(13.+r2);
+    let light=flash*(.12+saturate(dot(n,normalize(start))))*70./(48.+first);
+    return color+vec3f(1.,.194,.025)*f.scar.w*(glow+light);
 }
 
 struct FragmentVertex {
@@ -28,6 +85,30 @@ struct FragmentVertex {
     let center=f.model[3].xyz+point.xyz;
     let ray=normalize(center-f.eye.xyz);
     let uv=corner(i);
+    if(info.z==20.){
+        let end=f.model[3].xyz+axis.xyz;
+        let across=normalize(vec3f(center.z-end.z,0.,end.x-center.x));
+        let crest=uv.y>0.;
+        let slope=select(info.y*(.56+point.w),0.,crest);
+        let profile=select(-.055,point.w*select(.55,1.,uv.x>0.),crest);
+        let world=select(center,end,uv.x>0.)+across*slope+vec3f(0.,profile,0.);
+        let sun=.47+.28*dot(f.key.xyz,across)*info.y;
+        return FragmentVertex(f.vp*vec4f(world,1.),uv,vec4f(info.x,sun,20.,1.),world.y);
+    }
+    if(info.z==18.){
+        let end=uv.x>0.;
+        let crest=f.model[3].xyz+select(point.xyz,axis.xyz,end);
+        let age=select(point.w,axis.w,end);
+        let edge=select(0.,1.,uv.y>0.);
+        let outward=sign(info.w)*vec3f(f.model[0].x,0.,f.model[0].z);
+        let lean=select(.46,.68,abs(info.w)>1.);
+        let foot=crest.xz-outward.xz*crest.y*lean;
+        let swell=swell_surface(foot,f.water.xy+128.);
+        let base=vec3f(foot.x,.04,foot.y)+swell.offset;
+        let tip=base+outward*crest.y*lean+vec3f(0.,crest.y*1.24,0.);
+        let world=select(base,tip,uv.y>0.);
+        return FragmentVertex(f.vp*vec4f(world,1.),vec2f(age,edge),vec4f(0.,0.,18.,info.w),select(info.x,info.y,end));
+    }
     if(info.z==8.){
         let world=center+point.w*vec3f(uv.x,0.,uv.y);
         return FragmentVertex(f.vp*vec4f(world,1.),uv,vec4f(info.xyz,axis.w),world.y);
@@ -37,7 +118,7 @@ struct FragmentVertex {
         let world=center+uv.y*axis.xyz+uv.x*point.w*edge;
         return FragmentVertex(f.vp*vec4f(world,1.),uv,vec4f(info.xyz,axis.w),world.y);
     }
-    if(info.z==2.){
+    if(info.z==2. || info.z==19.){
         let spine=normalize(axis.xyz);
         let side=normalize(vec3f(-spine.y,spine.x,0.));
         let spin=info.x*31.+info.y*(8.+12.*info.x);
@@ -91,13 +172,47 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
 }
 
 @fragment fn burst(v:FragmentVertex)->@location(0) vec4f {
+    if(v.info.z==18.){
+        let age=v.local.x;
+        let lift=v.local.y;
+        let phase=vec2f(age*11.2-.92*f.eye.w-.12*lift,lift*.48-age*1.6)+v.info.w*3.2;
+        let billow=textureSampleLevel(shapes,linear_repeat,vec3f(phase,f.eye.w*.13),0.).rgb;
+        let fine=textureSampleLevel(shapes,linear_repeat,vec3f(phase*vec2f(5.7,2.8),age*3.)+.18*billow,0.).rgb;
+        let strand=dot(fine-.5,vec3f(.5,.72,.36));
+        let plume=lift+.58*(billow.g-.5)+.43*strand;
+        let veil=(1.-smoothstep(.31,.96,plume))*smoothstep(.01,.48,lift)*(1.-smoothstep(.78,1.,lift));
+        let edge=smoothstep(0.,.048,age)*smoothstep(1.,5.,1./v.pos.w);
+        let glint=hash(floor(phase*vec2f(570.,380.)));
+        let water=mix(vec3f(.38,.5,.58),vec3f(1.31,1.4,1.48),saturate(.56+strand+.48*(billow.r-.5)));
+        let opacity=veil*edge*v.height*(.36+1.64*glint*glint)*saturate(.86+strand);
+        return vec4f(water*murk(),saturate(opacity));
+    }
     if(v.height<0.){discard;}
+    if(v.info.z==20.){
+        let uv=v.local;
+        let dirt=noise(uv*vec2f(9.,3.)+v.info.x*75.)+.52*noise(uv*vec2f(28.,12.));
+        let edge=1.-smoothstep(.33,1.,abs(uv.x)+.32*(dirt-.8));
+        let tint=vec3f(.137,.073,.036)*(.52+.42*uv.y)*(.36+dirt)*v.info.y;
+        return vec4f(tint*murk(),edge);
+    }
+    if(v.info.z==19.){
+        let soil=vec3f(.165,.089,.042)*(v.local.x*2.+v.local.y)*murk();
+        return vec4f(soil,v.info.w);
+    }
     if(v.info.z==2.){
         let metal=vec3f(.58,.76,.94)*v.local.x*f.ambient.rgb+warm*f.light.rgb*v.local.y;
         return vec4f(metal,v.info.w);
     }
     let uv=v.local;
-    if(v.info.z==10. || v.info.z==11.){return pyro(uv,v.info,1./v.pos.w);}
+    if(v.info.z>=10. && v.info.z<=13.){
+        let sample=pyro(uv,v.info,1./v.pos.w);
+        if(v.info.z==12.){
+            let fuel=vec3f(.67,.45,.31)*sample.rgb;
+            let edge=noise(uv*vec2f(8.,3.)-vec2f(v.info.x,v.info.y*.07));
+            return vec4f(fuel,sample.a*smoothstep(-.74,-.16,uv.y+.42*(edge-.5)));
+        }
+        return sample;
+    }
     let r2=dot(uv,uv);
     if(r2>1.){discard;}
     let seed=v.info.x;
@@ -129,11 +244,14 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
     let a=textureSampleLevel(shapes,linear_repeat,q,0.);
     if(kind==17.){
         let fine=textureSampleLevel(shapes,linear_repeat,q*vec3f(8.,3.,2.)+.14*a.gbr,0.);
-        let grain=dot(a.rgb-.5,vec3f(.53,.78,.46))+.75*(fine.g-.5);
-        let body=1.-smoothstep(.03,1.,r2+grain);
+        let grain=dot(a.rgb-.5,vec3f(.53,.78,.46))+1.2*(fine.g-.5);
+        let taper=1.-.32*uv.y;
+        let body=1.-smoothstep(.02,1.,uv.x*uv.x*taper*taper+uv.y*uv.y+grain);
         let edge=(1.-smoothstep(.58,1.,r2))*smoothstep(.02,.68,v.height);
-        let mist=mix(vec3f(.38,.49,.58),vec3f(1.28,1.36,1.42),saturate(.57+.24*uv.y+grain));
-        return vec4f(mist*murk(),opacity*edge*body);
+        let mist=mix(vec3f(.38,.49,.58),vec3f(1.28,1.36,1.42),saturate(.57+.24*uv.y+.6*grain));
+        let drops=hash(floor(uv*vec2f(108.,80.)+seed*448.));
+        let flecks=smoothstep(.79,.99,drops)*smoothstep(-.75,.6,uv.y);
+        return vec4f(mist*murk(),opacity*edge*(body*(.37+1.4*drops*drops)+.56*flecks));
     }
     let b=textureSampleLevel(shapes,linear_repeat,q*2.54+.19*a.brg,0.);
     let c=textureSampleLevel(shapes,linear_repeat,q*7.2+.17*b.gbr,0.);

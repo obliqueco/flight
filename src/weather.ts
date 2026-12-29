@@ -69,6 +69,7 @@ export class Sky implements Wind {
   cover = 0;
   rain = 0;
   peakRain = 0;
+  cellShare = 0;
   storm = 0;
   summit = weatherConfig.windTop;
   wet = 0;
@@ -196,8 +197,13 @@ export class Sky implements Wind {
     const rain = coreRain ?? falloff(0.42, 1, d);
     const gust = falloff(0.48, 1.36, d);
     const shelter = this.storm * (1 - gust);
-    const cellRain = c.skies.storm.rain * this.storm;
-    this.rain = Math.max(0, this.peakRain - cellRain) * deck + cellRain * rain;
+    const showers =
+      Math.max(0, this.peakRain - c.skies.storm.rain * this.storm) /
+      c.skies.rain.rain;
+    const wet = showers + this.storm;
+    this.cellShare = wet > 0 ? this.storm / wet : 0;
+    this.rain =
+      this.peakRain * (deck * (1 - this.cellShare) + rain * this.cellShare);
     this.summit =
       c.windTop + (top - c.windTop) * this.storm * falloff(0.2, 0.75, d);
     this.meanGust = mix("gust");

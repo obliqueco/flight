@@ -600,7 +600,18 @@ impl Weapons {
         view.tan = 0.35 + (0.09 + 0.13 * spread) * pull;
     }
 
+    #[cfg(test)]
     pub fn cues(&self, view: &View, aspect: f32, origin: Vec3) -> [f32; 22] {
+        self.signals(view, aspect, origin).0
+    }
+
+    pub fn signals(
+        &self,
+        view: &View,
+        aspect: f32,
+        origin: Vec3,
+    ) -> ([f32; 22], [Option<Vec3>; 3]) {
+        let mut sounds = [None; 3];
         let target = self.target.map(|i| {
             let position = if i < AIR {
                 aim(i, self.section)
@@ -628,11 +639,13 @@ impl Weapons {
                     let gain = effects::burning(t) / (1. + delta.length_squared() / 32400.);
                     if gain > fire {
                         fire = gain;
+                        sounds[1] = Some(shot.position + Vec3::Y);
                         fire_pan = delta.normalize_or_zero().dot(view.right);
                     }
                 }
                 if t < age {
                     age = t;
+                    sounds[2] = Some(shot.position + Vec3::Y);
                     last = match kind {
                         Strike::Ship(site) => site as f32 + 1.,
                         Strike::Fighter(id) => (AIR + id + 1) as f32,
@@ -645,43 +658,47 @@ impl Weapons {
                 let gain = shot.power().sqrt() / (1. + delta.length_squared() / 14400.);
                 if gain > motor {
                     motor = gain;
+                    sounds[0] = Some(shot.position);
                     motor_pan = delta.normalize_or_zero().dot(view.right);
                 }
             }
         }
         let focus = self.followed();
-        [
-            self.launched as f32,
-            f32::from(self.seeking),
-            self.target.map_or(-1., |i| i as f32),
-            self.progress,
-            self.cooldown,
-            marker.x,
-            marker.y,
-            target.map_or(0., |p| p.distance(view.position)),
-            impacts as f32,
-            hits as f32,
-            if age < IMPACT_HOLD { last } else { 0. },
-            distance,
-            pan,
-            f32::from(focus.is_some() || self.combat.launching().is_some()),
-            focus.map_or(0., |s| s.position.distance(s.destination())),
-            focus
-                .filter(|s| s.impact.is_none())
-                .map_or(0., |s| s.velocity.length()),
-            motor,
-            motor_pan,
-            fire,
-            fire_pan,
-            self.section as f32,
-            focus.map_or(-1., |s| {
-                if s.target < AIR {
-                    s.section as f32
-                } else {
-                    (SECTIONS.len() + s.target - AIR) as f32
-                }
-            }),
-        ]
+        (
+            [
+                self.launched as f32,
+                f32::from(self.seeking),
+                self.target.map_or(-1., |i| i as f32),
+                self.progress,
+                self.cooldown,
+                marker.x,
+                marker.y,
+                target.map_or(0., |p| p.distance(view.position)),
+                impacts as f32,
+                hits as f32,
+                if age < IMPACT_HOLD { last } else { 0. },
+                distance,
+                pan,
+                f32::from(focus.is_some() || self.combat.launching().is_some()),
+                focus.map_or(0., |s| s.position.distance(s.destination())),
+                focus
+                    .filter(|s| s.impact.is_none())
+                    .map_or(0., |s| s.velocity.length()),
+                motor,
+                motor_pan,
+                fire,
+                fire_pan,
+                self.section as f32,
+                focus.map_or(-1., |s| {
+                    if s.target < AIR {
+                        s.section as f32
+                    } else {
+                        (SECTIONS.len() + s.target - AIR) as f32
+                    }
+                }),
+            ],
+            sounds,
+        )
     }
 }
 

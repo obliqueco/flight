@@ -10,6 +10,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::js_sys::Uint8Array;
 use wgpu::util::DeviceExt;
 
+mod airfield;
+
 const JET: &[u8] = include_bytes!("jet.glb");
 const STORES: &[u8] = include_bytes!("stores.glb");
 const JET_PARTS: usize = 16;
@@ -78,6 +80,7 @@ pub struct Mesh {
     stores: [Range<u32>; STATIONS + 1],
     missile: Range<u32>,
     carrier: [Range<u32>; 4],
+    airfield: Range<u32>,
     tiles: Vec<Tile>,
     lod: [Range<u32>; STEPS.len()],
 }
@@ -518,6 +521,7 @@ impl Mesh {
             indices.extend(section);
             first..indices.len() as u32
         });
+        let airfield = airfield::build(&mut vertices, &mut indices);
         let mut tiles = Vec::new();
         let spacing = WIDTH / N as f32;
         for x in -8..8 {
@@ -613,6 +617,7 @@ impl Mesh {
             missile,
             stations,
             carrier,
+            airfield,
             tiles,
             lod,
         };
@@ -707,6 +712,14 @@ impl Mesh {
                 let level = [2.2, 1.1, 0.48].partition_point(|&size| footprint < size);
                 pass.draw_indexed(self.carrier[level].clone(), 0, id..id + 1);
             }
+        }
+        let field = Vec3::new(
+            crate::terrain::FIELD_X - models.region.x,
+            16.,
+            -models.region.y,
+        );
+        if field.distance(eye) < 9600. && frustum.intersects(field, Vec3::new(225., 12., 2210.)) {
+            pass.draw_indexed(self.airfield.clone(), 0, 0..1);
         }
         let scale = if mirror {
             (focal_pixels / 1150.).clamp(0.42, 0.85)

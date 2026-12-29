@@ -10,7 +10,7 @@ pub const FIELD_X: f32 = -384.;
 pub const FIELD_HEIGHT: f32 = 8.;
 pub const RUNWAY_END: f32 = 2240.;
 
-fn subsidence(p: Vec2) -> f32 {
+pub(crate) fn subsidence(p: Vec2) -> f32 {
     let span = 5. * PERIOD;
     let q = p - (p / span).round() * span;
     let inland = ramp(4900., 10500., q.length());
@@ -151,7 +151,7 @@ fn beaches(grid: &mut [f32], distance: &mut [f32], heights: &mut [f32]) -> Vec<[
             .map(|k| distance[k] - d)
             .sum::<f32>()
             * 0.5;
-        let rock = ramp(1., 16., headland + 5. * drift);
+        let rock = ramp(5., 21., headland + 5. * drift);
         let sand =
             (1. - ramp(21., 69., ridge + 11. * drift)) * ramp(0., 28., outside) * (1. - rock);
         coast[i][1] = (if d > 0. { exposure } else { sand } * 255.).round() as u8;
@@ -253,9 +253,13 @@ impl Terrain {
             let margin = Vec2::new(x.abs() - 224., beyond - 128.)
                 .max(Vec2::ZERO)
                 .length();
-            if margin < 96. && *h > 0. {
-                let t = margin / 96.;
-                *h = FIELD_HEIGHT + (*h - FIELD_HEIGHT) * (t * t * (3. - 2. * t));
+            if margin < 300. && *h > 0. {
+                let point = Vec2::new(x, z) + seed;
+                let fold = crate::world::noise(point, 31) + 0.43 * crate::world::noise(point, 107);
+                let width = (175. + 82. * fold).clamp(80., 300.);
+                let inland = ramp(-120., 60., -x);
+                let grade = ramp(0., 96. + inland * (width - 96.), margin);
+                *h = FIELD_HEIGHT + (*h - FIELD_HEIGHT) * grade;
             }
         }
         let coast = beaches(&mut grid, &mut next, &mut sediment);

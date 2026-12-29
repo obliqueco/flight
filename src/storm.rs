@@ -136,6 +136,7 @@ pub struct Storm {
     wet: f32,
     pub convection: f32,
     pub peak_rain: f32,
+    pub cell_share: f32,
     pub steering: Vec2,
     pub skin: f32,
     pub raindrops: u32,
@@ -196,7 +197,7 @@ impl Storm {
     pub fn focus(&mut self, position: Vec2) {
         let local = self.precipitation(position);
         self.lens_rain =
-            (self.peak_rain - self.convection).max(0.) * local.x + self.convection * local.y;
+            self.peak_rain * (local.x * (1. - self.cell_share) + local.y * self.cell_share);
     }
 
     pub fn set(&mut self, cover: f32, rain: f32, wet: f32, cut: bool) {
@@ -264,19 +265,21 @@ impl Storm {
         self.skin = 0.;
     }
 
-    pub fn strike(&mut self, from: Vec3, offset: Vec2, terrain: &Terrain, sector: Vec2) {
+    pub fn strike(&mut self, from: Vec3, offset: Vec2, terrain: &Terrain, sector: Vec2) -> Vec3 {
         let point = Vec2::new(from.x, from.z) + offset;
         let crossed = (point / PERIOD).round();
         let ground = terrain.surface_in(point - crossed * PERIOD, sector + crossed);
         let world = point + sector * PERIOD;
         let height = BASE + 0.2 * (TOP - BASE);
         self.seed = (self.seed + 0.618_034).fract();
+        let top = Vec3::new(world.x, height.max(ground + 450.), world.y);
         self.bolt = Some(Bolt {
-            top: Vec3::new(world.x, height.max(ground + 450.), world.y),
+            top,
             ground,
             seed: self.seed,
             age: 0.,
         });
+        top.with_y(from.y.clamp(ground + 30., top.y))
     }
 
     pub fn advance(&mut self, dt: f32, wind: Vec2) {
@@ -416,7 +419,7 @@ impl Storm {
             delta.x,
             delta.y,
             self.roll / std::f32::consts::TAU,
-            0.,
+            self.cell_share,
         ]);
         data[11] = self.origin.x / ORIGIN_RANGE;
         data[15] = self.origin.y / ORIGIN_RANGE;

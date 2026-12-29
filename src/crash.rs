@@ -1,4 +1,9 @@
-use crate::{terrain::Terrain, view::View, wake::Billboard};
+use crate::{
+    carrier,
+    terrain::{FIELD_X, RUNWAY_END, Terrain},
+    view::View,
+    wake::Billboard,
+};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
 
 const SECTIONS: [(Vec3, Vec3); 13] = [
@@ -17,8 +22,11 @@ const SECTIONS: [(Vec3, Vec3); 13] = [
     (Vec3::new(1.2, -0.55, -0.4), Vec3::new(0.72, 0.42, 2.6)),
 ];
 pub const UNIFORMS: usize = 8 + SECTIONS.len() * 16;
+const TRACK_POINTS: usize = 32;
+pub const SCAR_UNIFORMS: usize = 4 + TRACK_POINTS * 4;
 
 const STEP: f32 = 1. / 120.;
+const FUSELAGE_BREAKUP: f32 = 0.68;
 
 #[derive(Clone, Copy)]
 struct Piece {
@@ -160,7 +168,7 @@ impl Crash {
             let limit = match i {
                 1..=6 => 0.12,
                 9..=12 => 0.38,
-                _ => 0.68,
+                _ => FUSELAGE_BREAKUP,
             };
             Piece {
                 position,
@@ -201,8 +209,23 @@ impl Crash {
         }
     }
 
+    pub fn fatal(&self) -> bool {
+        self.damage >= FUSELAGE_BREAKUP
+    }
+
     pub fn water(&self) -> bool {
         self.origin.y == 0.
+    }
+
+    fn fire(&self) -> f32 {
+        if self.water() {
+            return 0.;
+        }
+        ((self.damage - 0.19) / 0.36).clamp(0., 1.).sqrt()
+    }
+
+    fn ignition(&self) -> f32 {
+        0.08 + 0.11 * (1. - self.incidence)
     }
 
     pub fn water_contact(&self, time: f32) -> (Vec2, f32) {
@@ -233,6 +256,7 @@ impl Crash {
 
     pub fn advance(&mut self, dt: f32, terrain: &Terrain) -> f32 {
         let ticks = |t: f32| (t.min(18.) / STEP).round() as u32;
+        let water = self.water();
         for tick in ticks(self.age)..ticks(self.age + dt) {
             let time = tick as f32 * STEP;
             let ditching = self.damage < 0.12;
@@ -243,10 +267,18 @@ impl Crash {
             for (piece, (pivot, size)) in self.pieces.iter_mut().zip(SECTIONS).skip(1) {
                 if !piece.detached {
                     let offset = hull.rotation * pivot;
-                    if time >= piece.release || (piece.release.is_finite() && shock > 8.) {
+                    let breaking = piece.release.is_finite();
+                    if time >= piece.release || (breaking && shock > 8.) {
                         piece.detached = true;
                         let axis = offset.normalize().cross(piece.velocity);
                         piece.spin += axis * (0.04 * self.damage);
+                        if !water {
+                            let kick = (piece.velocity.length() * 0.12 + shock * 0.28).min(32.);
+                            piece.velocity += (offset.normalize() + 0.42 * self.normal)
+                                * kick
+                                * self.damage.sqrt();
+                            piece.spin += offset.cross(self.normal) * (0.15 * kick);
+                        }
                     } else {
                         piece.position = hull.position + offset;
                         piece.rotation = hull.rotation;
@@ -257,7 +289,23 @@ impl Crash {
                 }
                 piece.step(self.origin, size, terrain, false);
             }
-            if time < 4. && self.trail.len() < 96 {
+            if !water {
+                let last = self.trail.last().unwrap().point;
+                if (hull.position - last).dot(self.forward) >= 2.5
+                    && self.trail.len() < 1 + 3 * (TRACK_POINTS - 1)
+                {
+                    let mut point = hull.position;
+                    point.y = self.surface(terrain, point);
+                    let support = (hull.rotation.inverse() * self.normal * SECTIONS[0].1).length();
+                    if point.y + self.origin.y > 0. && hull.position.y - point.y <= support + 0.25 {
+                        self.trail.push(Strike {
+                            point,
+                            born: time,
+                            speed: hull.velocity.length(),
+                        });
+                    }
+                }
+            } else if time < 4. && self.trail.len() < 96 {
                 let last = self.trail.last().unwrap().point;
                 for (piece, (_, size)) in self.pieces.iter().zip(SECTIONS) {
                     let speed = piece.velocity.length();
@@ -296,14 +344,27 @@ impl Crash {
         let travel = drag(3., t);
         let path = self.pieces[0].position;
         let width = path.xz().length();
-        let scale = (1.25 / aspect).max(1.).sqrt() * (1. + 0.009 * width);
-        let follow = if self.water() { 0.8 - 0.23 * pan } else { 0.92 };
+        let scale = (1.25 / aspect).max(1.).sqrt();
+        let follow = if self.water() {
+            0.8 - 0.23 * pan
+        } else {
+            1. - 0.5 * pan / (1. + width / 22.)
+        };
         let mut focus = self.center.lerp(path, follow);
         let floor = self.surface(terrain, focus);
         let initial = self.center.y.max(floor + 2.);
-        focus.y = initial + (floor + 7. * self.strength - initial) * travel;
-        let mut offset = (self.side * (8. + 43. * pan) - self.forward * (33. - 16. * pan)) * scale;
-        offset.y = (8. + 12. * pan) * scale;
+        focus.y = initial + (floor + 2.4 + 3. * self.strength - initial) * travel;
+        let mut offset = if self.water() {
+            (self.side * (8. + 43. * pan) - self.forward * (33. - 16. * pan)
+                + Vec3::Y * (8. + 12. * pan))
+                * (1. + 0.009 * width)
+        } else {
+            let spread = drag(0.8, t);
+            let angle = 0.74 + 1.28 * spread + 0.24 * drag(0.18, t);
+            (self.side * angle.sin() - self.forward * angle.cos())
+                * (30. + 15. * spread + 14. * self.damage)
+                + Vec3::Y * (6. + 12. * spread)
+        } * scale;
         let previous = view.eye - view.position;
         if previous.length() > 12. && previous.dot(self.forward) < 0. {
             offset = previous.lerp(offset, drag(5., t));
@@ -319,7 +380,11 @@ impl Crash {
         view.look = (shake * kick - offset).normalize();
         view.right = view.look.cross(Vec3::Y).normalize();
         view.up = view.right.cross(view.look);
-        view.tan = 0.51;
+        view.tan = if self.water() {
+            0.51
+        } else {
+            0.39 + 0.06 * self.damage
+        };
         view.position = self.origin;
         view.body = Quat::IDENTITY;
     }
@@ -342,6 +407,19 @@ impl Crash {
         }
     }
 
+    pub fn scar_uniforms(&self, data: &mut [f32]) {
+        if self.water() {
+            return;
+        }
+        let end = self.trail.len() - 1;
+        let count = end.div_ceil(3) + 1;
+        data[..4].copy_from_slice(&[self.forward.x, self.forward.z, count as f32, self.fire()]);
+        for (i, slot) in data[4..].chunks_exact_mut(4).take(count).enumerate() {
+            let hit = &self.trail[(i * 3).min(end)];
+            slot.copy_from_slice(&hit.point.extend(hit.born).to_array());
+        }
+    }
+
     pub fn particles(
         &self,
         view: &View,
@@ -354,7 +432,6 @@ impl Crash {
         let scale = self.strength;
         let water = self.water();
         let wind = Vec3::new(wind.x, 0., wind.y);
-        let ignition = 0.035 + 0.12 * (1. - self.incidence);
         let tangent = self.forward.reject_from_normalized(self.normal);
         let mut emit =
             |p: Vec3, radius: f32, axis: Vec3, opacity: f32, noise: f32, age: f32, kind: f32| {
@@ -374,7 +451,7 @@ impl Crash {
         };
         for strike in self.trail.iter().step_by(spacing).take(limit) {
             let age = t - strike.born;
-            if !(0. ..=3.).contains(&age) {
+            if age < 0. || (water && age > 3.) {
                 continue;
             }
             let speed = strike.speed.min(300.);
@@ -401,30 +478,79 @@ impl Crash {
                 emit(p, length * 0.35, axis, (p.y * 4.).min(1.), seed, age, 2.);
                 continue;
             }
+            let world = self.origin + strike.point;
+            let hard = carrier::height(world.xz()).is_some()
+                || ((world.x - FIELD_X).abs() < 43. && world.z.abs() < RUNWAY_END + 76.);
             for side in [-1., 1.] {
                 let spread = self.side * side;
-                for j in 0..5 {
-                    let k = random();
-                    let u = random();
-                    let outward = spread * (0.04 + 0.12 * k);
-                    let rise = self.normal * (0.035 + 0.16 * u);
-                    let v = speed * (outward + rise + tangent * (0.08 + 0.13 * random()));
-                    let travel = drag(1.8, age) / 1.8;
-                    let center = strike.point + travel * v + wind * (age - travel) * 0.4;
-                    let radius = scale * (1.2 + 3. * age + k);
-                    if j == 0 {
-                        emit(center, radius, Vec3::Y, 0.8 - age * 0.42, k, age, 4.);
-                    } else if self.damage > 0.12 && age > ignition {
-                        let p = center.lerp(strike.point, 0.55) + Vec3::Y * 3.5 * age;
-                        emit(
-                            p,
-                            radius,
-                            Vec3::Y * 2.,
-                            1. - age * 0.34,
-                            k,
-                            age - ignition,
-                            3.,
-                        );
+                let k = random();
+                if !hard && strike.speed > 8. {
+                    let lift = (age * 12.).min(1.) * (speed / 50.).min(1.);
+                    let width = 1.45 + self.damage * 1.4 + k;
+                    let mut root = strike.point + spread * width;
+                    root.y = self.surface(terrain, root);
+                    let mut end = root + tangent * (1.4 + k * 3.8) + spread * (0.5 - k);
+                    end.y = self.surface(terrain, end);
+                    let height = lift * (0.18 + 0.56 * k) * (0.54 + self.damage);
+                    if self.origin.y + root.y.min(end.y) > 0. && height > 0.01 {
+                        for face in [-1., 1.] {
+                            emit(root, height, end, 1., k, face, 20.);
+                        }
+                    }
+                }
+                if age < 3. {
+                    let travel = drag(2.1, age) / 2.1;
+                    let v = spread * (0.06 + 0.13 * k)
+                        + self.normal * (0.024 + 0.074 * k)
+                        + tangent * 0.17;
+                    let center = strike.point + v * speed * travel + wind * (age - travel) * 0.45;
+                    let radius = scale * (1.1 + 3.6 * age + k);
+                    let alpha = (1. - age / 3.).powi(2) * (speed / 60.).min(1.);
+                    emit(
+                        center,
+                        radius,
+                        tangent * radius,
+                        alpha * if hard { 0.19 } else { 0.86 },
+                        k,
+                        age,
+                        4.,
+                    );
+                }
+                for j in 0..7 {
+                    let seed = random();
+                    let r = random();
+                    let v = spread * (0.06 + r * 0.15)
+                        + self.normal * (0.018 + seed * 0.07)
+                        + tangent * (0.13 + 0.35 * random());
+                    let velocity = v * speed;
+                    if j < 4 {
+                        if age < 0.46 {
+                            let p = strike.point + velocity * drag(3., age) / 3.
+                                - Vec3::Y * (4.9 * age * age);
+                            emit(
+                                p,
+                                0.014 + 0.027 * r,
+                                velocity * 0.019,
+                                (1. - age / 0.46) * (speed / 48.).min(1.),
+                                seed,
+                                age,
+                                1.,
+                            );
+                        }
+                    } else {
+                        let flight = age.min(1.4);
+                        let size = (0.055 + r * 0.27) * scale;
+                        let mut p = strike.point + velocity * (drag(3.8, flight) / 3.8)
+                            - Vec3::Y * (4.9 * flight * flight);
+                        let ground = self.surface(terrain, p);
+                        if self.origin.y + ground <= 0. {
+                            continue;
+                        }
+                        p.y = p.y.max(ground + 0.35 * size);
+                        let spin = flight.min(0.24 + 0.52 * seed);
+                        let axis = (spread + tangent * seed + Vec3::Y * 0.48) * size;
+                        let kind = if hard || j == 6 { 2. } else { 19. };
+                        emit(p, size, axis, 1., seed, spin, kind);
                     }
                 }
             }
@@ -432,17 +558,16 @@ impl Crash {
 
         if !water && t < 4. {
             let mut random = sequence(7193);
-            for i in 0..540 {
-                let plume = i < 64;
-                let chip = !plume && i % 7 == 0;
+            for i in 0..310 {
+                let chip = i % 4 == 0;
                 let a = i as f32 * 2.39996;
                 let radial = self.side * a.cos() + self.forward * a.sin();
                 let r = random();
                 let speed = random();
                 let noise = random();
-                let delay = 0.095 * random().powi(2) + if plume { ignition } else { 0. };
+                let delay = 0.095 * random().powi(2);
                 let age = t - delay;
-                if age < 0. || (chip || plume) && self.damage < 0.12 {
+                if age < 0. || (chip && self.damage < 0.12) {
                     continue;
                 }
                 let spread = radial.reject_from_normalized(self.normal);
@@ -453,51 +578,171 @@ impl Crash {
                 let rate = if chip { 0.65 } else { 1.45 };
                 p += velocity * drag(rate, age) / rate - Vec3::Y * 4.9 * age * age;
                 let tangent = velocity * (-rate * age).exp() - Vec3::Y * 9.8 * age;
-                if plume {
-                    let fade = (1. - age / 1.9).max(0.);
-                    let radius = scale * (1.3 + 3.7 * noise + 3.2 * age);
-                    p *= 0.57;
-                    p.y += 4.5 * age * age;
-                    emit(p, radius, tangent * 0.07, fade, noise, age, 0.);
+                if chip {
+                    let angle = a + age * 8.;
+                    emit(
+                        p,
+                        0.035 + 0.17 * r,
+                        Vec3::new(angle.cos(), angle.sin(), 0.) * 0.28,
+                        1. - age / 3.,
+                        noise,
+                        age,
+                        2.,
+                    );
                 } else {
-                    let life = if chip { 3. } else { 0.22 + 0.58 * noise };
-                    let fade = (1. - age / life).clamp(0., 1.);
-                    let (width, axis, kind) = if chip {
-                        let angle = a + age * 8.;
-                        (
-                            0.035 + 0.13 * r,
-                            Vec3::new(angle.cos(), angle.sin(), 0.) * 0.22,
-                            2.,
-                        )
-                    } else {
-                        (0.024 + 0.045 * noise, tangent * 0.036, 1.)
-                    };
-                    emit(p, width, axis, fade, noise, age, kind);
+                    let fade = 1. - age / (0.18 + 0.45 * noise);
+                    emit(
+                        p,
+                        0.018 + 0.037 * noise,
+                        tangent * 0.031,
+                        fade,
+                        noise,
+                        age,
+                        1.,
+                    );
                 }
             }
         }
-        if !water && self.damage > 0.12 {
-            let mut random = sequence(517);
-            for i in 0..96 {
-                let age = (t - ignition + i as f32 * 0.0625) % 6.;
-                let noise = random();
-                let offset = Vec3::new(random() - 0.5, random(), random() - 0.5);
-                if age < 0. || age > t - ignition {
-                    continue;
-                }
-                let mut source = self.pieces[0].position;
-                if let Some(hit) = self.trail.iter().find(|s| s.born >= t - age) {
-                    source = hit.point;
-                }
-                source.y = source.y.max(self.surface(terrain, source));
-                let p = source
-                    + offset * (5. + age * 2.)
-                    + (Vec3::Y * 8. + wind * drag(0.6, age) * 0.68) * age;
-                let radius = scale * (3.8 + age * 1.95) * (0.75 + noise * 0.6);
-                emit(p, radius, Vec3::Y, (1. - age / 6.).sqrt(), noise, age, 3.);
-            }
+        if self.fire() > 0. && t > self.ignition() {
+            self.combustion(terrain, wind, emit);
         }
         output.sort_unstable_by(|a, b| b[11].total_cmp(&a[11]));
+    }
+
+    fn combustion(
+        &self,
+        terrain: &Terrain,
+        wind: Vec3,
+        mut emit: impl FnMut(Vec3, f32, Vec3, f32, f32, f32, f32),
+    ) {
+        let t = self.age - self.ignition();
+        let fire = self.fire();
+        let hull = self.pieces[0].position;
+        let mut random = sequence(517);
+        for i in 0..12 {
+            let k = random();
+            let seed = random();
+            let age = t - i as f32 * 0.028;
+            if !(0. ..2.8).contains(&age) {
+                continue;
+            }
+            let lift = drag(5., age);
+            let width = (6. + 10. * k) * fire;
+            let lateral = self.side * (seed - 0.5) * width;
+            let rush = self.forward * (1. - self.incidence) * self.trail[0].speed;
+            let p = lateral * lift
+                + rush * (0.09 + i as f32 * 0.017 + 0.18 * lift)
+                + Vec3::Y * (width * 0.34 + age * (3. + seed * 4.))
+                + wind * age * 0.46;
+            let frame = age * (9. + seed * 4.);
+            let radius = width * (0.32 + 0.78 * lift + 0.14 * age);
+            let fade = (age * 20.).min(1.) * ((24. - frame) / 9.).clamp(0., 1.);
+            emit(
+                p,
+                radius,
+                lateral * 0.32 + Vec3::Y,
+                fade,
+                seed,
+                frame,
+                if i % 3 == 0 { 11. } else { 10. },
+            );
+        }
+        for (i, hit) in self.trail.iter().enumerate() {
+            let k = random();
+            let seed = random();
+            let age = t - hit.born - seed * seed * 0.6;
+            let life = 2.1 + seed * 8.;
+            if age <= 0. || age > life || (i > 0 && k < 0.8) {
+                continue;
+            }
+            let mut patch = sequence(8741 + (seed * 65536.) as u32);
+            let mut root = hit.point + self.side * ((seed - 0.5) * 6.5);
+            root.y = self.surface(terrain, root);
+            if self.origin.y + root.y <= 0. {
+                continue;
+            }
+            let burn = (age * 3.).min(1.) * ((life - age) * 0.7).min(1.);
+            let height = (1.1 + 3.4 * seed) * fire * burn;
+            let lean = wind * 0.058 + Vec3::Y;
+            for _ in 0..7 {
+                let phase = patch();
+                let mut base =
+                    root + self.forward * (patch() - 0.5) * 6.2 + self.side * (patch() - 0.5) * 3.7;
+                base.y = self.surface(terrain, base);
+                if self.origin.y + base.y <= 0. {
+                    continue;
+                }
+                let size = height
+                    * (0.33 + 0.87 * patch())
+                    * (0.86 + 0.14 * (age * 7. + phase * 19.).sin());
+                let frame = phase * 64. + age * (20. + 13. * patch());
+                emit(
+                    base + lean * size * 0.54,
+                    size * 1.19,
+                    lean * size * 0.57,
+                    burn,
+                    phase,
+                    frame,
+                    12.,
+                );
+            }
+            let rise = (age * 1.4).min(1.);
+            emit(
+                root + lean * height * 1.92 * rise,
+                height * 2.4,
+                lean * height * 2.9 * rise,
+                burn * 0.95,
+                seed,
+                seed * 64. + age * 13.,
+                13.,
+            );
+        }
+        if self.origin.y + hull.y <= 0. {
+            return;
+        }
+        let mut random = sequence(4207);
+        let burn = (t * 4.).min(1.) * ((20. - t) / 7.).clamp(0., 1.);
+        for i in 0..11 {
+            let seed = random();
+            let k = random();
+            let angle = i as f32 * 2.4;
+            let root =
+                hull + self.side * (angle.cos() * 2.8) + self.forward * (angle.sin() * 3.3 - 1.6);
+            let height = (2.3 + 4.1 * k) * fire * burn;
+            let lean =
+                Vec3::Y + wind * 0.031 - self.forward * (self.pieces[0].velocity.length() * 0.018);
+            emit(
+                root + lean * height * 0.67,
+                height * 0.74,
+                lean * height,
+                burn,
+                seed,
+                seed * 64. + t * (23. + k * 9.),
+                12.,
+            );
+        }
+        for i in 0..84 {
+            let age = (t + i as f32 * 0.1) % 8.4;
+            let seed = random();
+            let wobble = Vec3::new(random() - 0.5, random(), random() - 0.5);
+            let born = t - age;
+            if !(0. ..20.).contains(&born) {
+                continue;
+            }
+            let source = self
+                .trail
+                .iter()
+                .find(|s| s.born >= born + self.ignition())
+                .map_or(hull, |s| s.point);
+            let p = source
+                + wobble * (2. + age * 2.2)
+                + Vec3::Y * (2.2 + age * 6.8)
+                + wind * (age * drag(0.7, age) * 0.78);
+            let radius = (3.2 + age * 2.35) * (0.78 + seed * 0.58) * (0.53 + fire * 0.6);
+            let opacity =
+                (1. - age / 8.4).sqrt() * ((20. - born) / 6.).min(1.) * (age * 2.).min(1.);
+            emit(p, radius, Vec3::Y * 1.7, opacity, seed, age, 16.);
+        }
     }
 }
 
@@ -509,6 +754,77 @@ mod tests {
         wake::MAX_PARTICLES,
         world::{Track, orientation},
     };
+
+    #[test]
+    fn fatal_impacts_follow_fuselage_breakup_not_airspeed_alone() {
+        let terrain = Terrain::generate();
+        let impact =
+            |velocity| Crash::new(Vec3::ZERO, Vec3::Y * 2., Quat::IDENTITY, velocity, &terrain);
+        assert!(!impact(Vec3::new(0., -1., -60.)).fatal());
+        assert!(!impact(Vec3::new(0., -8., -90.)).fatal());
+        assert!(impact(Vec3::new(0., -30., -60.)).fatal());
+        assert!(impact(Vec3::new(0., -1., -210.)).fatal());
+
+        let site = Vec2::new(-2010., -2350.);
+        let origin = Vec3::new(site.x, terrain.surface(site), site.y);
+        let n = normal(&terrain, site);
+        assert!(Crash::new(origin, origin + 2. * n, Quat::IDENTITY, -90. * n, &terrain).fatal());
+    }
+
+    #[test]
+    fn ground_scars_outlast_the_flash_and_fire_only_follows_a_rupture() {
+        let terrain = Terrain::generate();
+        let origin = Vec3::new(FIELD_X, crate::terrain::FIELD_HEIGHT, RUNWAY_END);
+        let impact = |sink: f32| {
+            Crash::new(
+                origin,
+                origin + Vec3::Y * 2.,
+                Quat::IDENTITY,
+                Vec3::new(0., -sink, -92.),
+                &terrain,
+            )
+        };
+        let mut gentle = impact(7.);
+        gentle.advance(3., &terrain);
+        let mut scar = [0.; SCAR_UNIFORMS];
+        gentle.scar_uniforms(&mut scar);
+        assert!(scar[2] > 2. && scar[3] == 0.);
+        let mut slide = impact(15.);
+        assert!(!slide.fatal() && slide.fire() > 0.);
+        let mut view = Rig::default().view(origin, 1.6, 0, 1.);
+        let mut points = Vec::new();
+        for (dt, flash, flames) in [
+            (0.06, false, false),
+            (0.26, true, true),
+            (4., false, true),
+            (26., false, false),
+        ] {
+            slide.advance(dt, &terrain);
+            slide.camera(&mut view, 1.6, &terrain);
+            slide.particles(&view, Vec2::X * 5., &terrain, &mut points);
+            assert_eq!(points.iter().any(|p| matches!(p[10], 10. | 11.)), flash);
+            assert_eq!(points.iter().any(|p| p[10] == 12.), flames);
+            assert!(points.len() < MAX_PARTICLES && points.iter().flatten().all(|v| v.is_finite()));
+        }
+        slide.scar_uniforms(&mut scar);
+        let count = scar[2] as usize;
+        assert!((3..=TRACK_POINTS).contains(&count));
+        let tracks = &scar[4..4 + count * 4];
+        assert!(tracks.chunks_exact(4).all(|p| p[1].abs() < 0.01));
+        assert!(tracks.chunks_exact(4).last().unwrap()[2] < -35.);
+        let mut sea = Crash::new(
+            Vec3::ZERO,
+            Vec3::Y * 2.,
+            Quat::IDENTITY,
+            Vec3::NEG_Y * 120.,
+            &terrain,
+        );
+        sea.advance(1., &terrain);
+        assert_eq!(sea.fire(), 0.);
+        let mut water = [0.; SCAR_UNIFORMS];
+        sea.scar_uniforms(&mut water);
+        assert_eq!(water, [0.; SCAR_UNIFORMS]);
+    }
 
     #[test]
     fn gentle_ditch_keeps_the_airframe_together_and_afloat() {

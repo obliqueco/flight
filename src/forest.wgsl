@@ -7,6 +7,7 @@ struct Leaf {
     @location(2) tint:vec3f,
     @location(3) @interpolate(flat) layer:i32,
     @location(4) @interpolate(flat) lighting:vec3f,
+    @location(5) @interpolate(flat) heat:f32,
 }
 
 fn scenery_root(root:vec4f)->vec3f{
@@ -39,8 +40,10 @@ fn growth(rank:f32,coverage:f32)->f32{
     let pine=seed<.22+.61*smoothstep(65.,420.,root.y)+.2*(1.-humid)+.37*(habitat_data.b-.5)+.26*f.epic;
     let cover=1.-smoothstep(480.,2450.,d);
     let size_seed=(bitcast<u32>(root.x)*1664525u)^(bitcast<u32>(root.z)*1013904223u);
-    let height=(6.+12.*f32(size_seed>>16u)/65536.)*growth(root.w,cover);
-    let width=height*select(.98,.58,pine)*(.79+.42*hash(root.xz*.22))*(1.+.13*f.epic);
+    let size=f32(size_seed>>16u)/65536.;
+    let scrub=1.-smoothstep(.05,.42,habitat_data.g);
+    let height=(3.+15.*size)*mix(1.,.38,scrub)*growth(root.w,cover);
+    let width=height*mix(select(.98,.58,pine),1.52,scrub)*(.79+.42*hash(root.xz*.22))*(1.+.13*f.epic);
     let uv=vec2f(f32(index%2u),f32((index/2u)%2u));
     let card=index/4u;
     let layer=select(0,4,pine)+(i32(hash(root.zx*.21)*4.)+i32(card))%4;
@@ -60,14 +63,24 @@ fn growth(rank:f32,coverage:f32)->f32{
     let wind=(.006+.001*min(22.,f.storm.y))*uv.y*sin(f.eye.w*1.7+root.x*.13+root.z*.09);
     let center=origin+height*(up*.525+vec3f(wind,0.,wind*.47));
     let lean=vec3f(seed-.5,0.,hash(root.zx*.36)-.5)*.14*f.epic;
-    let p=center+(uv.x-.5)*width*along+(uv.y-.57)*height*vertical+height*uv.y*lean;
+    var p=center+(uv.x-.5)*width*along+(uv.y-.57)*height*vertical+height*uv.y*lean;
     let variation=hash(root.xz*.71+3.);
     let summer=saturate(humid*.68+habitat_data.b*.53+.23*(variation-.5));
     let deciduous=mix(vec3f(.168,.128,.046),vec3f(.056,.098,.037),summer);
     let spruce=mix(vec3f(.073,.091,.039),vec3f(.03,.061,.038),summer);
-    let tint=select(deciduous,spruce,pine)*(.64+.57*variation)*(1.+.19*f.epic);
+    var tint=select(deciduous,spruce,pine)*(.64+.57*variation)*(1.+.19*f.epic);
+    var heat=0.;
+    if(f.scar.z>0.){
+        let hit=skid_at(origin);
+        let fall=smoothstep(0.,.48+seed*.32,hit.w)*(1.-smoothstep(3.,6.+seed,hit.z));
+        let axis=vec3f(f.scar.y,0.,-f.scar.x);
+        p=origin+rotate(p-origin,axis,fall*1.47);
+        let burn=smoothstep(.1,2.+seed,hit.w)*(1.-smoothstep(4.,11.,hit.z))*f.scar.w;
+        tint*=1.-.94*burn;
+        heat=burn*(1.-smoothstep(7.,15.+seed*4.,hit.w))*(1.-.85*f.sky.z);
+    }
     let light=direct_light(origin+up*height*.72);
-    return Leaf(f.vp*vec4f(p,1.),uv,p,tint,layer,vec3f(light,weight,dot(along,f.key.xyz)));
+    return Leaf(f.vp*vec4f(p,1.),uv,p,tint,layer,vec3f(light,weight,dot(along,f.key.xyz)),heat);
 }
 
 struct LeafPixel {
@@ -102,7 +115,14 @@ struct LeafPixel {
     let sky=mix(vec3f(.105,.116,.077),vec3f(.42,.55,.67),crown)*skylight(v.world.y);
     let light=sky+vec3f(2.45,1.87,1.26)*f.light.rgb*v.lighting.x*(sunny+through*vec3f(1.28,1.1,.46))*(.34+.66*crown)
         +headlight(v.world,normalize(f.eye.xyz-v.world));
-    let rgb=composite(albedo*light,v.clip.xy/vec2f(f.right.w,f.up.w),dist);
+    var radiance=albedo*light;
+    if(v.heat>.01){
+        let flow=v.world.xz*.93+vec2f(v.world.y*.4-f.eye.w*1.6,v.world.y*.36);
+        let flame=noise(flow)+.45*noise(flow*3.9);
+        let heat=saturate(v.heat*1.26+flame-.65-v.uv.y*.96);
+        radiance+=vec3f(1.8,.16,.012)*heat*heat+vec3f(1.7,.74,.05)*pow(heat,8.);
+    }
+    let rgb=composite(radiance,v.clip.xy/vec2f(f.right.w,f.up.w),dist);
     return LeafPixel(vec4f(rgb,0.),1./v.clip.w,(1u<<count)-1u);
 }
 
@@ -128,8 +148,11 @@ fn blade_ground(cell:vec2i)->f32{
     let limit=94.*spacing;
     if(dot(delta,delta)>limit*limit || dot(delta,f.look.xz)< -3.-limit*abs(f.look.y)){return Tuft();}
     let field=p+f.region-vec2f(f.field.x,0.);
-    let strip=abs(field.x)<209. && abs(field.y)<f.field.y+84.;
-    if(strip && paved_ground(field)){return Tuft();}
+    var verge=100.;
+    if(abs(field.x)<240. && abs(field.y)<f.field.y+116.){
+        verge=pavement_distance(field);
+        if(verge<.25+1.4*seed){return Tuft();}
+    }
     let grid=p*(1024./period);
     let tile=vec2i(floor(grid));
     let b=blade_ground(tile+vec2i(1,0));
@@ -141,13 +164,18 @@ fn blade_ground(cell:vec2i)->f32{
     let height=h+dot(slope,select(local,local-1.,flip))-subsidence(p);
     if(height<6. || height>610. || dot(slope,slope)>158.){return Tuft();}
     let root=vec3f(p.x,height,p.y);
+    if(f.scar.z>0.){
+        let hit=skid_at(root);
+        if(hit.z<1.4+seed*1.75+f.scar.w*smoothstep(.1,1.8,hit.w)*3.2){return Tuft();}
+    }
     let dist=distance(root,f.eye.xyz);
     let growth_factor=1.-smoothstep(.45*limit,limit,dist);
     if(growth_factor<=0.){return Tuft();}
     let habitat_data=habitat_at(p);
     let clump=noise(p*.25);
     let variant=hash(cell+4.);
-    let size=(.22+.33*variant)*(.67+.71*clump)*select(1.,.57,strip)*growth_factor*select(1.,.8,near);
+    let mown=1.-smoothstep(1.,32.,verge);
+    let size=(.22+.33*variant)*(.67+.71*clump)*(1.-.65*mown)*growth_factor*select(1.,.8,near);
     let corner=vec2f(f32(index%2u),f32(index/2u));
     let axis=normalize(vec2f(-delta.y,delta.x)+delta*(seed-.5)*2.5+vec2f(.0001,0.));
     let wind=sin(dot(p,vec2f(.44,.29))+f.eye.w*2.7)*min(.25,.043+.009*f.storm.y);
@@ -155,7 +183,7 @@ fn blade_ground(cell:vec2i)->f32{
     let point=root+vec3f(offset.x,(corner.y-.13)*size+dot(slope,offset)/16.-.024,offset.y);
     let crown=textureSampleLevel(canopy_height,linear_repeat,p/period+.5,0.).r;
     let shade=direct_light(root)*aircraft_shadow(root)*(1.-.9*crown);
-    let leaf=mix(vec3f(.128,.093,.045),vec3f(.049,.079,.032),saturate(habitat_data.r+.35*clump-.36*f32(strip)));
+    let leaf=mix(vec3f(.128,.093,.045),vec3f(.049,.079,.032),saturate(habitat_data.r+.35*clump-.36*mown));
     let light=vec3f(.29,.41,.55)*skylight(height)+vec3f(1.51,1.28,.93)*shade*f.light.rgb*saturate(dot(f.key.xyz,normalize(vec3f(-slope.x,16.,-slope.y)))+.14);
     let tint=leaf*light*(.42+1.1*corner.y)*(.62+.65*seed);
     let uv=(corner+floor(vec2f(4.*variant%2.,2.*variant)))*.5;

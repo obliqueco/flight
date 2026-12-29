@@ -19,51 +19,130 @@ fn runway_lamp(d:f32,size:f32,aa:f32)->f32{
     return stripe(d,size,aa)*(1.+3.*f.light.w)+f.light.w*glow;
 }
 
-fn on_apron(p:vec2f)->bool{
-    return p.x>110. && p.x<202. && abs(p.y-1790.)<250.;
+fn apron_distance(point:vec2f)->f32{
+    let p=vec2f(point.x,abs(point.y));
+    let q=abs(p-vec2f(154.,1750.))-vec2f(29.,190.);
+    let pad=length(max(q,vec2f(0.)))+min(max(q.x,q.y),0.)-16.;
+    let taper=(p.x-174.+abs(p.y-1750.)-166.)*.707;
+    return -fillet(-pad,-taper,32.);
 }
 
-fn taxi_pavement(p:vec2f,exit:f32)->bool{
-    let connector=p.x>28. && p.x<122. && exit<14.;
-    return (abs(p.x-122.)<14. && abs(p.y)<2054.) || on_apron(p) || connector;
+fn service_lane(p:vec2f)->f32{
+    let z=abs(p.y);
+    let x=165.+15.*sin(z*.004)+6.*sin(z*.009);
+    return max(abs(p.x-x)-3.2,z-1640.);
 }
 
-fn paved_ground(p:vec2f)->bool{
-    let exit=abs(fract((p.y+340.)/680.)-.5)*680.;
-    return (abs(p.x)<43. && abs(p.y)<f.field.y+76.) || taxi_pavement(p,exit);
+fn yard_shadow(p:vec2f,center:vec2f,half_size:vec2f,height:f32)->f32{
+    let ray=f.key.xz*height/max(.09,f.key.y);
+    let q=p-center;
+    let side=vec2f(-ray.y,ray.x)/max(.001,length(ray));
+    let delta=abs(q+.5*ray)-half_size-.5*abs(ray);
+    let flank=abs(dot(q,side))-dot(half_size,abs(side));
+    return 1.-smoothstep(-.2,.55,max(flank,max(delta.x,delta.y)));
 }
 
-fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
+fn airfield_shadow(p:vec2f)->f32{
+    let z=sign(p.y);
+    if(abs(p.x-53.)<21.){
+        let station=select(select(68.,635.,abs(p.y)>350.),select(1240.,1940.,abs(p.y)>1590.),abs(p.y)>940.);
+        if(abs(abs(p.y)-station)<21.){
+            let sign_base=vec2f(53.,station*z)-.53*f.key.xz/max(.09,f.key.y);
+            return 1.-.88*yard_shadow(p,sign_base,vec2f(1.6,.12),.98);
+        }
+    }
+    if(abs(p.x+78.)<102. && abs(abs(p.y)-1600.)<102.){
+        let base=vec2f(-78.,1600.*z);
+        let pole=yard_shadow(p,base,vec2f(.09),8.);
+        let tip=p-base+8.*f.key.xz/max(.09,f.key.y);
+        let wind=normalize(f.front.zw+vec2f(.001,0.));
+        let t=clamp(dot(tip,wind),0.,4.4);
+        let sock=1.-smoothstep(.12,.82,length(tip-wind*t)+t*.065);
+        return 1.-.8*max(pole,sock);
+    }
+    if(abs(abs(p.y)-1750.)>220. || p.x< -10. || p.x>365.){return 1.;}
+    let hangar=yard_shadow(p,vec2f(199.,1750.*z),vec2f(19.,29.),13.);
+    let office=yard_shadow(p,vec2f(201.,1750.*z+36.),vec2f(13.,7.),4.9);
+    let vans=max(yard_shadow(p,vec2f(170.,1797.*z),vec2f(1.25,3.2),2.55),
+                 yard_shadow(p,vec2f(176.,1797.*z),vec2f(1.25,3.2),2.55));
+    return 1.-.96*max(max(office,hangar),vans);
+}
+
+fn turnout(p:vec2f)->vec2f{
+    let z=abs(p.y);
+    let t=saturate((z-select(685.,845.,p.y>0.))/236.);
+    let ramp=(p.x-122.*t*t*(3.-2.*t))*inverseSqrt(1.+pow(732./236.*t*(1.-t),2.));
+    let bend=length(vec2f(max(0.,abs(p.x-61.)-19.),max(0.,z-2000.)))-42.;
+    return vec2f(ramp,bend);
+}
+
+fn fillet(a:f32,b:f32,r:f32)->f32{
+    let overlap=max(r-abs(a-b),0.);
+    return min(a,b)-.25*overlap*overlap/r;
+}
+
+fn pavement_distance(p:vec2f)->f32{
+    let z=abs(p.y);
+    let route=turnout(p);
+    let taxi=select(abs(p.x-122.),abs(route.y),z>=2000.)-13.;
+    let apron=apron_distance(p);
+    let ramp=max(abs(route.x)-12.,max(abs(p.x-61.)-52.,abs(z-875.)-250.));
+    let crossing=max(abs(p.x-61.)-61.,z-13.);
+    let strip=-fillet(43.-abs(p.x),f.field.y+76.-z,30.);
+    let link=min(crossing,ramp);
+    let spine=fillet(taxi,apron,26.);
+    let joined=fillet(strip,spine,36.*smoothstep(1940.,1990.,z)+1.);
+    return min(fillet(joined,link,24.),service_lane(p));
+}
+
+fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec3f{
     let footprint=max(length(px),length(py));
     let x=abs(p.x);
     let end=f.field.y-abs(p.y);
     let aa=clamp(footprint*.38,.025,2.);
     let wide=clamp(.6*(abs(px.xz)+abs(py.xz)),vec2f(.02),vec2f(2.));
-    let patches=noise(p*.052);
+    let weathering=mat2x2f(.8,.6,-.6,.8)*p;
+    let patches=.6*noise(weathering*.029)+.4*noise(p*.091+weathering*.038);
     var base=vec3f(0.);
     var tilt=vec2f(0.);
     var rough=.95;
     let taxi=abs(p.x-122.);
-    let exit=abs(fract((p.y+340.)/680.)-.5)*680.;
-    let taxiway=taxi_pavement(p,exit);
+    let route=turnout(p);
+    let apron=apron_distance(p)<0.;
+    let z=abs(p.y);
+    let road=service_lane(p)<3. && !apron;
+    let taxiway=!road && (p.x>43. || (p.x>28. && (z<16. || abs(route.x)<14. || abs(route.y)<14.)));
     let runway=x<36. && end>=0.;
     var lights=vec3f(0);
-    let paved=paved_ground(p);
     if(f.eye.y<0.){
-        return vec4f(land_light(select(vec3f(.11,.12,.02),vec3f(.1),paved),vec3f(0,1,0),beam,10.),0.);
+        return land_light(vec3f(.08),vec3f(0,1,0),beam,8.);
     }
-    if(paved){
-        let grit=micro_surface(12,p*.5,px.xz*.5,py.xz*.5);
+    {
+        var grit=vec3f(0.);
+        if(footprint<.15){
+            let samples=surface_patches(p*.5);
+            grit=samples.weights.x*micro_surface(12,samples.a,px.xz*.5,py.xz*.5)
+                +samples.weights.y*micro_surface(12,samples.b,px.xz*.5,py.xz*.5)
+                +samples.weights.z*micro_surface(12,samples.c,px.xz*.5,py.xz*.5);
+        }
         let grain=saturate(.56+.58*grit.z);
-        let seam=abs(fract(p/6.+.5)-.5)*6.;
-        let joints=stripe(min(seam.x,seam.y),.022,aa);
-        let tile=hash(floor(p/6.));
-        base=vec3f(.118,.117,.113)*(.55+.6*grain+.24*patches+.12*tile-.3*joints);
+        let paving=noise(p*vec2f(.13,.004));
+        let streaks=noise(p*vec2f(.76,.025));
+        let binder=mix(vec3f(.049,.053,.059),vec3f(.102,.102,.097),.58*paving+.42*patches);
+        base=binder*(.69+.38*grain+.22*streaks);
         tilt=.74*grit.xy;
-        rough=.79+.16*grit.z+.08*joints;
+        rough=.76+.16*grit.z+.07*paving;
+        if(apron){
+            let stain=.55*patches+.3*noise(weathering*.17)+.15*noise(p*.51);
+            base=vec3f(.142,.138,.128)*(.51+.46*grain+.42*stain);
+        }
+        if(road){
+            let tracks=abs(service_lane(p)+2.3);
+            base=vec3f(.114,.102,.086)*(.55+.55*grain+.3*patches+.15*smoothstep(.04,.55,tracks));
+        }
         if(footprint<.35){
             let aggregate=micro_surface(14,p.yx*.13,px.zx*.13,py.zx*.13);
-            let stone=terrain_scan(p/17.,0,px.xz/17.,py.xz/17.);
+            let stone=scattered_scan(p/17.,0,px.xz/17.,py.xz/17.);
             let fade=1.-smoothstep(.06,.35,footprint);
             let flecks=clamp(dot(stone.base,vec3f(2.2))-.93,-.55,.55);
             base*=1.+fade*(.31*flecks+.35*aggregate.z);
@@ -72,11 +151,23 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
         }
         var white=0.;
         var gold=0.;
+        var deposit=0.;
         if(runway){
-            let rubber=exp(-.21*pow(abs(x-1.65),2.))+.37*exp(-.55*abs(x-5.));
-            let scuffs=noise(p*vec2f(3.,.043));
-            let deposit=rubber*scuffs*smoothstep(55.,360.,end)*(1.-smoothstep(410.,1340.,end));
-            base*=1.-.62*deposit;
+            let lane=abs(p.x-1.6*(noise(vec2f(p.y*.009,4.3))-.5));
+            let rubber=exp(-.055*pow(abs(lane-3.1),2.))+.24*exp(-.32*abs(lane-8.));
+            let scuffs=.24+.49*streaks+.27*noise(p*vec2f(3.,.043));
+            deposit=rubber*scuffs*smoothstep(72.,300.,end)*(1.-smoothstep(410.,1340.,end));
+            let repair=vec2f(p.x+15.+3.*noise(vec2f(p.y*.005,9.)),p.y);
+            let edge=max(abs(repair.x)-6.2,abs(repair.y+1320.)-84.)+.39*(patches-.5);
+            let resurfaced=1.-smoothstep(-aa,aa,edge);
+            base*=1.-.29*resurfaced;
+            rough-=.09*resurfaced;
+            if(footprint<.65){
+                let fault=abs(noise(p*vec2f(.48,.087)+.18*weathering)-.48);
+                let seal=(1.-smoothstep(.003,.012+.2*footprint,fault))*smoothstep(.55,.79,patches);
+                base*=1.-.47*seal*(1.-smoothstep(.04,.65,footprint));
+            }
+            base*=1.-.81*deposit;
             rough-=.19*deposit;
             white=stripe(x-32.,.36,wide.x);
             if(end>119.){
@@ -91,21 +182,35 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
                 if(x>3. && x<31.){white=max(white,keys*stripe(end-28.,15.,wide.y));}
                 white=max(white,runway_number(vec2f(p.x,end-80.),p.y<0.,aa));
             }
-            if(exit<32. && p.x>2. && p.x<32.){
-                gold=stripe(length(vec2f(p.x-32.,exit-30.))-30.,.19,aa);
-            }
         }else if(taxiway){
-            if(abs(p.y)<2040.){gold=stripe(taxi,.2,wide.x);}
-            if(p.x<122.){gold=max(gold,stripe(exit,.2,aa));}
-            if(exit<12.){gold=max(gold,stripe(abs(p.x-79.)-1.,.23,aa));}
-            if(on_apron(p) && p.x>121. && p.x<187.){
-                gold=max(gold,stripe((fract(p.y/60.)-.5)*60.,.16,aa));
+            if(z<2000.){gold=stripe(taxi,.2,wide.x);}
+            if(apron && p.x>121. && p.x<180. && abs(z-1750.)<150.){
+                let stand=abs(fract((z-1750.+.33*(p.x-122.))/63.+.5)-.5)*63.;
+                if(z<1770. || z>1820. || p.x<148.){gold=max(gold,stripe(stand,.16,aa));}
+                let bay=abs(vec2f(p.x-173.,z-1797.));
+                if(bay.x<6. && bay.y<4.8){
+                    white=max(white,stripe(min(abs(bay.x-5.),bay.x),.085,aa));
+                    base*=.87+.22*grain-.22*smoothstep(.3,.91,streaks);
+                }
             }
-        }else{
-            base*=.73;
+        }else if(!road){
+            base=mix(base,vec3f(.15,.135,.113)*(.65+.6*grain),.46+.21*patches);
             if(end<0. && x<26.){gold=stripe((fract((end+.7*x)/24.)-.5)*24.,.8,aa);}
         }
-        let wear=.72+.28*grain;
+        if(z>=2000. && p.x>=0.){
+            gold=max(gold,stripe(route.y,.2,aa));
+        }
+        if(z>660. && z<1100. && p.x>1.){
+            gold=max(gold,stripe(route.x,.2,aa));
+        }
+        if(z<30. && p.x>=0. && p.x<=122.){
+            let corner=length(vec2f(max(0.,abs(p.x-61.)-31.),30.-z))-30.;
+            gold=max(gold,stripe(corner,.2,aa));
+        }
+        if(p.x>60. && ((z<13.) || (z>2000. && abs(route.y)<13.))){
+            gold=max(gold,stripe(abs(p.x-70.)-1.,.23,wide.x));
+        }
+        let wear=(.61+.25*grain+.21*patches)*(1.-.47*deposit);
         base=mix(base,vec3f(.76,.77,.70)*wear,white);
         base=mix(base,vec3f(.93,.53,.046)*wear,gold);
         let marking=max(white,gold);
@@ -113,27 +218,6 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
         tilt*=1.-.32*marking-.31*wet;
         base*=1.-.24*wet;
         rough=clamp((rough-.12*marking)*(1.-.61*wet),.18,1.);
-    }else{
-        let coarse=terrain_scan(p/41.,3,px.xz/41.,py.xz/41.);
-        base=coarse.base;
-        tilt=.4*coarse.normal.xy;
-        let detail=1.-smoothstep(.28,2.7,footprint);
-        if(detail>0.){
-            let fine=terrain_scan(p/7.3,3,px.xz/7.3,py.xz/7.3);
-            base=mix(base,fine.base,.45*detail);
-            tilt+=.45*fine.normal.xy*detail;
-            let shoots=micro_surface(18,p*.74,px.xz*.74,py.xz*.74);
-            base*=1.+.54*shoots.z;
-            tilt+=.63*shoots.xy;
-        }
-        if(f.epic>0.){
-            let growth=detail_scan(p,18,px.xz,py.xz,3.8);
-            let mottling=detail_scan(p,17,px.xz,py.xz,173.);
-            base*=1.+.51*growth.z+.34*mottling.z;
-            tilt+=.55*growth.xy;
-        }
-        let cut=fract((p.x+.15*p.y)/17.);
-        base*=mix(vec3f(.50,.86,.40),vec3f(.78,1.,.52),patches)*(.92+.12*step(.5,cut));
     }
     if(end>0. && abs(x-33.5)<7.){
         let lamp=length(vec2f(x-33.5,(fract(p.y/48.+.5)-.5)*48.));
@@ -144,6 +228,5 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
         lights=select(vec3f(.08,1.6,.42),vec3f(2.,.06,.03),view.z*p.y<0.)*runway_lamp(lamp,.25,aa);
     }
     let normal=normalize(vec3f(tilt.x,1.,-tilt.y));
-    let color=lights+base*(headlight(vec3f(p.x+f.field.x-f.region.x,10.,p.y-f.region.y),normal)+vec3f(.29,.40,.56)*skylight(10.)+vec3f(.20,.18,.14)*f.light.w*select(0.,1.,paved))+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,f.key.xyz)));
-    return vec4f(color,select(0.,1.,paved));
+    return lights+base*(headlight(vec3f(p.x+f.field.x-f.region.x,8.,p.y-f.region.y),normal)+vec3f(.29,.40,.56)*skylight(8.)+vec3f(.20,.18,.14)*f.light.w)+beam*sunlight_brdf(base,normal,view,rough,0.,saturate(dot(normal,f.key.xyz)));
 }

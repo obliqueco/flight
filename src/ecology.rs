@@ -39,23 +39,23 @@ pub struct Habitat {
 }
 
 impl Habitat {
-    fn at(terrain: &Terrain, p: Vec2, h: f32) -> Self {
+    pub(crate) fn at(terrain: &Terrain, p: Vec2, h: f32) -> Self {
         let slope = Vec2::new(
             terrain.sample(p + Vec2::X * CELL) - terrain.sample(p - Vec2::X * CELL),
             terrain.sample(p + Vec2::Y * CELL) - terrain.sample(p - Vec2::Y * CELL),
         ) / (2. * CELL);
         let up = 1. / (1. + slope.length_squared()).sqrt();
         let basin = noise(p, 11) * 0.67 + noise(p, 41) * 0.33;
-        let patch = noise(p, 97) * 0.65 + noise(p, 251) * 0.35;
+        let patch = noise(p, 97) * 0.58 + noise(p, 251) * 0.27 + noise(p, 573) * 0.15;
         let moisture = (0.52
             + 1.25 * (basin - 0.5)
             + 0.24 * (patch - 0.5)
             + 0.21 * up * slope.dot(Vec2::new(0.9, 0.44))
             - 0.22 * smoothstep(380., 940., h))
         .clamp(0., 1.);
-        let woodland = smoothstep(0.43, 0.64, patch + 0.6 * (moisture - 0.46))
+        let woodland = smoothstep(0.47, 0.59, patch + 0.6 * (moisture - 0.46))
             * smoothstep(0.55, 0.81, up)
-            * smoothstep(12., 38., h)
+            * smoothstep(12., 30., h)
             * (1. - smoothstep(410., 620., h + 135. * (1. - moisture)));
         Self {
             moisture,
@@ -134,9 +134,17 @@ pub fn scatter(
             let jitter = Vec2::new(hash(x, z), hash(z + 5393, x));
             let p = (Vec2::new(x as f32, z as f32) + jitter) * spacing - PERIOD * 0.5;
             let h = terrain.sample(p);
-            if !band.contains(&h) || ((p.x - FIELD_X).abs() < 264. && p.y.abs() < RUNWAY_END + 176.)
-            {
+            if !band.contains(&h) {
                 continue;
+            }
+            let edge = Vec2::new((p.x - FIELD_X).abs() - 224., p.y.abs() - RUNWAY_END - 128.)
+                .max(Vec2::ZERO)
+                .length();
+            if edge < 164. {
+                let fringe = 54. + 82. * noise(p, 49);
+                if edge < 16. + jitter.x * fringe || ((p.x - FIELD_X).abs() < 110. && edge < 96.) {
+                    continue;
+                }
             }
             if hash(x + 7241, z) >= probability(&Habitat::at(terrain, p, h), h) {
                 continue;

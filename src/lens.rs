@@ -97,7 +97,24 @@ impl Lens {
         if (uv - 0.5).abs().max_element() > 0.5 {
             return false;
         }
-        self.deposit(material, uv, (b - a) / self.dt, seed);
+        let incident = (b - a) / self.dt;
+        let energy = (incident.length() / 145.).min(1.);
+        let area = Vec2::new(self.aspect, 1.);
+        if let Some(mark) = self.marks.iter_mut().rev().find(|mark| {
+            mark.material == material
+                && ((mark.uv - uv) * area).length_squared() < mark.radius * mark.radius
+        }) {
+            let wet = material == Material::Water;
+            let amount = (0.003 + 0.016 * seed) * (0.6 + 0.8 * energy);
+            mark.radius = mark
+                .radius
+                .hypot(amount)
+                .min(if wet { 0.037 } else { 0.017 });
+            mark.age *= 0.25;
+            mark.lifetime = mark.lifetime.max(if wet { 2.8 } else { 3.8 });
+        } else {
+            self.deposit(material, uv, incident, seed);
+        }
         true
     }
 
@@ -108,20 +125,28 @@ impl Lens {
         let wet = material == Material::Water;
         let energy = (incident.length() / 145.).min(1.);
         let radius = if wet {
-            0.004 + 0.016 * seed.powi(2)
+            0.004 + 0.018 * seed.powi(2)
         } else {
-            0.002 + 0.006 * seed.powi(2)
+            0.002 + 0.008 * seed.powi(2)
         } * (0.65 + 0.65 * energy);
         let lifetime = if wet { 2.6 } else { 3.2 } * (0.7 + seed);
         let slide = (incident.truncate() * 0.002).clamp_length_max(0.18);
-        let count = if wet && energy + seed > 1.25 { 4 } else { 1 };
+        let count = if energy + seed > 1.25 {
+            if wet {
+                5 + (seed * energy * 6.) as usize
+            } else {
+                3
+            }
+        } else {
+            1
+        };
         for i in 0..count {
             let k = (seed + i as f32 * 0.618034).fract();
-            let scatter = Vec2::from_angle(39. * k) * radius * (1.5 + 2.8 * k);
+            let scatter = Vec2::from_angle(39. * k) * radius * (1.5 + 4.8 * k);
             let (offset, size) = if i == 0 {
                 (Vec2::ZERO, 1.)
             } else {
-                (scatter, 0.14 + 0.24 * k)
+                (scatter, 0.16 + 0.32 * k)
             };
             if self.marks.len() == MAX_MARKS {
                 self.marks.pop_front();
@@ -248,6 +273,26 @@ mod tests {
         assert!(lens.intercept(drop, drop, Material::Water, 0.2));
         assert_eq!(lens.marks.len(), 1);
         assert!(lens.marks[0].uv.abs_diff_eq(Vec2::new(0.75, 0.25), 1e-5));
+    }
+
+    #[test]
+    fn repeated_hits_grow_only_the_matching_material() {
+        let mut lens = Lens::default();
+        lens.advance(0., camera(Vec3::ZERO), 2., Vec3::ZERO);
+        lens.advance(0.01, camera(Vec3::NEG_Z * 3.), 2., Vec3::ZERO);
+        let drop = Vec3::NEG_Z * 2.;
+        let miss = drop + Vec3::X * 3.;
+        assert!(!lens.intercept(miss, miss, Material::Water, 0.9));
+        assert!(lens.marks.is_empty());
+        assert!(lens.intercept(drop, drop, Material::Water, 0.2));
+        let initial = lens.marks[0].radius;
+        assert!(lens.intercept(drop, drop, Material::Grit, 0.2));
+        assert_eq!(lens.marks[0].radius, initial);
+        let grit = lens.marks[1].radius;
+        assert!(lens.intercept(drop, drop, Material::Water, 0.2));
+        assert_eq!(lens.marks.len(), 2);
+        assert!(lens.marks[0].radius > initial);
+        assert_eq!(lens.marks[1].radius, grit);
     }
 
     #[test]

@@ -388,9 +388,10 @@ impl Combat {
         terrain: &Terrain,
         wind: Vec3,
         out: &mut Vec<f32>,
-    ) {
+    ) -> Option<Vec3> {
         let cursor = view.steering_point(self.sight.unwrap_or(self.player.nose()), aspect);
         let mut enemy = 0.;
+        let mut emitter = None;
         let mut pan = 0.;
         let guns = self.fighters.iter().map(|bot| (bot.jet, &bot.gun));
         let batteries = self.fleet.batteries.iter();
@@ -399,6 +400,7 @@ impl Combat {
             let volume = gun.spool / (1. + delta.length_squared() / 360000.);
             if volume > enemy {
                 enemy = volume;
+                emitter = Some(jet.position);
                 pan = delta.normalize_or_zero().dot(view.right);
             }
         }
@@ -469,5 +471,6 @@ impl Combat {
         let watching = self.launching().is_some();
         self.fleet
             .cues(self.player.position, watching, project, out);
+        emitter
     }
 }

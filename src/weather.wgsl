@@ -79,7 +79,7 @@ fn rain_cover(p:vec2f)->vec2f {
 
 fn rain_field(p:vec2f)->f32 {
     let rain=smoothstep(vec2f(.3),vec2f(.76),rain_cover(p));
-    return mix(rain.x,rain.y,saturate(f.front.x/max(f.front.y,.0001)));
+    return mix(rain.x,rain.y,f.advection.w);
 }
 
 fn overturn(eddy:vec2f)->vec3f {
@@ -92,7 +92,7 @@ fn low_cloud(p:vec3f,h:f32,dist:f32)->f32 {
     let uvw=cloud_coords(p)+vec3f(.36,.53,.71);
     let front=textureSampleLevel(shapes,linear_repeat,vec3f(uvw.x,.37,uvw.z),0.);
     let cover=rain_cover(p.xz);
-    let showers=smoothstep(0.,.5,f.front.y-f.front.x);
+    let showers=smoothstep(0.,.5,f.front.y*(1.-f.advection.w));
     let banks=smoothstep(vec2f(.06),vec2f(.42),cover);
     let breaks=showers*(1.-banks.x);
     let bank=max(banks.x*showers,banks.y*f.front.x);
