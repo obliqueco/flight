@@ -98,6 +98,9 @@ impl<R: Renderer> Game<R> {
             .weapons
             .combat
             .models(&mut data[FIGHTERS..STAGED], origin, fraction);
+        for (i, engine) in self.weapons.combat.engines().enumerate() {
+            data[FIGHTERS + 16 * i + 7] = engine.power;
+        }
         let hostile = self
             .weapons
             .hostile_models(&mut data[HOSTILE..CATAPULT], origin, fraction);
@@ -164,6 +167,7 @@ impl<R: Renderer> Game<R> {
         let models = |visible: bool| Models {
             region,
             deck_camera: self.airshow.is_some(),
+            launcher: self.airshow.as_ref().and_then(|show| show.launcher),
             hostiles,
             aircraft: visible.then_some(pos),
             gear: self.track.gear,
@@ -217,11 +221,20 @@ impl<R: Renderer> Game<R> {
             main,
         );
 
+        let last_engine = fighters
+            .iter()
+            .chain(staged.iter().flatten())
+            .enumerate()
+            .filter_map(|(i, jet)| jet.map(|_| i))
+            .last();
+        let plume_end = last_engine.map_or(2 + missiles, |i| {
+            2 + weapons::STATIONS as u32 + 2 * (i as u32 + 1)
+        });
         let plumes = [
             main.sphere(plume, 8.) && view != 1,
             eye.y < 160. && reflected.sphere(plume, 8.),
         ]
-        .map(|visible| (if flying && visible { 0 } else { 2 })..2 + missiles);
+        .map(|visible| (if flying && visible { 0 } else { 2 })..plume_end);
         if self.crash.is_none()
             && (aircraft
                 || reflected_aircraft

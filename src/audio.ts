@@ -914,7 +914,7 @@ async function loadMixer(
   };
 }
 
-function cannonLoop(ctx: AudioContext, output: AudioNode) {
+function cannonBuffer(ctx: AudioContext) {
   const buffer = ctx.createBuffer(
     1,
     Math.ceil(ctx.sampleRate * 1.3),
@@ -935,7 +935,19 @@ function cannonLoop(ctx: AudioContext, output: AudioNode) {
         Math.sin(t * 100 * Math.PI) * 0.24,
     );
   }
-  return sampleLoop(ctx, buffer, 1, output);
+  return buffer;
+}
+
+function cannonLoop(ctx: AudioContext, output: AudioNode) {
+  return sampleLoop(ctx, cannonBuffer(ctx), 1, output);
+}
+
+function weaponDistance(paths: Float32Array) {
+  return Math.hypot(paths[0], paths[1], paths[2]);
+}
+
+function weaponGain(distance: number) {
+  return 1 / Math.hypot(1, distance / 165);
 }
 
 function spatialReport(
@@ -949,6 +961,7 @@ function spatialReport(
   gain: number,
   cutoff: number,
   crack = 0,
+  duration = 0,
 ) {
   const now = ctx.currentTime;
   for (let at = 0; at < pointSize; at += 5) {
@@ -958,6 +971,9 @@ function spatialReport(
     const distance = Math.hypot(positionX, positionY, positionZ);
     const start = now + distance / speed;
     const level = new GainNode(ctx, { gain: transmission * (gain + crack) });
+    if (duration) {
+      level.gain.setTargetAtTime(0, start + duration, 0.015);
+    }
     if (crack)
       level.gain.setTargetAtTime(transmission * gain, start + 0.25, 0.45);
     const source = new AudioBufferSourceNode(ctx, { buffer, playbackRate });
@@ -987,6 +1003,7 @@ function spatialReport(
     active.add(source);
     source.onended = () => active.delete(source);
     source.start(start);
+    if (duration) source.stop(start + duration + 0.09);
   }
 }
 
@@ -1027,6 +1044,8 @@ async function weaponSounds(
   const fire = sampleLoop(ctx, flames, 8, scene.fire);
   const gun = cannonLoop(ctx, scene.body);
   const hostile = cannonLoop(ctx, scene.hostile);
+  let missileAway = false;
+  let detonated = false;
   const flameMotion = loopMotion();
 
   function blast(gain: number, rate: number) {
@@ -1116,7 +1135,45 @@ async function weaponSounds(
         blast(0.56, 0.94 + 0.12 * Math.random());
       }
     },
+    showcaseMissile(paths: Float32Array, power: number, hit: number) {
+      const away = paths[3] > 0;
+      const gain = weaponGain(weaponDistance(paths));
+      if (away && !missileAway) {
+        spatialReport(
+          ctx,
+          output,
+          active,
+          paths,
+          scene.speed,
+          launch,
+          1,
+          gain * 0.85,
+          12500,
+        );
+      }
+      if (hit && !detonated && scene.impact) {
+        spatialReport(
+          ctx,
+          output,
+          active,
+          scene.impact,
+          scene.speed,
+          impact,
+          0.96,
+          weaponGain(weaponDistance(scene.impact)) * 1.1,
+          13500,
+        );
+      }
+      missileAway = away;
+      detonated = !!hit;
+      motor.level.gain.setTargetAtTime(
+        gain * power * 0.46,
+        ctx.currentTime,
+        0.04,
+      );
+    },
     reset() {
+      missileAway = detonated = false;
       motor.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
       fire.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
       gun.level.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
@@ -1340,6 +1397,9 @@ export class EngineAudio {
   private weatherMix?: Awaited<ReturnType<typeof weatherSounds>>;
   private aircraft?: Awaited<ReturnType<typeof aircraftSounds>>;
   private weaponsMix?: Awaited<ReturnType<typeof weaponSounds>>;
+  private showGun?: AudioBuffer;
+  private showRounds = 0;
+  private showReports = new Set<AudioBufferSourceNode>();
   private suspendTimer?: number;
   private enabled = false;
   private onDeck = false;
@@ -1375,7 +1435,11 @@ export class EngineAudio {
       this.weaponsMix?.reset();
       this.weatherMix?.reset();
       this.scene?.reset();
-      this.suspendTimer = window.setTimeout(() => void ctx.suspend(), 70);
+      const tail = immediate ? this.impactSound?.buffer?.duration : 0;
+      this.suspendTimer = window.setTimeout(
+        () => void ctx.suspend(),
+        70 + (tail ?? 0) * 1000,
+      );
       return;
     }
     if (!volume) return;
@@ -1467,11 +1531,45 @@ export class EngineAudio {
     this.weatherMix?.update(sky, this.earAltitude, knots, camera === 1);
   }
 
+  showcase(frame: Float32Array) {
+    const ctx = this.context;
+    if (!this.active || !ctx || !this.output) return;
+    const [rounds, power, hit] = frame.subarray(-3);
+    const paths = frame.subarray(hostileGun, hostileGun + pointSize);
+    if (!rounds) this.showRounds = 0;
+    if (rounds > this.showRounds && paths[3]) {
+      this.showGun ??= cannonBuffer(ctx);
+      const packets = Math.ceil((rounds - this.showRounds) / 8);
+      spatialReport(
+        ctx,
+        this.output,
+        this.showReports,
+        paths,
+        frame[listener],
+        this.showGun,
+        1,
+        0.68 * weaponGain(weaponDistance(paths)),
+        13000,
+        0,
+        Math.min(0.45, packets * 0.08),
+      );
+      this.showRounds += packets * 8;
+    }
+    this.weaponsMix?.showcaseMissile(
+      frame.subarray(points, points + pointSize),
+      power,
+      hit,
+    );
+  }
+
   weapons(state: WeaponState, before?: WeaponState) {
     if (this.active && before) this.weaponsMix?.update(state, before);
   }
 
   reset() {
+    this.showRounds = 0;
+    for (const source of this.showReports) source.stop();
+    this.showReports.clear();
     this.aircraft?.reset();
     this.proximity?.reset();
     this.scene?.reset();
@@ -1479,6 +1577,34 @@ export class EngineAudio {
     this.weatherMix?.reset();
     this.mixer?.apply();
     this.stopImpact();
+  }
+
+  fatalImpact(volume: number) {
+    const ctx = this.context;
+    if (!ctx || !this.active || !volume) return;
+    const buffer = ctx.createBuffer(
+      1,
+      Math.ceil(ctx.sampleRate * 2.6),
+      ctx.sampleRate,
+    );
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) {
+      const t = i / ctx.sampleRate;
+      const phase = 2 * Math.PI * (45 * t + 4 * (1 - Math.exp(-16 * t)));
+      const thud =
+        (Math.sin(phase) + 0.22 * Math.sin(2 * phase)) *
+        (1 - Math.exp(-230 * t)) *
+        Math.exp(-6 * t);
+      const ring =
+        Math.sin(2 * Math.PI * 3240 * t) *
+        (1 - Math.exp(-9 * t)) *
+        Math.exp(-1.9 * t);
+      samples[i] = volume * (0.25 * thud + 0.009 * ring);
+    }
+    const source = new AudioBufferSourceNode(ctx, { buffer });
+    this.impactSound = source;
+    source.connect(ctx.destination);
+    source.start();
   }
 
   async impact(water: boolean, enabled: boolean) {
@@ -1510,6 +1636,7 @@ export class EngineAudio {
     this.scene = undefined;
     this.proximity = undefined;
     this.weaponsMix = undefined;
+    this.showGun = undefined;
     this.weatherMix = undefined;
     this.aircraft = undefined;
     this.impacts = undefined;

@@ -101,15 +101,10 @@ impl Effects<'_> {
         }
     }
 
-    fn nozzles(&mut self, position: Vec3, jet: Aircraft, burner: bool) {
-        let (radius, length, glow) = if burner {
-            (0.8, 3.6, 0.75)
-        } else {
-            (0.57, 1.25, 0.27)
-        };
+    fn nozzle_glow(&mut self, position: Vec3, jet: Aircraft) {
         for x in [-1.04, 1.04] {
             let nozzle = position + jet.pose.body * Vec3::new(x, 0., 7.1);
-            self.emit(nozzle, radius, -jet.nose() * length, glow, [0., 0., 9.]);
+            self.emit(nozzle, 0.42, -jet.nose() * 0.12, 0.12, [0., 0., 9.]);
         }
     }
 
@@ -159,10 +154,6 @@ impl Effects<'_> {
                     0.91,
                     [0.6, 0.08, 3.],
                 );
-            } else {
-                // Full afterburner from the holdback to the end of the climb.
-                let burner = bot.launch.as_ref().is_some_and(|launch| launch.cleared);
-                self.nozzles(position, bot.jet, burner);
             }
         }
         for round in combat.rounds.iter().filter(|r| r.tracer) {
@@ -454,7 +445,7 @@ pub fn stage(
         let model = Mat4::from_rotation_translation(body, position);
         models[i * 16..i * 16 + 16].copy_from_slice(&model.to_cols_array());
         positions[i] = Some((position, 0.));
-        effects.nozzles(position, jet, true);
+        effects.nozzle_glow(position, jet);
         if values[6] > 0. {
             effects.burst(jet, time + 0.003 * (i + 1) as f32);
         }

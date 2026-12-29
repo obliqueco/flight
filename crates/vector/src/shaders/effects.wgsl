@@ -2,29 +2,38 @@ struct ExhaustRay {
     @builtin(position) pos:vec4f,
     @location(0) ray:vec3f,
     @location(1) @interpolate(flat) origin:vec4f,
+    @location(2) @interpolate(flat) instance:u32,
 }
 
 @vertex fn plume_bounds(@builtin(vertex_index) vertex:u32,@builtin(instance_index) id:u32)->ExhaustRay {
-    let rocket=id>=2u;
+    let rocket=id>=2u && id<6u;
     var model=f.model;
-    var jet=vec3f(2.08*f32(id)-1.04,0.,6.97);
+    var jet=vec3f(2.08*f32(id%2u)-1.04,0.,6.97);
+    if(id>=6u){
+        model=f.scene.fighters[(id-6u)/2u];
+        if(model[3].w==0. || distance(model[3].xyz,f.eye.xyz)>7400.){
+            return ExhaustRay(vec4f(0,0,2,1),vec3f(0),vec4f(0),id);
+        }
+        model[0].w=0.;
+        model[1].w=0.;
+    }
     if(rocket){
         model=f.scene.rockets[id-2u];
         jet=vec3f(0,0,1.9);
         if(f.scene.motors[id-2u]==0. || distance(model[3].xyz,f.eye.xyz)>480.){
-            return ExhaustRay(vec4f(0,0,2,1),vec3f(0),vec4f(0));
+            return ExhaustRay(vec4f(0,0,2,1),vec3f(0),vec4f(0),id);
         }
     }
     let a=f.vp*model*vec4f(jet,1.);
     let b=f.vp*model*vec4f(jet+vec3f(0,0,select(14.,8.,rocket)),1.);
-    if(max(a.w,b.w)<=0.){return ExhaustRay(vec4f(0,0,2,1),vec3f(0),vec4f(0));}
+    if(max(a.w,b.w)<=0.){return ExhaustRay(vec4f(0,0,2,1),vec3f(0),vec4f(0),id);}
     let extent=select(2.35,.84,rocket)/vec2f(length(f.right.xyz),length(f.up.xyz));
     let lo=min((a.xy-extent)/a.w,(b.xy-extent)/b.w);
     let hi=max((a.xy+extent)/a.w,(b.xy+extent)/b.w);
     let uv=mix(lo,hi,.5+.5*corner(vertex));
     let world=f.look.xyz+f.right.xyz*uv.x+f.up.xyz*uv.y;
     let inverse=transpose(mat3x3f(model[0].xyz,model[1].xyz,model[2].xyz));
-    return ExhaustRay(vec4f(uv,0.,1.),inverse*world,vec4f(inverse*(f.eye.xyz-model[3].xyz)-jet,select(jet.x,f32(id),rocket)));
+    return ExhaustRay(vec4f(uv,0.,1.),inverse*world,vec4f(inverse*(f.eye.xyz-model[3].xyz)-jet,select(jet.x,f32(id),rocket)),id);
 }
 
 struct ExhaustSample {
@@ -79,11 +88,23 @@ fn rocket_flame(o:vec3f,d:vec3f,near:f32,far:f32,offset:f32,index:u32)->ExhaustS
         return rocket_flame(o,d,near,far,offset,u32(v.origin.w)-2u);
     }
     let uv=v.pos.xy/vec2f(f.right.w,f.up.w);
-    let burn=augmentation();
-    let spool=smoothstep(.47,1.,f.scene.engine.x);
+    var model=f.model;
+    var burn=augmentation();
+    var spool=smoothstep(.47,1.,f.scene.engine.x);
+    var opening=aperture();
+    if(v.instance>=6u){
+        let index=(v.instance-6u)/2u;
+        model=f.scene.fighters[index];
+        let power=select(model[1].w,1.,index>=3u);
+        burn=smoothstep(.52,.94,power);
+        spool=smoothstep(.1,.75,power);
+        opening=mix(.78,1.06,burn);
+        model[0].w=0.;
+        model[1].w=0.;
+    }
     let expansion=1.-saturate(f.scene.engine.z);
     let reach=.96+burn*(5.1+expansion*1.8);
-    let throat=.45*aperture();
+    let throat=.45*opening;
     let phase=f.eye.w+v.origin.w*7.31;
     let delta=(far-near)/22.;
     var radiance=vec3f(0.);
@@ -116,7 +137,7 @@ fn rocket_flame(o:vec3f,d:vec3f,near:f32,far:f32,offset:f32,index:u32)->ExhaustS
     }
     let transmittance=medium(uv,near).a;
     let distortion=(.08+.26*spool+.21*burn)*min(1.4,haze)/(1.+1.45*radiance.r);
-    let clip=f.vp*f.model*vec4f(o+d*near+vec3f(v.origin.w,0.,6.97),1.);
+    let clip=f.vp*model*vec4f(o+d*near+vec3f(v.origin.w,0.,6.97),1.);
     return ExhaustSample(vec4f(radiance,distortion)*transmittance,clip.z/clip.w);
 }
 

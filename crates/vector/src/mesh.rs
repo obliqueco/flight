@@ -39,6 +39,7 @@ pub fn carrier_maps<T>(map: impl Fn(&[u8]) -> T) -> Vec<T> {
         .collect()
 }
 pub struct Models {
+    pub launcher: Option<usize>,
     pub region: Vec2,
     pub deck_camera: bool,
     pub aircraft: Option<Vec3>,
@@ -547,11 +548,13 @@ impl Mesh {
                 continue;
             }
             let id = 10 + 32 * (i as u32 + 1);
-            if models.staged.is_some() && eye.distance(p) < focal_pixels * 0.2 {
+            if eye.distance(p) < focal_pixels * 0.2 {
                 let end = if gear == 0. { GEAR } else { JET_PARTS };
                 for (part, [_, range]) in (id..).zip(&self.jet[..end]) {
                     pass.draw_indexed(range.clone(), 0, part..part + 1);
                 }
+                let remaining = STATIONS - usize::from(models.launcher == Some(i));
+                pass.draw_indexed(self.stores[remaining].clone(), 0, id..id + 1);
                 continue;
             }
             if gear == 0. {

@@ -286,12 +286,20 @@ export function spawn(
   };
 }
 
+function turn(jet: Fighter, time: number) {
+  const seconds = jet.slot === null ? 0 : (time - jet.start) / 1000;
+  const lateral = 9.81 * Math.tan(clamp(jet.bank, -80, 80) * rad);
+  return { seconds, angle: (lateral * seconds) / 65 };
+}
+
 export function position(jet: Fighter, time: number) {
-  const point = offset(
-    jet.position,
-    basis(jet).forward,
-    jet.slot === null ? 0 : (time - jet.start) * 0.065,
-  );
+  const { seconds, angle } = turn(jet, time);
+  const halfway = { ...jet, heading: jet.heading + angle / (2 * rad) };
+  const chord = angle === 0 ? 1 : (2 * Math.sin(angle / 2)) / angle;
+  const forward = basis(halfway).forward;
+  forward[0] *= chord;
+  forward[2] *= chord;
+  const point = offset(jet.position, forward, seconds * 65);
   point[1] = Math.max(point[1], jet.floor(point[0], point[2]) + jet.clearance);
   return point;
 }
@@ -323,8 +331,12 @@ export function photoLens(camera: Camera) {
   );
 }
 
-function rotation(jet: Fighter) {
-  return [jet.heading * rad, jet.pitch * rad, jet.bank * rad];
+function rotation(jet: Fighter, time: number) {
+  return [
+    jet.heading * rad + turn(jet, time).angle,
+    jet.pitch * rad,
+    jet.bank * rad,
+  ];
 }
 
 export function photoActors(
@@ -338,7 +350,7 @@ export function photoActors(
     +firing,
     ...jets.flatMap((jet) => [
       ...offset(position(jet, time), anchor, -1),
-      ...rotation(jet),
+      ...rotation(jet, time),
       +jet.firing,
     ]),
   );
@@ -348,7 +360,7 @@ export function photoScene([player, ...fighters]: Fighter[], time: number) {
   const anchor = position(player, time);
   return Float32Array.of(
     ...anchor,
-    ...rotation(player),
+    ...rotation(player, time),
     ...photoActors(fighters, time, player.firing, anchor),
   );
 }

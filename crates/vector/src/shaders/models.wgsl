@@ -182,6 +182,7 @@ fn component(id:u32)->mat4x4f {
         var model=f.scene.fighters[(instance>>5u)-1u];
         let gear=model[0].w;
         model[0].w=0.;
+        model[1].w=0.;
         var v=Articulated(p,n,t.xyz);
         if(id>=22u){v=undercarriage(p,n,t.xyz,id,gear,0.);}
         else if(id>=19u){v=gear_door(p,n,t.xyz,id,gear);}

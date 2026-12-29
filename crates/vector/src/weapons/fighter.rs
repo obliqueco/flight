@@ -59,6 +59,7 @@ pub(super) struct Fighter {
     side: f32,
     id: usize,
     low_pass: bool,
+    showcase: bool,
 }
 
 pub(super) struct Engagement<'a> {
@@ -124,7 +125,16 @@ impl Fighter {
             side: if id == 1 { -1. } else { 1. },
             id,
             low_pass,
+            showcase: false,
         }
+    }
+
+    pub fn showcase(&mut self, pursuing: bool, outward: Vec3) {
+        self.showcase = true;
+        if self.low_pass {
+            self.side = (self.jet.pose.body * Vec3::X).dot(outward).signum();
+        }
+        self.break_time = if pursuing { 0.45 } else { 0.95 };
     }
 
     pub fn position(&self, fraction: f32) -> Vec3 {
@@ -162,6 +172,7 @@ impl Fighter {
             side: if id == 1 { -1. } else { 1. },
             id,
             low_pass: false,
+            showcase: false,
         }
     }
 
@@ -283,9 +294,22 @@ impl Fighter {
         let climb = desired.y.clamp(-1., 1.).asin().max(floor).min(0.91);
         let pitch_rate = if floor > self.pitch { 0.56 } else { 0.32 };
         self.pitch += ((climb - self.pitch) * 2.4).clamp(-0.27, pitch_rate) * dt;
-        self.heading = wrap(self.heading + turn * dt);
         let bank = (turn * speed / 9.81).atan() + impairment * 0.23 * phase.cos();
-        self.bank += (bank - self.bank).clamp(-2.3 * dt, 2.3 * dt);
+        let mut actual_turn = turn;
+        if self.showcase {
+            let bank = if self.low_pass {
+                let elapsed = fight.time - 3.1 - self.id as f32 * 0.08;
+                self.side * (elapsed * 0.85).clamp(0., 1.05)
+            } else {
+                bank
+            };
+            self.roll_rate += (36. * (bank - self.bank) - 12. * self.roll_rate) * dt;
+            self.bank += self.roll_rate.clamp(-2.3, 2.3) * dt;
+            actual_turn = (9.81 * self.bank.tan() / speed).clamp(-limit, limit);
+        } else {
+            self.bank += (bank - self.bank).clamp(-2.3 * dt, 2.3 * dt);
+        }
+        self.heading = wrap(self.heading + actual_turn * dt);
         let cruise = if opening {
             speed
         } else if self.evade > 0. || range > 1100. {
@@ -293,7 +317,13 @@ impl Fighter {
         } else {
             (target.pose.airspeed + (range - 510.) * 0.11).clamp(145., 240.)
         };
-        let speed = speed + (cruise - impairment * 45. - speed).clamp(-18. * dt, 14. * dt);
+        let loss = if self.showcase {
+            9.81 * self.pitch.sin() + 0.13 * (actual_turn * speed / 9.81).powi(2)
+        } else {
+            0.
+        };
+        let speed =
+            speed + (cruise - impairment * 45. - speed).clamp(-18. * dt, 14. * dt) - loss * dt;
         let body = orientation(self.heading, self.pitch, self.bank);
         self.jet.pose = Pose {
             body,
@@ -319,7 +349,11 @@ impl Fighter {
             && lead.miss < 8. + 0.013 * range
             && super::combat::clear_sky(self.jet.position, target.position, fight.terrain);
         if aligned && self.cooldown <= 0. {
-            self.burst = 0.38 + 0.09 * phase.cos();
+            self.burst = if self.showcase && self.gun.fired == 0 {
+                0.21
+            } else {
+                0.38 + 0.09 * phase.cos()
+            };
             self.cooldown = 2.55 + 0.6 * phase.sin();
         }
         self.gun

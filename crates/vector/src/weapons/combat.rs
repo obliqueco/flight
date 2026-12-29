@@ -287,6 +287,17 @@ impl Combat {
                 self.rounds.push(round);
             }
         }
+        self.advance_fire(dt, terrain, wind, airborne, track.contact.is_none());
+    }
+
+    pub(super) fn advance_fire(
+        &mut self,
+        dt: f32,
+        terrain: &Terrain,
+        wind: Vec3,
+        airborne: bool,
+        player_smoke: bool,
+    ) {
         for puff in &mut self.traces {
             puff.age += dt;
         }
@@ -311,7 +322,7 @@ impl Combat {
                     seed: (self.time * 37.1 + local.x * 0.7).fract().abs(),
                 });
             };
-            if track.contact.is_none() {
+            if player_smoke {
                 if let Some((local, strength)) = self.damage.exhaust() {
                     emit(self.player, local, strength, false);
                 }
@@ -345,7 +356,13 @@ impl Combat {
                 return false;
             }
             let mut impact = from;
-            if round.player {
+            if let Some(id) = round.opponent {
+                let bot = &mut self.fighters[id];
+                if bot.health <= 0. || !bot.jet.struck(from, round.position, dt) {
+                    return true;
+                }
+                bot.damage(16.);
+            } else if round.player {
                 let Some(bot) = self
                     .fighters
                     .iter_mut()
@@ -405,16 +422,7 @@ impl Combat {
         })
     }
 
-    pub fn cues(
-        &self,
-        view: &View,
-        aspect: f32,
-        origin: Vec3,
-        terrain: &Terrain,
-        wind: Vec3,
-        out: &mut Vec<f32>,
-    ) -> Option<Vec3> {
-        let cursor = view.steering_point(self.sight.unwrap_or(self.player.nose()), aspect);
+    pub fn gun_source(&self, view: &View, origin: Vec3) -> (Option<Vec3>, f32, f32) {
         let mut enemy = 0.;
         let mut emitter = None;
         let mut pan = 0.;
@@ -429,6 +437,20 @@ impl Combat {
                 pan = delta.normalize_or_zero().dot(view.right);
             }
         }
+        (emitter, enemy, pan)
+    }
+
+    pub fn cues(
+        &self,
+        view: &View,
+        aspect: f32,
+        origin: Vec3,
+        terrain: &Terrain,
+        wind: Vec3,
+        out: &mut Vec<f32>,
+    ) -> Option<Vec3> {
+        let cursor = view.steering_point(self.sight.unwrap_or(self.player.nose()), aspect);
+        let (emitter, enemy, pan) = self.gun_source(view, origin);
         out.extend([
             self.health,
             (AMMO - self.gun.fired) as f32,

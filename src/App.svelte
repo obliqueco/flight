@@ -691,7 +691,10 @@
       if (airshow) {
         if (dirty || !stopped) {
           const frame = sim.showcaseFrame(stopped ? 0 : dt, audio.active);
-          if (!stopped) audio.position(frame, 8, sky);
+          if (!stopped && audio.active) {
+            audio.position(frame.subarray(0, -3), 8, sky);
+            audio.showcase(frame);
+          }
           dirty = false;
         }
       } else if (photo) {
@@ -768,8 +771,10 @@
             hits: stores?.strikes ?? 0,
           };
           keys.clear();
-          if (fatal) clicks.close();
-          else audio.impact(water, settings.sound);
+          if (fatal) {
+            clicks.close();
+            if (settings.sound) audio.fatalImpact(settings.volume / 100);
+          } else audio.impact(water, settings.sound);
         } else if (projection && !hidden && camera < 2) cues = projection;
         if (!crashed && (dirty || now - last > 32)) {
           dirty = false;
@@ -940,11 +945,11 @@
 {#if !ready}
   <Loading steps={loading} {error} />
 {:else if blackout}
-  <button
-    class="blackout"
-    aria-label="Fatal impact. Return to main menu"
-    onclick={openMenu}
-  ></button>
+  <section class="blackout" aria-label="Fatal impact">
+    <h1>Flight ended</h1>
+    <button class="primary" onclick={() => reset(current)}>Restart</button>
+    <button onclick={openMenu}>Main menu</button>
+  </section>
 {:else if photo && sim && flight}
   <PhotoMode
     bind:this={studio}
@@ -1305,15 +1310,23 @@
 {/if}
 
 <style>
-  button.blackout {
+  .blackout {
     position: fixed;
     inset: 0;
-    width: 100%;
-    height: 100%;
+    display: grid;
+    place-content: center;
+    grid-template-columns: min(220px, 80vw);
+    gap: 10px;
     background: #000;
-    border: none;
-    border-radius: 0;
-    cursor: none;
+  }
+  .blackout h1 {
+    text-align: center;
+    font-size: 24px;
+    font-weight: 500;
+    margin: 0 0 16px;
+  }
+  .blackout button {
+    height: 44px;
   }
   .showcase-banner {
     position: fixed;

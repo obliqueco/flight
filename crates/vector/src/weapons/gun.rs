@@ -140,6 +140,7 @@ pub(super) struct Round {
     pub position: Vec3,
     pub velocity: Vec3,
     pub player: bool,
+    pub opponent: Option<usize>,
     pub tracer: bool,
     pub age: f32,
     drag: f32,
@@ -199,6 +200,7 @@ impl Gun {
         let spread = (shot * 0.754_877_7).fract().sqrt() * if player { 0.003 } else { 0.012 };
         let aim = Vec3::new(x * spread, y * spread, -1.).normalize();
         let round = Round {
+            opponent: None,
             position: jet.muzzle(),
             velocity: jet.pose.velocity + jet.pose.body * aim * SPEED,
             drag: jet.drag(),

@@ -420,6 +420,13 @@ impl<R: Renderer> Game<R> {
                 self.spray = Spray::default();
                 self.ripples = Default::default();
             }
+            show.ordnance(
+                &mut self.weapons,
+                self.mesh.stations[0],
+                DT,
+                &self.terrain,
+                wind,
+            );
             self.advance_lens(DT);
             let mut jets = weapons::Airshow::jets(&self.weapons.combat);
             let (pos, velocity) = jets.next().unwrap();
@@ -440,7 +447,18 @@ impl<R: Renderer> Game<R> {
         let aspect = self.viewport.aspect();
         let fraction = self.show_ticks as f32;
         let camera = self.camera(aspect, fraction);
-        let cues = self.camera_frame(&camera, aspect, audio, [None; 3], 0);
+        let (events, sources) = self.weapons.showcase_audio();
+        let mut cues = self.camera_frame(&camera, aspect, audio, sources, events.len());
+        if audio {
+            let origin = weapons::origin(&self.track);
+            let (gun, _, _) = self.weapons.combat.gun_source(&camera, origin);
+            if gun.is_some() {
+                let path = self.scatterers.point(&camera, &self.terrain, origin, gun);
+                let start = cues.len() - path.len();
+                cues[start..].copy_from_slice(&path);
+            }
+            cues.extend(events);
+        }
         self.draw(camera, &[0.; 6], fraction, None);
         cues
     }

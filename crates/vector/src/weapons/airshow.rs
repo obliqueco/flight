@@ -1,5 +1,5 @@
 use super::{
-    Combat, deck,
+    AIR, Combat, Missile, Weapons, deck,
     fighter::{BANDITS, Engagement, Fighter},
 };
 use crate::{carrier, terrain::Terrain, view::View};
@@ -17,6 +17,24 @@ pub struct Airshow {
     pub eye: Vec3,
     forward: Vec3,
     dogfight: bool,
+    pub launcher: Option<usize>,
+}
+
+impl Weapons {
+    pub fn showcase_audio(&self) -> ([f32; 3], [Option<Vec3>; 3]) {
+        let rounds: u32 = self.combat.fighters.iter().map(|bot| bot.gun.fired).sum();
+        let shot = self.shots.last();
+        let motor = shot.filter(|s| s.impact.is_none()).map(|s| s.position);
+        let impact = shot.filter(|s| s.impact.is_some()).map(|s| s.position);
+        (
+            [
+                rounds as f32,
+                shot.map_or(0., Missile::power),
+                f32::from(impact.is_some()),
+            ],
+            [motor, None, impact],
+        )
+    }
 }
 
 impl Airshow {
@@ -29,13 +47,12 @@ impl Airshow {
         let side = carrier::rotate(Vec3::X) * mount.x.signum();
         let start = eye + side * 63. - forward * (speed * 3.2);
         let count = if dogfight { 2 } else { count.clamp(1, BANDITS) };
-        combat.time = 0.;
-        combat.fighters.clear();
+        *combat = Combat::default();
         for id in 0..count {
             let (position, speed) = if dogfight {
-                let trail = id as f32;
+                let trail = (id ^ (pass as usize & 1)) as f32;
                 (
-                    start.with_y(230. + trail * 35.) - forward * (trail * 280.),
+                    start.with_y(230. + trail * 6.) - forward * (trail * 360.),
                     215. + trail * 30.,
                 )
             } else {
@@ -43,21 +60,23 @@ impl Airshow {
                 let position = start + side * offset - forward * [0., 16., 24.][id];
                 (position.with_y([8., 12., 15.][id]), speed)
             };
-            combat
-                .fighters
-                .push(Fighter::airborne(id, position, heading, speed, !dogfight));
+            let mut fighter = Fighter::airborne(id, position, heading, speed, !dogfight);
+            fighter.showcase(dogfight && id != (pass as usize & 1), side);
+            combat.fighters.push(fighter);
         }
         Self {
             pass,
             eye,
             forward,
             dogfight,
+            launcher: None,
         }
     }
 
     pub fn step(&mut self, combat: &mut Combat, dt: f32, terrain: &Terrain, wind: Vec3) -> bool {
         combat.time += dt;
         let pair = [combat.fighters[0].jet, combat.fighters.last().unwrap().jet];
+        let attack = self.dogfight && combat.fighters.iter().all(|bot| bot.health > 0.);
         for (id, bot) in combat.fighters.iter_mut().enumerate() {
             let mut target = bot.jet;
             if self.dogfight {
@@ -65,18 +84,26 @@ impl Airshow {
             } else {
                 target.position += self.forward * 1800.;
             }
-            bot.step(&Engagement {
+            if let Some(mut round) = bot.step(&Engagement {
                 dt,
                 time: combat.time,
                 player: target,
                 threats: if self.dogfight { &pair } else { &[] },
                 terrain,
                 wind,
-                attack: false,
-            });
+                attack,
+            }) {
+                round.opponent = Some(1 - id);
+                combat.rounds.push(round);
+            }
         }
+        combat.advance_fire(dt, terrain, wind, false, false);
         let complete = if self.dogfight {
             combat.time >= 24.
+                || combat
+                    .fighters
+                    .iter()
+                    .any(|bot| bot.impact.is_some_and(|(_, age)| age > 2.))
         } else {
             combat
                 .fighters
@@ -94,18 +121,63 @@ impl Airshow {
         complete
     }
 
+    pub fn ordnance(
+        &mut self,
+        weapons: &mut Weapons,
+        station: Vec3,
+        dt: f32,
+        terrain: &Terrain,
+        wind: Vec3,
+    ) {
+        if !self.dogfight {
+            return;
+        }
+        let combat = &weapons.combat;
+        if combat.time == 0. {
+            weapons.shots.clear();
+            weapons.launched = 0;
+            return;
+        }
+        if self.launcher.is_none()
+            && combat.time >= 3.2
+            && combat.fighters.iter().all(|bot| bot.health > 0.)
+        {
+            for (id, bot) in combat.fighters.iter().enumerate() {
+                let target = 1 - id;
+                let delta = combat.fighters[target].jet.position - bot.jet.position;
+                if (180.0..2200.).contains(&delta.length())
+                    && bot.jet.nose().dot(delta.normalize()) > 0.82
+                {
+                    weapons.shots.push(Missile::new(
+                        AIR + target,
+                        bot.jet.position,
+                        bot.jet.pose,
+                        station,
+                        Vec3::ZERO,
+                    ));
+                    weapons.launched += 1;
+                    self.launcher = Some(id);
+                    break;
+                }
+            }
+        }
+        weapons.advance(dt, wind, terrain, |_, _| {});
+    }
+
     pub fn aim(&self, combat: &Combat, view: &mut View, aspect: f32, fraction: f32) {
-        let delta = combat.fighters[0].position(fraction) - self.eye;
+        let mut delta = combat.fighters[0].position(fraction) - self.eye;
+        let mut span = [25., 40., 51.][combat.fighters.len() - 1] / aspect.min(1.85);
+        if self.dogfight {
+            let other = combat.fighters[1].position(fraction) - self.eye;
+            let axis = (delta.normalize() + other.normalize()).normalize_or(self.forward);
+            let angle = axis.angle_between(delta);
+            delta = axis * delta.length().min(other.length());
+            span = (32. + angle.tan() * delta.length()) / aspect.min(1.);
+        }
         view.eye = self.eye;
         view.look = delta.normalize();
         view.right = view.look.cross(Vec3::Y).normalize_or(self.forward);
         view.up = view.right.cross(view.look);
-        let width = if self.dogfight {
-            52.
-        } else {
-            [25., 40., 51.][combat.fighters.len() - 1]
-        };
-        let span = width / aspect.min(1.85);
         view.tan = (span / delta.length()).hypot(0.045_f32.min(38. / delta.length()));
     }
 
@@ -139,6 +211,48 @@ mod tests {
     use strata_engine::math::{Vec2, Vec3Swizzles};
 
     static SEA: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
+
+    #[test]
+    fn each_dogfight_releases_a_guided_missile_and_clears_it_on_reset() {
+        let mut weapons = Weapons::default();
+        let mut show = Airshow::start(&mut weapons.combat, 2, true, 0);
+        for pass in 0..4 {
+            let mut powered = false;
+            let mut hit = false;
+            for _ in 0..3000 {
+                let dt = 1. / 120.;
+                let reset = show.step(&mut weapons.combat, dt, &SEA, Vec3::ZERO);
+                show.ordnance(&mut weapons, Vec3::new(-5., -1., 0.), dt, &SEA, Vec3::ZERO);
+                if reset {
+                    break;
+                }
+                if let Some(shot) = weapons.shots.first() {
+                    powered |= shot.power() > 0.;
+                    hit |= shot.connected();
+                }
+            }
+            assert!(powered && hit, "pass {pass}: powered {powered}, hit {hit}");
+            assert!(weapons.shots.is_empty());
+            assert!(show.launcher.is_none());
+        }
+    }
+
+    #[test]
+    fn dogfight_alternates_attackers_and_resolves_live_rounds() {
+        let mut combat = Combat::default();
+        for pass in 0..2 {
+            let mut show = Airshow::start(&mut combat, 2, true, pass);
+            let mut tracer = false;
+            for _ in 0..600 {
+                show.step(&mut combat, 1. / 120., &SEA, Vec3::ZERO);
+                tracer |= combat.rounds.iter().any(|r| r.tracer);
+            }
+            assert!(tracer);
+            assert!(combat.fighters[1 - pass as usize].gun.fired > 0);
+            assert!(combat.fighters[pass as usize].health < 100.);
+            assert!(combat.fighters[pass as usize].health > 0.);
+        }
+    }
 
     #[test]
     fn the_world_solver_receives_three_independent_shocks_and_water_returns() {
