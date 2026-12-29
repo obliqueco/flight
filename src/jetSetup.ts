@@ -1,4 +1,4 @@
-import { flightConfig } from "./flight.ts";
+import type { flightConfig } from "./flight.ts";
 
 export const groups = {
   Propulsion: [
@@ -31,7 +31,6 @@ export const defaults = Object.fromEntries(
   fields.map(([key, , value]) => [key, value]),
 );
 const storageKey = "vector.dev.jet.v1";
-let active: Record<string, number> = defaults;
 
 export function restore() {
   try {
@@ -48,10 +47,12 @@ export function restore() {
   } catch {}
 }
 
-export function applySetup(values: Record<string, number>) {
-  active = values;
-  for (const [key] of groups.Controls) flightConfig[key] = values[key];
-  flightConfig.ratedThrustLbf = values.maxthrust;
+export function applySetup(
+  values: Record<string, number>,
+  config: typeof flightConfig,
+) {
+  for (const [key] of groups.Controls) config[key] = values[key];
+  config.ratedThrustLbf = values.maxthrust;
   try {
     sessionStorage.setItem(storageKey, JSON.stringify(values));
   } catch {}
@@ -68,7 +69,10 @@ interface ModelFS {
   ): void;
 }
 
-export async function configureModel(module: ModelFS) {
+export async function configureModel(
+  module: ModelFS,
+  active: Record<string, number>,
+) {
   for (const [dir, name, params] of [
     ["/engine", "F100-PW-229.xml", groups.Propulsion],
     ["/aircraft/f16", "f16.xml", groups.Airframe],

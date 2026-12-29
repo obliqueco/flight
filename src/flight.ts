@@ -1,4 +1,5 @@
 import { Gusts, windAt, type Wind } from "./weather.ts";
+import { applySetup, configureModel, restore } from "./jetSetup.ts";
 
 // JSBSim owns the equations of motion. These settings describe the keyboard
 // and simulation clock. The F-16 XML maps 50% lever to full dry thrust.
@@ -669,15 +670,15 @@ export class Flight {
   }
 }
 
-export async function loadFlight() {
+export async function loadFlight(values?: Record<string, number>) {
   // An absolute URL keeps Vite dev from appending ?import to this public
   // Emscripten module. It resolves fdm.wasm relative to its own URL.
   const url = new URL("./jsbsim/fdm.mjs", window.location.href).href;
   const { default: create } = await import(/* @vite-ignore */ url);
   const module = await create();
-  if (import.meta.env?.DEV) {
-    const { configureModel } = await import("./jetSetup.ts");
-    await configureModel(module);
-  }
-  return new Flight(module);
+  const setup = values ?? restore();
+  if (setup) await configureModel(module, setup);
+  const flight = new Flight(module);
+  if (setup) applySetup(setup, flightConfig);
+  return flight;
 }

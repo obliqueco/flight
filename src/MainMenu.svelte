@@ -6,6 +6,7 @@
     Keyboard,
     Plane,
     Settings as Gear,
+    SlidersHorizontal,
     Target,
   } from "lucide-svelte";
   import type { Start } from "./controls";
@@ -24,6 +25,7 @@
     onphoto,
     oncontrols,
     onsettings,
+    onjet,
     onairshow,
   }: {
     page: "home" | "roam" | "scenarios" | "airshow";
@@ -35,6 +37,7 @@
     onphoto: () => void;
     oncontrols: () => void;
     onsettings: () => void;
+    onjet: () => void;
     onairshow: (count: number, dogfight: boolean) => void;
   } = $props();
 </script>
@@ -56,6 +59,7 @@
         <button onclick={onphoto}><Aperture />Photo mode</button>
         <button onclick={oncontrols}><Keyboard />Controls</button>
         <button onclick={onsettings}><Gear />Settings</button>
+        <button onclick={onjet}><SlidersHorizontal />Jet performance · Dev</button>
       </nav>
     {:else}
       <header>

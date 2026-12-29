@@ -1,65 +1,95 @@
 <script lang="ts">
-  import { applySetup, defaults, groups, restore } from "./jetSetup";
-  let { start }: { start: () => void } = $props();
-  const saved = restore();
-  let open = $state(!saved);
-  let values = $state<Record<string, number>>({ ...defaults });
+  import { defaults, groups, restore } from "./jetSetup";
+  let {
+    close,
+    apply,
+  }: {
+    close: () => void;
+    apply: (values: Record<string, number>) => Promise<void>;
+  } = $props();
+  let values = $state<Record<string, number>>({ ...(restore() ?? defaults) });
+  let busy = $state(false);
+  let failed = $state(false);
 
-  function launch(setup: Record<string, number>) {
-    applySetup(setup);
-    open = false;
-    start();
+  async function launch() {
+    if (busy) return;
+    busy = true;
+    failed = false;
+    try {
+      await apply({ ...values });
+    } catch {
+      failed = true;
+      busy = false;
+    }
   }
-  if (saved) launch(saved);
 </script>
 
-{#if open}
-  <main>
-    <form
-      onsubmit={(event) => {
-        event.preventDefault();
-        launch({ ...values });
-      }}
-    >
-      <strong>VECTOR / DEV</strong>
-      <h1>Jet performance</h1>
-      <p>Applies until you close this tab. Reloads keep these settings.</p>
-      <div>
-        {#each Object.entries(groups) as [title, fields]}
-          <section>
-            <h2>{title}</h2>
-            {#each fields as [key, label, , min, max]}
-              <label>
-                {label}
-                <input
-                  type="number"
-                  required
-                  min={key === "maxthrust" ? values.milthrust : min}
-                  {max}
-                  step="any"
-                  bind:value={values[key]}
-                />
-              </label>
-            {/each}
-          </section>
-        {/each}
-      </div>
-      <p>
-        Speed limit: 0 keeps stock protection. A custom limit reduces throttle
-        over the last 5% and replaces pressure protection. Dives can exceed it.
-      </p>
-      <footer>
-        <button type="button" onclick={() => (values = { ...defaults })}>
-          Reset defaults
-        </button>
-        <button type="submit">Continue to flight</button>
-      </footer>
-    </form>
-  </main>
-{/if}
+<svelte:window
+  onkeydown={(event) => {
+    if (!busy && event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  }}
+/>
+<main>
+  <form
+    onsubmit={(event) => {
+      event.preventDefault();
+      launch();
+    }}
+  >
+    <strong>VECTOR / DEV</strong>
+    <h1>Jet performance</h1>
+    <p>Applies until you close this tab. Reloads keep these settings.</p>
+    <div>
+      {#each Object.entries(groups) as [title, fields]}
+        <section>
+          <h2>{title}</h2>
+          {#each fields as [key, label, , min, max]}
+            <label>
+              {label}
+              <input
+                type="number"
+                disabled={busy}
+                required
+                min={key === "maxthrust" ? values.milthrust : min}
+                {max}
+                step="any"
+                bind:value={values[key]}
+              />
+            </label>
+          {/each}
+        </section>
+      {/each}
+    </div>
+    <p>
+      Speed limit: 0 keeps stock protection. A custom limit reduces throttle
+      over the last 5% and replaces pressure protection. Dives can exceed it.
+    </p>
+    {#if failed}<p role="alert">
+        Could not load this setup. Check your connection or try default values.
+      </p>{/if}
+    <footer>
+      <button type="button" disabled={busy} onclick={close}>Back</button>
+      <button
+        type="button"
+        disabled={busy}
+        onclick={() => (values = { ...defaults })}
+      >
+        Reset defaults
+      </button>
+      <button type="submit" disabled={busy}>
+        {busy ? "Applying…" : "Apply to session"}
+      </button>
+    </footer>
+  </form>
+</main>
 
 <style>
   main {
+    position: fixed;
+    inset: 0;
     height: 100dvh;
     overflow: auto;
     display: grid;
@@ -98,6 +128,7 @@
   }
   label,
   footer {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     justify-content: space-between;

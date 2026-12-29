@@ -47,6 +47,7 @@
   import Hud from "./Hud.svelte";
   import Loading from "./Loading.svelte";
   import MainMenu from "./MainMenu.svelte";
+  import JetSetup from "./JetSetup.svelte";
   import PauseMenu from "./PauseMenu.svelte";
   import PhotoMode from "./PhotoMode.svelte";
   import Telemetry from "./Telemetry.svelte";
@@ -61,6 +62,7 @@
     loadCarrierMaterials,
     loadJetMaterials,
     loadMaterials,
+    streamDetail,
   } from "./materials";
   import "./style.css";
 
@@ -92,6 +94,7 @@
   let canvas = $state<HTMLCanvasElement>()!;
   let sim = $state.raw<Engine>();
   let flight = $state.raw<Flight>();
+  let tuning = $state(false);
   let dirty = true;
   let previous = 0;
   let hidden = $state(false);
@@ -522,7 +525,7 @@
   // Shortcuts sound like the buttons they stand for, but only if they did
   // something. Flying controls stay silent.
   function keyDown(e: KeyboardEvent) {
-    if (photo || e.defaultPrevented) return;
+    if (photo || tuning || e.defaultPrevented) return;
     markActivity();
     const before = panels();
     const sound = settings.sound;
@@ -778,6 +781,7 @@
       requestAnimationFrame(calibrate);
     }
     requestAnimationFrame(calibrate);
+    const detail = new AbortController();
     async function boot() {
       const renderer = init();
       const [materials, model, jetMaterials, shipMaterials] = await Promise.all(
@@ -820,6 +824,11 @@
       ready = true;
       pacing.calibrate(intervals);
       id = requestAnimationFrame(loop);
+      streamDetail(sim, detail.signal, () => {
+        dirty = true;
+      }).catch((error) => {
+        if (!disposed) console.warn("Keeping lower resolution materials", error);
+      });
     }
     boot().catch((e) => {
       console.error(e);
@@ -828,6 +837,7 @@
     });
     return () => {
       disposed = true;
+      detail.abort();
       cancelAnimationFrame(id);
       document.removeEventListener("pointerlockchange", pointerLockChanged);
       releaseMouse();
@@ -1258,9 +1268,20 @@
     />
   {:else if help}
     <Controls {keys} invertPitch={settings.invertPitch} onclose={toggleHelp} />
+  {:else if menu && tuning}
+    <JetSetup
+      close={() => (tuning = false)}
+      apply={async (values) => {
+        flight = await loadFlight(values);
+        flight.sky = sky;
+        tuning = false;
+        openMenu();
+      }}
+    />
   {:else if menu}
     <MainMenu
       bind:page={menu}
+      onjet={() => (tuning = true)}
       bind:enemies={settings.enemies}
       bind:weather={settings.weather}
       bind:time={settings.time}

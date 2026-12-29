@@ -1,3 +1,5 @@
+import type { Engine } from "./pkg/vector";
+
 const sets = ["rock_face_03", "aerial_grass_rock", "coast_sand_rocks_02"];
 const maps = ["diff", "nor_gl", "arm"];
 
@@ -35,6 +37,56 @@ export function loadJetMaterials(maps: Uint8Array[]) {
     maps.map((data) => new Blob([data.slice()], { type: "image/png" })),
     2048,
   );
+}
+
+export async function streamDetail(
+  engine: Engine,
+  signal: AbortSignal,
+  redraw: () => void,
+) {
+  if (!engine.supportsDetail() || typeof DecompressionStream === "undefined")
+    return;
+  const names = ["livery", "normal", "orm", "terrain", "ship"];
+  const block = new Uint8Array(2 ** 21);
+  for (const [layer, name] of names.entries()) {
+    const response = await fetch(`./materials/${name}.bc7`, { signal });
+    if (!response.ok || !response.body) throw new Error(`Missing ${name}`);
+    const reader = response.body
+      .pipeThrough(new DecompressionStream("gzip"))
+      .getReader();
+    let mip = 0;
+    let row = 0;
+    let used = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      for (let i = 0; i < value.length; ) {
+        const width = 8192 >> mip;
+        if (width < 4) throw new Error(`Oversized ${name}`);
+        const size = Math.min(block.length, width * width);
+        const n = Math.min(size - used, value.length - i);
+        block.set(value.subarray(i, i + n), used);
+        i += n;
+        used += n;
+        if (used !== size) continue;
+        if (size === block.length) await new Promise(requestAnimationFrame);
+        signal.throwIfAborted();
+        engine.uploadDetail(layer, mip, row, block.subarray(0, used));
+        row += used / width;
+        used = 0;
+        if (row === width) {
+          mip++;
+          row = 0;
+        }
+      }
+    }
+    if (mip !== 12) throw new Error(`Incomplete ${name}`);
+    signal.throwIfAborted();
+    if (layer >= 2) {
+      engine.activateDetail(layer + 1);
+      redraw();
+    }
+  }
 }
 
 export async function loadCarrierMaterials(maps: Uint8Array[]) {

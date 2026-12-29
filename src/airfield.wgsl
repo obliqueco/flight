@@ -61,6 +61,15 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
         base=vec3f(.118,.117,.113)*(.55+.6*grain+.24*patches+.12*tile-.3*joints);
         tilt=.74*grit.xy;
         rough=.79+.16*grit.z+.08*joints;
+        if(footprint<.35){
+            let aggregate=micro_surface(14,p.yx*.13,px.zx*.13,py.zx*.13);
+            let stone=terrain_scan(p/17.,0,px.xz/17.,py.xz/17.);
+            let fade=1.-smoothstep(.06,.35,footprint);
+            let flecks=clamp(dot(stone.base,vec3f(2.2))-.93,-.55,.55);
+            base*=1.+fade*(.31*flecks+.35*aggregate.z);
+            tilt+=fade*(.18*stone.normal.xy+.27*aggregate.yx);
+            rough+=fade*.11*aggregate.z;
+        }
         var white=0.;
         var gold=0.;
         if(runway){
@@ -105,14 +114,17 @@ fn airfield(p:vec2f,view:vec3f,beam:f32,px:vec3f,py:vec3f)->vec4f{
         base*=1.-.24*wet;
         rough=clamp((rough-.12*marking)*(1.-.61*wet),.18,1.);
     }else{
-        let coarse=ground(p/41.,3,px.xz/41.,py.xz/41.);
+        let coarse=terrain_scan(p/41.,3,px.xz/41.,py.xz/41.);
         base=coarse.base;
         tilt=.4*coarse.normal.xy;
         let detail=1.-smoothstep(.28,2.7,footprint);
         if(detail>0.){
-            let fine=ground(p/7.3,3,px.xz/7.3,py.xz/7.3);
+            let fine=terrain_scan(p/7.3,3,px.xz/7.3,py.xz/7.3);
             base=mix(base,fine.base,.45*detail);
             tilt+=.45*fine.normal.xy*detail;
+            let shoots=micro_surface(18,p*.74,px.xz*.74,py.xz*.74);
+            base*=1.+.54*shoots.z;
+            tilt+=.63*shoots.xy;
         }
         if(f.epic>0.){
             let growth=detail_scan(p,18,px.xz,py.xz,3.8);

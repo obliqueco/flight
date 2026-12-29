@@ -263,6 +263,12 @@ impl Terrain {
     pub fn at(&self, x: usize, z: usize) -> f32 {
         self.grid[index(x, z)]
     }
+    pub fn grass_in_reach(&self, eye: glam::Vec3) -> bool {
+        let x = (eye.x / CELL).floor() as i32 + SIZE as i32 / 2;
+        let z = (eye.z / CELL).floor() as i32 + SIZE as i32 / 2;
+        let minimum = (eye.y - 47.).max(6.);
+        (z - 3..=z + 4).any(|j| (x - 3..=x + 4).any(|i| self.at(i as usize, j as usize) >= minimum))
+    }
     pub fn horizon_light(&self, x: usize, z: usize, normal: [f32; 3]) -> [u8; 4] {
         let h = self.at(x, z);
         if h < -24. {

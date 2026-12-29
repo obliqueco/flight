@@ -427,6 +427,10 @@ The nine JPEGs in `public/materials` are original 1K downloads from [Poly Haven]
 
 Each set includes diffuse, OpenGL normal and packed ambient occlusion, roughness and metallic maps. `src/materials.ts` decodes the terrain scans locally at their native 1,024 px resolution with eleven mip levels. The shader blends triplanar rock, grass and sand using texture gradients and GGX lighting. Fine surface grain fades out first; distant terrain uses the broad biome color without the scan lookups. No external asset service is required during flight.
 
+On WebGPU devices with BC compression, Flight streams five 8,192 × 8,192 layers after the first frame (about 177 MB transferred and 427 MiB of GPU memory). Each `.bc7` file is a gzip stream of BC7 RGBA blocks, largest mip first, down to 4 × 4. Serve the files as binary data, not with a `Content-Encoding: gzip` header. Texture gradients select the mip level at each pixel. The initial materials remain available if streaming is unsupported or fails.
+
+The first three layers are the Kestrel's re-baked livery, tangent-space normal and packed occlusion/roughness/metallic maps. The fourth packs fine luminance variation from the 8K versions of the three Poly Haven scans above into RGB, in rock, grass, sand order. The last layer packs `carrier.blend`'s three 8,192 × 2,048 deck maps above the hull and fittings' original color and normal maps. Re-exporting a GLB alone does not update these high-resolution maps.
+
 Epic's additional WebP maps pack tangent normal XY and relative brightness from the 2K CC0 Poly Haven scans [Cliff Side](https://polyhaven.com/a/cliff_side), [Aerial Rocks 04](https://polyhaven.com/a/aerial_rocks_04), [Leafy Grass](https://polyhaven.com/a/leafy_grass) and [Coast Land Rocks 01](https://polyhaven.com/a/coast_land_rocks_01) into 1,024² layers. `woodland.webp` combines four conifers adapted from rubberduck's [high-res tree textures](https://opengameart.org/content/high-res-tree-textures) (CC0) with four procedurally branched broadleaf crowns. `tufts.webp` contains four procedural grass clumps. Their blue channels store coverage.
 
 ## Verify and build

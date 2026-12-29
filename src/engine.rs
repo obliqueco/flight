@@ -176,6 +176,9 @@ pub struct Engine {
     burst: [(RenderPipeline, BindGroup); 2],
     fire: [(RenderPipeline, BindGroup); 2],
     bindings: [[BindGroup; 8]; 2],
+    detail: Option<Texture>,
+    detail_bindings: Option<[[BindGroup; 8]; 2]>,
+    detail_layers: u32,
     scenery: [Scenery; 2],
     grass: RenderPipeline,
     grass_bindings: [BindGroup; 2],
@@ -274,7 +277,8 @@ pub async fn start(
     let (device, queue) = adapter
         .request_device(
             &DeviceDescriptor {
-                required_features: adapter.features() & Features::TIMESTAMP_QUERY,
+                required_features: adapter.features()
+                    & (Features::TIMESTAMP_QUERY | Features::TEXTURE_COMPRESSION_BC),
                 ..Default::default()
             },
             None,
@@ -628,10 +632,6 @@ pub async fn start(
         binding: 5,
         resource: BindingResource::TextureView(&maps),
     };
-    let jet_textures = BindGroupEntry {
-        binding: 24,
-        resource: BindingResource::TextureView(&skin),
-    };
     let water_tracks = device.create_buffer(&BufferDescriptor {
         label: Some("Airframe runoff"),
         size: runoff::BUFFER_SIZE as u64,
@@ -858,97 +858,103 @@ pub async fn start(
         binding: 43,
         resource: BindingResource::TextureView(&canopy),
     };
-    let bindings = [0, 1].map(|i| {
-        let scattering = &scattering[i];
-        [
-            bind(
-                waves.get_bind_group_layout(0),
-                &[
-                    u.clone(),
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::TextureView(&water),
-                    },
-                ],
-            ),
-            bind(sky.get_bind_group_layout(0), &sea_inputs[i]),
-            bind(
-                solid.get_bind_group_layout(0),
-                &[
-                    u.clone(),
-                    ocean.clone(),
-                    sea_mirror.clone(),
-                    sample.clone(),
-                    textures.clone(),
-                    relief.clone(),
-                    sunlight.clone(),
-                    scattering.clone(),
-                    shadow_map.clone(),
-                    comparison.clone(),
-                    environment.clone(),
-                    jet_textures.clone(),
-                    locations.clone(),
-                    ship_textures[0].clone(),
-                    ship_textures[1].clone(),
-                    ship_textures[2].clone(),
-                    ship_textures[3].clone(),
-                    ship_textures[4].clone(),
-                    habitat.clone(),
-                    cover.clone(),
-                    precipitation.clone(),
-                    tracks.clone(),
-                ],
-            ),
-            bind(
-                reflection.get_bind_group_layout(0),
-                &[
-                    reflected_view.clone(),
-                    sample.clone(),
-                    textures.clone(),
-                    relief.clone(),
-                    sunlight.clone(),
-                    shadow_map.clone(),
-                    comparison.clone(),
-                    environment.clone(),
-                    jet_textures.clone(),
-                    locations.clone(),
-                    ship_textures[0].clone(),
-                    ship_textures[1].clone(),
-                    ship_textures[2].clone(),
-                    ship_textures[3].clone(),
-                    ship_textures[4].clone(),
-                    clouds.clone(),
-                    habitat.clone(),
-                    cover.clone(),
-                    precipitation.clone(),
-                    tracks.clone(),
-                ],
-            ),
-            bind(
-                shadow.get_bind_group_layout(0),
-                &[u.clone(), locations.clone()],
-            ),
-            bind(
-                exhaust.get_bind_group_layout(0),
-                &[u.clone(), sample.clone(), field.clone(), scattering.clone()],
-            ),
-            bind(
-                vapor.get_bind_group_layout(0),
-                &[
-                    u.clone(),
-                    sample.clone(),
-                    relief.clone(),
-                    field.clone(),
-                    sunlight.clone(),
-                    scattering.clone(),
-                ],
-            ),
-            bind(
-                lightning.get_bind_group_layout(0),
-                &[u.clone(), sample.clone(), scattering.clone()],
-            ),
-        ]
-    });
+    let make_bindings = |skin: &TextureView| {
+        [0, 1].map(|i| {
+            let jet_textures = BindGroupEntry {
+                binding: 24,
+                resource: BindingResource::TextureView(skin),
+            };
+            let scattering = &scattering[i];
+            [
+                bind(
+                    waves.get_bind_group_layout(0),
+                    &[
+                        u.clone(),
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::TextureView(&water),
+                        },
+                    ],
+                ),
+                bind(sky.get_bind_group_layout(0), &sea_inputs[i]),
+                bind(
+                    solid.get_bind_group_layout(0),
+                    &[
+                        u.clone(),
+                        ocean.clone(),
+                        sea_mirror.clone(),
+                        sample.clone(),
+                        textures.clone(),
+                        relief.clone(),
+                        sunlight.clone(),
+                        scattering.clone(),
+                        shadow_map.clone(),
+                        comparison.clone(),
+                        environment.clone(),
+                        jet_textures.clone(),
+                        locations.clone(),
+                        ship_textures[0].clone(),
+                        ship_textures[1].clone(),
+                        ship_textures[2].clone(),
+                        ship_textures[3].clone(),
+                        ship_textures[4].clone(),
+                        habitat.clone(),
+                        cover.clone(),
+                        precipitation.clone(),
+                        tracks.clone(),
+                    ],
+                ),
+                bind(
+                    reflection.get_bind_group_layout(0),
+                    &[
+                        reflected_view.clone(),
+                        sample.clone(),
+                        textures.clone(),
+                        relief.clone(),
+                        sunlight.clone(),
+                        shadow_map.clone(),
+                        comparison.clone(),
+                        environment.clone(),
+                        jet_textures.clone(),
+                        locations.clone(),
+                        ship_textures[0].clone(),
+                        ship_textures[1].clone(),
+                        ship_textures[2].clone(),
+                        ship_textures[3].clone(),
+                        ship_textures[4].clone(),
+                        clouds.clone(),
+                        habitat.clone(),
+                        cover.clone(),
+                        precipitation.clone(),
+                        tracks.clone(),
+                    ],
+                ),
+                bind(
+                    shadow.get_bind_group_layout(0),
+                    &[u.clone(), locations.clone()],
+                ),
+                bind(
+                    exhaust.get_bind_group_layout(0),
+                    &[u.clone(), sample.clone(), field.clone(), scattering.clone()],
+                ),
+                bind(
+                    vapor.get_bind_group_layout(0),
+                    &[
+                        u.clone(),
+                        sample.clone(),
+                        relief.clone(),
+                        field.clone(),
+                        sunlight.clone(),
+                        scattering.clone(),
+                    ],
+                ),
+                bind(
+                    lightning.get_bind_group_layout(0),
+                    &[u.clone(), sample.clone(), scattering.clone()],
+                ),
+            ]
+        })
+    };
     let stand = [VertexBufferLayout {
         array_stride: size_of::<ecology::Instance>() as u64,
         step_mode: VertexStepMode::Instance,
@@ -998,6 +1004,29 @@ pub async fn start(
         resource: BindingResource::TextureView(&crowns),
     };
     let grass = pipeline("grass", Some("blades"), &[], true, false, None);
+    let bindings = make_bindings(&skin);
+    let detail = device
+        .features()
+        .contains(Features::TEXTURE_COMPRESSION_BC)
+        .then(|| {
+            device.create_texture(&TextureDescriptor {
+                label: Some("Kestrel, terrain and carrier detail"),
+                size: Extent3d {
+                    width: 8192,
+                    height: 8192,
+                    depth_or_array_layers: 5,
+                },
+                mip_level_count: 12,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Bc7RgbaUnorm,
+                usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        });
+    let detail_bindings = detail
+        .as_ref()
+        .map(|t| make_bindings(&t.create_view(&Default::default())));
     let grass_bindings = scattering.each_ref().map(|volume| {
         bind(
             grass.get_bind_group_layout(0),
@@ -1095,6 +1124,9 @@ pub async fn start(
         burst,
         fire,
         bindings,
+        detail,
+        detail_bindings,
+        detail_layers: 0,
         mirror_depth,
         reflected,
         terrain,
@@ -1128,6 +1160,68 @@ pub async fn start(
 }
 #[wasm_bindgen]
 impl Engine {
+    #[wasm_bindgen(js_name = supportsDetail)]
+    pub fn supports_detail(&self) -> bool {
+        self.detail.is_some()
+    }
+
+    #[wasm_bindgen(js_name = uploadDetail)]
+    pub fn upload_detail(
+        &self,
+        layer: u32,
+        mip: u32,
+        row: u32,
+        bytes: &[u8],
+    ) -> Result<(), JsValue> {
+        let texture = self.detail.as_ref().ok_or("BC7 unavailable")?;
+        if layer >= texture.depth_or_array_layers() || mip >= texture.mip_level_count() {
+            return Err("Invalid detail layer".into());
+        }
+        let width = texture.width() >> mip;
+        let height = bytes.len() as u32 / width;
+        if row % 4 != 0
+            || height % 4 != 0
+            || height == 0
+            || row > width
+            || height > width - row
+            || bytes.len() != (width * height) as usize
+        {
+            return Err("Invalid detail block".into());
+        }
+        self.queue.write_texture(
+            TexelCopyTextureInfo {
+                texture,
+                mip_level: mip,
+                origin: Origin3d {
+                    x: 0,
+                    y: row,
+                    z: layer,
+                },
+                aspect: TextureAspect::All,
+            },
+            bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = activateDetail)]
+    pub fn activate_detail(&mut self, layers: u32) {
+        if let Some(groups) = self.detail_bindings.take() {
+            self.bindings = groups;
+        }
+        self.detail_layers = layers;
+    }
+
     #[wasm_bindgen(js_name = firstFrameReady)]
     pub fn first_frame_ready(&self) -> js_sys::Promise {
         let fence = self.device.create_buffer(&BufferDescriptor {
@@ -1845,6 +1939,7 @@ impl Engine {
         }
         let scale = self.rendered.1 as f32 / self.config.height as f32;
         data[GRADING + 9] = self.epic as u8 as f32;
+        data[GRADING + 11] = self.detail_layers as f32;
         data[98] = (self.reflection_steps as f32 * scale).ceil();
         data[99] = self.track.gear;
         data[WHEELS..WHEELS + 7].copy_from_slice(&self.wheels);
@@ -2313,7 +2408,10 @@ impl Engine {
                         }
                     }
                 }
-                if self.epic && eye.y < 700. && eye.y - self.terrain.sample(eye.xz()) < 125. {
+                if (self.epic || self.detail_layers >= 4)
+                    && eye.y < 660.
+                    && self.terrain.grass_in_reach(eye)
+                {
                     pass.set_pipeline(&self.grass);
                     pass.set_bind_group(0, &self.grass_bindings[volume], &[]);
                     pass.draw_indexed(0..6, 0, 0..2 * 192 * 192);

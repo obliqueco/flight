@@ -84,6 +84,25 @@ fn deck_enamel(color:vec3f,fields:vec3f,span:f32)->vec3f{
     return mix(color,pigment*wear,strength);
 }
 
+fn linear_paint(color:vec3f)->vec3f{
+    return select(color/12.92,pow((color+.055)/1.055,vec3f(2.4)),color>vec3f(.04045));
+}
+fn ship_finish(low:Material,uv:vec2f,dx:vec2f,dy:vec2f,scale:vec2f,offset:vec2f,shift:vec2f,deck:bool)->Material{
+    let gx=dx*scale;
+    let gy=dy*scale;
+    let span=max(length(gx),length(gy))*8192.;
+    if(span>=5.){return low;}
+    let margin=vec2f((span+1.)/8192.);
+    let at=offset+clamp(uv*scale,margin,scale-margin);
+    let weight=1.-smoothstep(1.,5.,span);
+    let color=textureSampleGrad(detail_maps,linear_repeat,at,4,gx,gy).rgb;
+    let bump=textureSampleGrad(detail_maps,linear_repeat,at+shift,4,gx,gy).rgb*2.-1.;
+    var arm=low.arm;
+    if(deck){
+        arm=mix(arm,textureSampleGrad(detail_maps,linear_repeat,at+2.*shift,4,gx,gy).rgb,weight);
+    }
+    return Material(mix(low.base,linear_paint(color),weight),mix(low.normal,bump,weight),arm);
+}
 fn deck_surface(uv:vec2f,dx:vec2f,dy:vec2f)->Material{
     let color=textureSampleGrad(deck_paint,linear_repeat,uv,dx,dy);
     let relief_map=textureSampleGrad(deck_maps,linear_repeat,uv,0,dx,dy);
@@ -94,7 +113,14 @@ fn deck_surface(uv:vec2f,dx:vec2f,dy:vec2f)->Material{
     let span2=max(dot(dx*size,dx*size),dot(dy*size,dy*size));
     if(span2>=49.){return Material(color.rgb,normal,arm);}
     let span=sqrt(span2);
-    let enamel=deck_enamel(color.rgb,vec3f(color.a,relief_map.a,finish.a),span);
+    var pigment=color.rgb;
+    if(f.detail_layers>=5.){
+        let hd=ship_finish(Material(pigment,normal,arm),uv,dx,dy,vec2f(1.,.25),vec2f(0.),vec2f(0.,.25),true);
+        pigment=hd.base;
+        normal=hd.normal;
+        arm=hd.arm;
+    }
+    let enamel=deck_enamel(pigment,vec3f(color.a,relief_map.a,finish.a),span);
     var base=landing_stripes(enamel,uv*size,span);
     if(span<2.){
         let p=uv*size;
@@ -256,7 +282,7 @@ fn carrier_shadow(p:vec3f)->f32{
 
 fn paint_maps(m:texture_2d_array<f32>,uv:vec2f,dx:vec2f,dy:vec2f)->Material{
     let color=textureSampleGrad(m,linear_repeat,uv,0,dx,dy).rgb;
-    let base=select(color/12.92,pow((color+.055)/1.055,vec3f(2.4)),color>vec3f(.04045));
+    let base=linear_paint(color);
     let normal=textureSampleGrad(m,linear_repeat,uv,1,dx,dy).rgb*2.-1.;
     let arm=textureSampleGrad(m,linear_repeat,uv,2,dx,dy).rgb;
     return Material(base,normal,arm);
