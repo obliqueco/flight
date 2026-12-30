@@ -1,3 +1,14 @@
+diff --git a/src/models/FGLGear.cpp b/src/models/FGLGear.cpp
+--- a/src/models/FGLGear.cpp
++++ b/src/models/FGLGear.cpp
+@@ -668,6 +668,7 @@
+ double FGLGear::GetGearUnitPos(void) const
+ {
++  if (GearPos == 0.) return 0.;
+   // hack to provide backward compatibility to gear/gear-pos-norm property
+   if( useFCSGearPos || in.FCSGearPos != 1.0 ) {
+     useFCSGearPos = true;
+     return in.FCSGearPos;
 diff --git a/src/simgear/misc/strutils.cxx b/src/simgear/misc/strutils.cxx
 index f59f185..dd87b9e 100644
 --- a/src/simgear/misc/strutils.cxx

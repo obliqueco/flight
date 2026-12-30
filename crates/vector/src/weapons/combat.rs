@@ -104,6 +104,22 @@ impl Combat {
         self.damage.preview(self.player, stages);
     }
 
+    pub fn pick_component(&self, eye: Vec3, ray: Vec3) -> i32 {
+        let Some(hit) = self.player.impact(eye, eye + ray * 100., 0., self.damage.missing()) else {
+            return -1;
+        };
+        let side = i32::from(hit.x > 0.);
+        if hit.x.abs() >= 2.35 {
+            if hit.x.abs() > 4.25 && hit.z > 2.45 { 4 + side } else { side }
+        } else if hit.z > 1. {
+            2 + side
+        } else if hit.z < -3.5 {
+            7
+        } else {
+            6
+        }
+    }
+
     pub fn engine_distress(&self, index: usize) -> f32 {
         self.fighters
             .get(index)

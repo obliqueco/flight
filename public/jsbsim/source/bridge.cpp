@@ -12,6 +12,7 @@
 #include "models/FGPropulsion.h"
 #include "models/atmosphere/FGWinds.h"
 #include "models/propulsion/FGEngine.h"
+#include "models/propulsion/FGTank.h"
 #include "models/propulsion/FGTurbine.h"
 #include <algorithm>
 #include <cmath>
@@ -51,7 +52,7 @@ static const double *sample() {
   auto a = sim->GetAuxiliary();
   // Convert local NED velocities from ft/s to m/s, ASL in metres, attitude in
   // radians.
-  static double state[42];
+  static double state[43];
   state[0] = p->GetVel(2) * 0.3048;
   state[1] = p->GetVel(1) * 0.3048;
   state[2] = p->GetAltitudeASLmeters();
@@ -98,6 +99,7 @@ static const double *sample() {
   state[39] = static_cast<int>(std::min(ignitions[0], ignitions[1]));
   state[40] = engine.GetThrust();
   state[41] = right.GetThrust();
+  state[42] = sim->GetPropulsion()->GetTanksWeight() * 0.45359237;
   return state;
 }
 
@@ -189,14 +191,16 @@ extern "C" EMSCRIPTEN_KEEPALIVE const double *
 step(double pitch, double roll, double yaw, double throttle, double flap,
      double brake, double gear, double north, double east, double up,
      double ground, double wheel_brake, double deck_g, int holdback, double turn_lift,
-     double left_loss, double right_loss, double left_power, double right_power) {
+     double left_loss, double right_loss, double left_power, double right_power,
+     int faults, double leaked_kg) {
   // Residual body/tail lift remains when both lifting surfaces are lost.
   const double loss = (left_loss + right_loss) * 0.5;
   sim->SetPropertyValue("damage/lift-scale", 1. - 0.94 * loss);
   sim->SetPropertyValue("damage/asymmetry", right_loss - left_loss);
   sim->SetPropertyValue("damage/drag", 0.085 * loss);
   // A badly torn wing loses its aileron. The tail still rolls the jet a little.
-  const double ailerons = ((left_loss < 0.4) + (right_loss < 0.4)) * 0.5;
+  const double ailerons = ((left_loss < 0.4 && !(faults & 1)) +
+                          (right_loss < 0.4 && !(faults & 2))) * 0.5;
   sim->SetPropertyValue("damage/roll-control", 0.15 + 0.85 * ailerons);
   sim->SetPropertyValue("damage/roll-damping", 1. - 0.85 * loss);
   sim->SetPropertyValue("fcs/turn-lift", turn_lift);
@@ -235,6 +239,11 @@ step(double pitch, double roll, double yaw, double throttle, double flap,
     controls->SetPitchTrimCmd(lowSpeedTrim * (1. - cruise) - 0.039 * (cruise - fast));
   }
   controls->SetGearCmd(loaded ? 1 : gear);
+  sim->SetPropertyValue("gear/unit[0]/pos-norm", (faults & 8) ? 0. : 1.);
+  if (leaked_kg > 0.) {
+    for (unsigned i = 0; i < 2; ++i)
+      sim->GetPropulsion()->GetTank(i)->Drain(leaked_kg * 0.5 / 0.45359237);
+  }
   controls->SetDsCmd(loaded ? yaw : 0);
   controls->SetLBrake(wheel_brake);
   controls->SetRBrake(wheel_brake);

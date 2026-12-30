@@ -28,7 +28,8 @@ impl<R: Renderer> Game<R> {
         data[WHEELS + 9] = crate::terrain::RUNWAY_END;
 
         data[WHEELS + 10] = self.weapons.tracked() as f32;
-        data[WHEELS + 11] = self.damage() as f32;
+        let damage = self.damage();
+        data[WHEELS + 11] = ((damage & 0xffffff) | ((damage >> 24) << 4)) as f32;
         data[WHEELS + 12..STORES].copy_from_slice(&self.pendant);
         if let Some(crash) = &self.crash {
             crash.uniforms(&mut data[IMPACT..WHEELS]);

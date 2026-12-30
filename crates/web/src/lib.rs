@@ -197,6 +197,18 @@ impl Engine {
     pub fn sandbox(&mut self, yaw: f32, pitch: f32, distance: f32, stages: u32) {
         self.0.sandbox(yaw, pitch, distance, stages);
     }
+    #[wasm_bindgen(js_name = componentPins)]
+    pub fn component_pins(&self) -> Vec<f32> {
+        self.0.component_pins()
+    }
+    #[wasm_bindgen(js_name = pickComponent)]
+    pub fn pick_component(&self, x: f32, y: f32) -> i32 {
+        self.0.pick_component(x, y)
+    }
+    #[wasm_bindgen(js_name = setFailures)]
+    pub fn set_failures(&mut self, stages: u32) {
+        self.0.set_failures(stages);
+    }
     pub fn damage(&self) -> u32 {
         self.0.damage()
     }

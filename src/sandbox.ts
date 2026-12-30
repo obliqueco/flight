@@ -10,6 +10,11 @@ export function bench() {
     right: 0,
     leftEngine: 0,
     rightEngine: 0,
+    leftJam: 0,
+    rightJam: 0,
+    leak: 0,
+    nose: 0,
+    fuelKg: 1360.78,
     throttle: 48,
     airspeed: 220,
     gear: 0,
@@ -21,16 +26,35 @@ export function bench() {
   };
 }
 
+export type Bench = ReturnType<typeof bench> & { engine?: number };
+
+export function benchDamage(b: Bench) {
+  const left = b.engine ?? b.leftEngine;
+  const right = b.engine ?? b.rightEngine;
+  const faults = b.leftJam | (b.rightJam << 1) | (b.leak << 2) | (b.nose << 3);
+  return (
+    b.left |
+    (b.right << 8) |
+    (left === right ? left << 16 : (left << 18) | (right << 20)) |
+    (faults << 24)
+  );
+}
+
 export function simulateBench(
-  b: ReturnType<typeof bench> & { engine?: number },
+  b: Bench,
   flight: Flight,
   sim: Pick<Simulation, "sandbox" | "track">,
   dt: number,
 ) {
   const left = b.engine ?? b.leftEngine;
   const right = b.engine ?? b.rightEngine;
-  const l = flightConfig.enginePower[left];
-  const r = flightConfig.enginePower[right];
+  if (b.leak)
+    b.fuelKg = Math.max(0, b.fuelKg - dt * flightConfig.leakKgPerSecond);
+  flight.fuelKg = b.fuelKg;
+  const damage = benchDamage(b);
+  flight.faults = damage >>> 24;
+  const l = b.fuelKg ? flightConfig.enginePower[left] : 0;
+  const r = b.fuelKg ? flightConfig.enginePower[right] : 0;
   const power = Math.max(l, r);
   flight.leftWing = b.left;
   flight.rightWing = b.right;
@@ -69,13 +93,6 @@ export function simulateBench(
       (x) => x * rad,
     ),
   );
-  sim.sandbox(
-    b.yaw,
-    b.pitch,
-    b.distance,
-    b.left |
-      (b.right << 8) |
-      (left === right ? left << 16 : (left << 18) | (right << 20)),
-  );
+  sim.sandbox(b.yaw, b.pitch, b.distance, damage);
   sim.track(dt, 0, 0, flight.altitude, flight.pose);
 }

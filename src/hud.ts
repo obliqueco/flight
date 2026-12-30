@@ -18,7 +18,8 @@ function carrierGuide(flight: Flight, fix?: Float32Array) {
   const deviation = height - 2.6 - (ahead + 8) * 0.047;
   let cue = `${String(Math.round(wrap(bearing * degrees)) % 360).padStart(3, "0")}°`;
   if (final) {
-    if (!flight.gearDown) cue = "Lower gear";
+    if (flight.faults & 8) cue = "Nose gear inoperative";
+    else if (!flight.gearDown) cue = "Lower gear";
     else if (Math.abs(right) > 6) cue = right > 0 ? "Fly left" : "Fly right";
     else if (Math.abs(deviation) < 2.5) cue = "On glide";
     else cue = deviation > 0 ? "High" : "Low";
@@ -49,6 +50,8 @@ export function readHud(
     leftWing: flight.leftWing,
     rightWing: flight.rightWing,
     engineDamage: flight.engineDamage,
+    faults: flight.faults,
+    fuelKg: Math.round(flight.fuelKg),
     leftEngine: flight.leftEngine,
     rightEngine: flight.rightEngine,
     coreRpm: flight.coreRpm,

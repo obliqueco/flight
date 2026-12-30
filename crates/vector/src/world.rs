@@ -53,6 +53,7 @@ pub struct Track {
     pub sector: Vec2,
     pub pos: Vec3,
     pub gear: f32,
+    pub nose_failed: bool,
     pub wing_contact: [bool; 2],
     pub lift_newtons: f32,
     pub contact: Option<Vec3>,
@@ -78,7 +79,7 @@ impl Track {
         const LOOKAHEAD: f32 = 7.;
         const URGENT: f32 = 3.5;
         const LOW: f32 = 35.;
-        let landing = self.gear >= 0.99 && velocity.y >= -6.;
+        let landing = !self.nose_failed && self.gear >= 0.99 && velocity.y >= -6.;
         let steps = ((velocity.xz().length() * LOOKAHEAD / 8.).ceil() as u32).max(28);
         let mut caution = false;
         for i in 0..=steps {
@@ -212,6 +213,7 @@ impl Track {
                 + Quat::from_rotation_x(fold) * Vec3::new(0., -1.935, 0.14);
             self.contact = [(nose, 0.161, 0.306), (main, 1.304, 0.418)]
                 .into_iter()
+                .skip(usize::from(self.nose_failed))
                 .find_map(|(axle, span, radius)| {
                     [-span, span].into_iter().find_map(|x| {
                         contact(self.pos + rotation * axle.with_x(x) - Vec3::Y * radius)

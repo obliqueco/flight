@@ -173,11 +173,11 @@
     onclick={() => onaction("gear")}
   >
     <span class="legs" aria-hidden="true">
-      <i class={gearLight}></i><i class={gearLight}></i><i class={gearLight}
+      <i class={hud.faults & 8 ? "failed" : gearLight}></i><i class={gearLight}></i><i class={gearLight}
       ></i>
     </span>
     <span class="name">Gear</span>
-    <b class={gearLight}>{gearState}</b>
+    <b class={hud.faults & 8 ? "transit" : gearLight}>{hud.faults & 8 && hud.gear === 1 ? "Mains only" : gearState}</b>
     <kbd>{label("gear")}</kbd>
   </button>
   <button {disabled} title="Cycle flaps (F)" onclick={() => onaction("flaps")}>
@@ -726,6 +726,9 @@
   }
   i.transit {
     background: var(--amber);
+  }
+  i.failed {
+    background: var(--danger);
   }
   .legs {
     display: grid;

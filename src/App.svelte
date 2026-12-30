@@ -109,8 +109,9 @@
   let menu = $state<"home" | "roam" | "scenarios" | "airshow">();
   let roam = $state(false);
   import Sandbox from "./Sandbox.svelte";
-  import { bench, simulateBench } from "./sandbox";
+  import { bench, benchDamage, simulateBench } from "./sandbox";
   let sandbox = $state<ReturnType<typeof bench>>();
+  let pins = $state.raw<Float32Array>();
   let airshow = $state(false);
   let airshowDogfight = $state(false);
   let airshowCount = $state(2);
@@ -411,7 +412,16 @@
   }
   function startSandbox() {
     reset("coast");
+    pins = undefined;
     sandbox = bench();
+  }
+  function flySandbox() {
+    if (!sandbox || !sim || !flight) return;
+    const damage = benchDamage(sandbox);
+    reset("coast");
+    sim.setFailures(damage);
+    flight.startAt(6000, 408);
+    sim.track(0, flight.east, flight.north, flight.altitude, flight.pose);
   }
   function startRoam() {
     roam = true;
@@ -674,6 +684,8 @@
       if (sandbox) {
         simulateBench(sandbox, flight, sim, Math.min(elapsed, 0.05));
         render(sim, flight, 1);
+        const points = sim.componentPins();
+        if (!pins || points.some((v, i) => v !== pins?.[i])) pins = points;
         if (audio.active) audio.update(flight, 0, 0, undefined);
         return;
       }
@@ -964,7 +976,17 @@
 {#if !ready}
   <Loading steps={loading} {error} />
 {:else if sandbox}
-  <Sandbox controls={sandbox} exit={openMenu} reset={startSandbox} release={(chaff) => sim?.release(chaff)} flares={stores?.flares} chaff={stores?.chaff} />
+  <Sandbox
+    controls={sandbox}
+    {pins}
+    pick={(x, y) => sim?.pickComponent(x, y) ?? -1}
+    fly={flySandbox}
+    exit={openMenu}
+    reset={startSandbox}
+    release={(chaff) => sim?.release(chaff)}
+    flares={stores?.flares}
+    chaff={stores?.chaff}
+  />
 {:else if blackout}
   <section class="blackout" aria-label="Fatal impact">
     <h1>Flight ended</h1>
@@ -1099,8 +1121,12 @@
             </button>
           {/if}
         </div>
-      {:else if hud.leftWing || hud.rightWing || hud.engineDamage}
+      {:else if hud.leftWing || hud.rightWing || hud.engineDamage || hud.faults}
         <div class="hint engine-alert" role="status">
+          {#if hud.faults & 1}<span>Left aileron jammed</span>{/if}
+          {#if hud.faults & 2}<span>Right aileron jammed</span>{/if}
+          {#if hud.faults & 4}<span>Fuel leak · {hud.fuelKg} kg left</span>{/if}
+          {#if hud.faults & 8}<span>Nose gear stuck up</span>{/if}
           {#each [hud.leftWing, hud.rightWing] as stage, i}
             {#if stage}
               <span>

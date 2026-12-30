@@ -486,13 +486,41 @@ impl<R: Renderer> Game<R> {
 
     pub fn sandbox(&mut self, yaw: f32, pitch: f32, distance: f32, stages: u32) {
         self.sandbox = Some(Vec3::new(yaw, pitch, distance));
-        let [left, right, engines, _] = stages.to_le_bytes();
+        self.set_failures(stages);
+    }
+
+    pub fn set_failures(&mut self, stages: u32) {
+        let [left, right, engines, faults] = stages.to_le_bytes();
         let [a, b] = if engines < 4 {
             [engines; 2]
         } else {
             [(engines >> 2) & 3, (engines >> 4) & 3]
         };
         self.weapons.combat.preview_damage([left, right, a, b]);
+        self.weapons.combat.damage.faults = faults & 15;
+    }
+
+    pub fn pick_component(&self, x: f32, y: f32) -> i32 {
+        let aspect = self.viewport.aspect();
+        let view = self.camera(aspect, 1.);
+        let ray = view.look + view.tan * (view.right * ((2. * x - 1.) * aspect)
+            + view.up * (1. - 2. * y));
+        self.weapons.combat.pick_component(view.eye + weapons::origin(&self.track), ray)
+    }
+
+    pub fn component_pins(&self) -> Vec<f32> {
+        let aspect = self.viewport.aspect();
+        let view = self.camera(aspect, 1.);
+        let nose = if self.weapons.combat.damage.nose_failed() { 0. } else { self.track.gear };
+        [
+            [-3.65, 0.2, 1.15], [3.65, 0.2, 1.15],
+            [-1.04, 0.1, 6.8], [1.04, 0.1, 6.8],
+            [-5.15, 0., 3.05], [5.15, 0., 3.05],
+            [0., 0.65, -0.65], [0., -0.5 - 1.8 * nose, -4.9],
+        ].into_iter().flat_map(|local| {
+            let point = view.position + view.body * Vec3::from_array(local);
+            view.project(point - view.eye, aspect).to_array()
+        }).collect()
     }
 
     pub fn damage(&self) -> u32 {
@@ -665,6 +693,7 @@ impl<R: Renderer> Game<R> {
         self.weapons.combat.burner = pose[11];
         self.track.lift_newtons = pose[9];
         self.track.gear = pose[13];
+        self.track.nose_failed = self.weapons.combat.damage.nose_failed();
         self.wheels.copy_from_slice(&pose[14..21]);
         if (1. ..=4.).contains(&pose[21]) {
             if self.deck_part != pose[21] {

@@ -267,6 +267,27 @@ fn patrol_avoids_terrain_separates_and_can_shoot_down_an_unmaneuvering_player() 
 }
 
 #[test]
+fn local_hits_damage_independent_systems_and_repair_clears_them() {
+    let (mut w, _, _) = sortie();
+    let jet = w.combat.player;
+    let damage = &mut w.combat.damage;
+    for (point, flags) in [
+        ([-5., 0., 3.], 1),
+        ([5., 0., 3.], 3),
+        ([0., 0., -1.], 7),
+        ([0., -1., -5.], 15),
+    ] {
+        damage.strike(jet, Vec3::from_array(point));
+        assert_eq!(damage.detailed() >> 24, flags);
+    }
+    damage.step(10.);
+    assert_eq!(damage.leaks().count(), 1);
+    *damage = Default::default();
+    assert_eq!(damage.leaks().count(), 0);
+    assert_eq!(damage.detailed(), 0);
+}
+
+#[test]
 fn engine_hits_stay_on_the_struck_side() {
     let (mut w, _, _) = sortie();
     let jet = w.combat.player;

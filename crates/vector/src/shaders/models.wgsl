@@ -81,6 +81,11 @@ fn gear_door(p:vec3f,n:vec3f,t:vec3f,id:u32,gear:f32)->Articulated{
 }
 fn aircraft(p:vec3f,n:vec3f,t:vec3f,id:u32,finish:u32)->Articulated{
         if(finish>=14u){return tailhook(p,n,finish);}
+        let faults=u32(f.scene.damage)>>4u;
+        if((id==19u || id==22u || id==24u) && (faults&8u)!=0u){
+            if(id==19u){return gear_door(p,n,t,id,0.);}
+            return Articulated(vec3f(0.),n,t);
+        }
         if(id>=22u){return undercarriage(p,n,t,id,f.scene.gear,1.);}
         if(id>=19u){return gear_door(p,n,t,id,f.scene.gear);}
         if(id==18u){
@@ -101,7 +106,11 @@ fn aircraft(p:vec3f,n:vec3f,t:vec3f,id:u32,finish:u32)->Articulated{
         var angle=0.;
         switch id {
             case 11u: { angle=f.scene.controls.x; }
-            case 12u: { angle=select(-side*f.scene.controls.y, .24, wing_stage(side>0.)>=3u); }
+            case 12u: {
+                let jammed=(faults & select(1u,2u,side>0.))!=0u;
+                angle=select(-side*f.scene.controls.y,0.,jammed);
+                if(wing_stage(side>0.)>=3u){angle=.24;}
+            }
             case 13u: { hinge=vec3f(0,-.04,5.8); angle=f.scene.controls.z; }
             case 14u: {
                 hinge=vec3f(side*1.39,0,5.48);
@@ -123,7 +132,7 @@ fn aircraft(p:vec3f,n:vec3f,t:vec3f,id:u32,finish:u32)->Articulated{
 // Alpha marks hostile ships. Opaque geometry never blends with it.
 const hostile_hull=.75;
 fn wing_stage(right:bool)->u32 {
-    return (u32(f.scene.damage)>>select(0u,8u,right))&255u;
+    return (u32(f.scene.damage)>>select(0u,8u,right))&7u;
 }
 fn component(id:u32)->mat4x4f {
     if((id==1u || id==2u) && wing_stage(id==2u)==4u){

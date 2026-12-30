@@ -5,6 +5,7 @@ use strata_engine::math::{Mat4, Quat, Vec3};
 pub struct Damage {
     wings: [u8; 2],
     pub engines: [u8; 2],
+    pub faults: u8,
     leak: [f32; 2],
     overload: [f32; 2],
     breach: [[f32; 2]; 2],
@@ -42,12 +43,16 @@ impl Damage {
             self.wings[0],
             self.wings[1],
             self.engines[0].max(self.engines[1]),
-            0,
+            self.faults,
         ])
     }
 
     pub fn detailed(&self) -> u32 {
         self.packed() | (u32::from(self.engines[0]) << 18) | (u32::from(self.engines[1]) << 20)
+    }
+
+    pub fn nose_failed(&self) -> bool {
+        self.faults & 8 != 0
     }
 
     pub fn missing(&self) -> [bool; 2] {
@@ -84,18 +89,23 @@ impl Damage {
     }
 
     pub(super) fn leaks(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
-        self.leak.iter().enumerate().filter_map(|(i, &seconds)| {
-            if seconds <= 0. {
-                return None;
-            }
-            let [x, z] = if self.wings[i] == 4 {
-                [2.64, 1.6]
-            } else {
-                self.breach[i]
-            };
-            let source = Vec3::new(if i == 0 { -x } else { x }, 0.18, z);
-            Some((source, 0.19 * seconds.min(1.)))
-        })
+        let tank = (self.faults & 4 != 0).then_some((Vec3::new(0., -0.85, -0.6), 0.16));
+        self.leak
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &seconds)| {
+                if seconds <= 0. {
+                    return None;
+                }
+                let [x, z] = if self.wings[i] == 4 {
+                    [2.64, 1.6]
+                } else {
+                    self.breach[i]
+                };
+                let source = Vec3::new(if i == 0 { -x } else { x }, 0.18, z);
+                Some((source, 0.19 * seconds.min(1.)))
+            })
+            .chain(tank)
     }
 
     pub(super) fn transforms(&self, jet: Aircraft, data: &mut [f32]) {
@@ -121,12 +131,19 @@ impl Damage {
             if hit.z > 1. && hit.x.abs() < 1.65 {
                 let engine = &mut self.engines[usize::from(hit.x >= 0.)];
                 *engine = (*engine + 1).min(3);
+            } else if hit.z < -3.5 && hit.y < -0.45 {
+                self.faults |= 8;
+            } else if (-2.6..=1.).contains(&hit.z) {
+                self.faults |= 4;
             }
             return true;
         }
         let i = usize::from(hit.x > 0.);
         if self.wings[i] == 4 {
             return false;
+        }
+        if hit.x.abs() > 4.25 && hit.z > 2.45 {
+            self.faults |= 1 << i;
         }
         if self.wings[i] == 0 {
             let x = hit.x.abs().clamp(2.6, 5.8);

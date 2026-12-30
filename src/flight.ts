@@ -10,6 +10,7 @@ import {
 // JSBSim owns the equations of motion. These settings describe the keyboard
 // and simulation clock. The F-16 XML maps 50% lever to full dry thrust.
 export const flightConfig = {
+  leakKgPerSecond: 8,
   // Velocity toward north/east in m/s. Wind at 20 ft sets low-level
   // Dryden intensity. JSBSim severity 3 selects light turbulence aloft.
   weather: { north: -4, east: 9, wind20: 8, severity: 3 },
@@ -88,6 +89,8 @@ interface Module {
     rightLoss: number,
     leftPower: number,
     rightPower: number,
+    faults: number,
+    leakedKg: number,
   ): number;
 }
 
@@ -154,6 +157,8 @@ export class Flight {
   leftWing = 0;
   rightWing = 0;
   leftEngine = 0;
+  faults = 0;
+  fuelKg = 0;
   rightEngine = 0;
   leftThrust = 0;
   rightThrust = 0;
@@ -210,7 +215,7 @@ export class Flight {
 
   constructor(module: Module, weather = flightConfig.weather) {
     this.weather = weather;
-    this.dynamics = new Dynamics(module, 42);
+    this.dynamics = new Dynamics(module, 43);
     this.reset();
   }
 
@@ -300,6 +305,7 @@ export class Flight {
     this.coreRpm = data[25];
     this.leftThrust = data[40];
     this.rightThrust = data[41];
+    this.fuelKg = data[42];
     this.pose.set(data.subarray(26, 29), 5);
     this.pose[8] = this.thrust * kNPerLbf * 1000;
     this.pose[9] = this.lift * kNPerLbf * 1000;
@@ -366,6 +372,7 @@ export class Flight {
     this.aim = undefined;
     this.health = 100;
     this.leftWing = this.rightWing = this.engineDamage = 0;
+    this.faults = 0;
     this.crashed = false;
     this.peakSpeed = 0;
     this.speedTrend = 0;
@@ -555,8 +562,10 @@ export class Flight {
       const damage = world.damage?.() ?? 0;
       this.leftWing = damage & 255;
       this.rightWing = (damage >> 8) & 255;
-      this.leftEngine = (damage >> (damage >> 18 ? 18 : 16)) & 3;
-      this.rightEngine = (damage >> (damage >> 18 ? 20 : 16)) & 3;
+      this.faults = damage >>> 24;
+      const engines = (damage >>> 16) & 255;
+      this.leftEngine = engines < 4 ? engines : (engines >> 2) & 3;
+      this.rightEngine = engines < 4 ? engines : (engines >> 4) & 3;
       const commands = this.steer(axes, world);
       for (let i = 0; i < 3; i++)
         this.stick[i] = pilotInput(this.stick[i], commands[i]);
@@ -639,6 +648,8 @@ export class Flight {
           c.wingLoss[this.rightWing],
           c.enginePower[this.leftEngine],
           c.enginePower[this.rightEngine],
+          this.faults,
+          this.faults & 4 ? dt * c.leakKgPerSecond : 0,
         ),
       );
       this.rollRate = wrap(this.bank - oldBank) / dt;
