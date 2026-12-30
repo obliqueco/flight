@@ -9,5 +9,4 @@ publish = false
 strata-engine.workspace = true
 
 [build-dependencies]
-naga = { version = "24", features = ["wgsl-in"] }
 strata-engine = { workspace = true, features = ["compiler"] }

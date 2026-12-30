@@ -33,6 +33,39 @@ pub struct Habitat {
     pub woodland: f32,
     pub patch: f32,
     pub up: f32,
+    pub scree: f32,
+}
+
+fn shelter(terrain: &Terrain, p: Vec2, h: f32) -> f32 {
+    if !(14. ..620.).contains(&h) {
+        return 0.;
+    }
+    let q = (p / CELL + SIZE as f32 * 0.5).round().as_uvec2();
+    let (x, z) = (q.x as usize, q.y as usize);
+    let flank = |dx: usize, dz: usize| {
+        terrain
+            .at(x + dx, z + dz)
+            .min(terrain.at(x + SIZE - dx, z + SIZE - dz))
+    };
+    let walls = flank(8, 0)
+        .max(flank(0, 8))
+        .max(flank(6, 6))
+        .max(flank(6, SIZE - 6));
+    smoothstep(3., 34., walls - terrain.at(x, z))
+}
+
+pub(super) fn scree(terrain: &Terrain, p: Vec2, h: f32, slope: Vec2) -> f32 {
+    let grade = slope.length();
+    if !(38. ..1050.).contains(&h) || !(0.12..1.04).contains(&grade) {
+        return 0.;
+    }
+    let uphill = slope / grade;
+    let foot = terrain.sample(p + 32. * uphill);
+    let rim = terrain.sample(p + 112. * uphill);
+    smoothstep(0.74, 1.25, (rim - foot) / 80.)
+        * smoothstep(0.12, 0.42, grade)
+        * (1. - smoothstep(0.73, 1.04, grade))
+        * smoothstep(38., 95., h)
 }
 
 impl Habitat {
@@ -42,23 +75,28 @@ impl Habitat {
             terrain.sample(p + Vec2::Y * CELL) - terrain.sample(p - Vec2::Y * CELL),
         ) / (2. * CELL);
         let up = 1. / (1. + slope.length_squared()).sqrt();
+        let hollow = shelter(terrain, p, h);
+        let scree = scree(terrain, p, h, slope);
         let basin = noise(p, 11) * 0.67 + noise(p, 41) * 0.33;
         let patch = noise(p, 97) * 0.58 + noise(p, 251) * 0.27 + noise(p, 573) * 0.15;
         let moisture = (0.52
             + 1.25 * (basin - 0.5)
             + 0.24 * (patch - 0.5)
             + 0.21 * up * slope.dot(Vec2::new(0.9, 0.44))
+            + 0.21 * hollow
             - 0.22 * smoothstep(380., 940., h))
         .clamp(0., 1.);
-        let woodland = smoothstep(0.47, 0.59, patch + 0.6 * (moisture - 0.46))
-            * smoothstep(0.55, 0.81, up)
+        let woodland = smoothstep(0.47, 0.59, patch + 0.6 * (moisture - 0.46) + 0.24 * hollow)
+            * smoothstep(0.62, 0.84, up)
+            * (1. - 0.96 * scree)
             * smoothstep(12., 30., h)
-            * (1. - smoothstep(410., 620., h + 135. * (1. - moisture)));
+            * (1. - smoothstep(410. + 70. * hollow, 620., h + 135. * (1. - moisture)));
         Self {
             moisture,
             woodland,
             patch,
             up,
+            scree,
         }
     }
 }
@@ -110,6 +148,10 @@ pub fn scatter(
             if !band.contains(&h) {
                 continue;
             }
+            let approach = p.y.abs() - RUNWAY_END;
+            if (0. ..980.).contains(&approach) && (p.x - FIELD_X).abs() < 51. + 0.044 * approach {
+                continue;
+            }
             let edge = Vec2::new((p.x - FIELD_X).abs() - 224., p.y.abs() - RUNWAY_END - 128.)
                 .max(Vec2::ZERO)
                 .length();
@@ -150,6 +192,37 @@ pub fn scatter(
 mod tests {
     use super::*;
     use strata_engine::math::Mat4;
+
+    #[test]
+    fn woods_favor_sheltered_ground_and_leave_rock_falls_clear() {
+        let terrain = Terrain::generate();
+        let mut count = [0; 3];
+        let mut cover = [0.; 3];
+        for i in (0..SIZE * SIZE).step_by(7) {
+            let (x, z) = (i % SIZE, i / SIZE);
+            let h = terrain.at(x, z);
+            if !(95. ..390.).contains(&h) {
+                continue;
+            }
+            let p = Vec2::new(x as f32, z as f32) * CELL - PERIOD * 0.5;
+            let habitat = Habitat::at(&terrain, p, h);
+            let class = if habitat.scree > 0.75 {
+                2
+            } else if habitat.up > 0.85 && habitat.scree < 0.05 {
+                usize::from(shelter(&terrain, p, h) > 0.65)
+            } else {
+                continue;
+            };
+            count[class] += 1;
+            cover[class] += habitat.woodland;
+        }
+        assert!(count.iter().all(|&n| n > 50), "{count:?}");
+        let [open, valley, talus] = std::array::from_fn(|i| cover[i] / count[i] as f32);
+        assert!(
+            valley > open + 0.15 && talus < 0.2,
+            "{open} {valley} {talus}"
+        );
+    }
 
     #[test]
     fn habitat_wraps_and_covers_distinct_climates() {

@@ -80,6 +80,7 @@ fn gear_door(p:vec3f,n:vec3f,t:vec3f,id:u32,gear:f32)->Articulated{
     return Articulated(hinge+rotate(p-hinge,axis,angle),rotate(n,axis,angle),rotate(t,axis,angle));
 }
 fn aircraft(p:vec3f,n:vec3f,t:vec3f,id:u32,finish:u32)->Articulated{
+        if(finish==16u){return Articulated(folded_skin(p),vec3f(0,sign(p.y),0),vec3f(1,0,0));}
         if(finish>=14u){return tailhook(p,n,finish);}
         let faults=u32(f.scene.damage)>>4u;
         if((id==19u || id==22u || id==24u) && (faults&8u)!=0u){
@@ -165,8 +166,14 @@ fn component(id:u32)->mat4x4f {
             let axis=turn*n.xz;
             normal=vec3f(axis.x,n.y,axis.y);
         }
-        let point=local+vec3f(f.scene.field.x-f.region.x,8.,-f.region.y);
-        return Varyings(f.vp*vec4f(point,1),point,normal,c,local,uv,t,vec3f(32.,0.,0.));
+        var point=local+vec3f(f.scene.field.x-f.region.x,8.,-f.region.y);
+        if(params.x>=3u){
+            let pixel=2.*length(f.up.xyz)*distance(point,f.eye.xyz)/f.up.w;
+            let r=select(.14,.26,params.x==6u)+pixel*mix(1.1,1.52,f.light.w);
+            let corner_uv=(uv*2.-1.)*r;
+            point+=normalize(f.right.xyz)*corner_uv.x+normalize(f.up.xyz)*corner_uv.y-f.look.xyz*min(1.,.018+pixel*.52);
+        }
+        return Varyings(f.vp*vec4f(point,1),point,normal,c,local,uv,t,vec3f(32.,f32(params.x),0.));
     }
     if(id>=28u){
         var model=f.scene.rockets[id-28u];
@@ -211,7 +218,7 @@ fn component(id:u32)->mat4x4f {
     let point=model*vec4f(v.local,1);
     let basis=mat3x3f(model[0].xyz,model[1].xyz,model[2].xyz);
     return Varyings(f.vp*point,point.xyz,basis*v.normal,c,select(v.local,p,params.x==2u),uv,
-                    vec4f(basis*v.tangent,t.w),vec3f(select(f32(params.x),0.,params.x>=14u),vec2f(params.yz)/255.));
+                    vec4f(basis*v.tangent,t.w),vec3f(select(f32(params.x),0.,params.x==14u || params.x==15u),vec2f(params.yz)/255.));
 }
 
 fn shade(v:Varyings,dist:f32)->vec3f{
@@ -227,41 +234,45 @@ fn shade(v:Varyings,dist:f32)->vec3f{
     let dx=dpdx(v.uv);
     let dy=dpdy(v.uv);
     if(v.params.x==32.){
+        if(v.params.y>=3.){return field_lamp(v,view,dist);}
+        if(v.params.y==2.){fence_wire(p,px,py,dist);}
+        if(dot(n,view)<0.){n=-n;}
         let panel=dot(p,vec3f(1.,.05,1.));
         let ribs=.045*cos(panel*14.)*(1.-smoothstep(.05,.37,footprint));
         let paint=pow(v.color.rgb,vec3f(2.2))*(.86+.18*noise(p.xz*.32)+ribs);
-        let sun=direct_light(v.world)*subject_shadow(v.world+.04*n);
+        let bay=stand_point(p.xz);
+        let inside=bay.x>179. && bay.x<218. && abs(bay.y)<28.45 && p.y<11.75;
+        let sun=select(direct_light(v.world)*subject_shadow(v.world+.04*n),0.,inside);
         let fill=vec3f(.33,.42,.55)*skylight(h)*(.65+.35*n.y);
-        let lit=paint*(fill+local_light(v.world,n))+sun*sunlight_brdf(paint,n,view,.58,.08,saturate(dot(n,f.key.xyz)),sun_at(h));
+        var lit=paint*(fill+local_light(v.world,n))+sun*sunlight_brdf(paint,n,view,.58,.08,saturate(dot(n,f.key.xyz)),sun_at(h));
         var contact=.62+.38*smoothstep(0.,.85,p.y);
-        let bay=abs(abs(p.z)-1750.);
-        if(bay<29.2 && p.x>179. && p.x<218.2 && abs(n.y)<.5){
+        if(abs(bay.y)<29.2 && bay.x>179. && bay.x<218.2 && abs(n.y)<.5){
             contact*=1.-.42*smoothstep(10.,12.,p.y);
-            if(p.x<180.1 && bay<25.5 && p.y<10.){
+            if(bay.x<180.1 && abs(bay.y)<25.5 && p.y<10.){
                 contact*=1.-.56*smoothstep(8.,10.,p.y);
             }
         }
+        if(inside){contact*=.21+.48*exp(-.14*(bay.x-179.));}
+        if(v.color.r<.1 && v.color.b>.18){
+            let tint=vec3f(.54,.84,1.)*(.084+.13*pow(1.-saturate(dot(n,view)),4.));
+            lit+=tint*environment_light(reflect(-view,n),.21);
+            lit+=vec3f(.4,.25,.13)*f.light.w*select(.08,.8,p.y>2.5);
+        }
+        lit+=paint*f.light.w*vec3f(.09,.076,.052);
         return mix(lit*contact,mist_light(),tile_fade(v.world.xz));
     }
     let bandit=v.params.x<=-2.;
     let finish=select(v.params.x,-v.params.x-2.,bandit);
-    let is_ship=finish>=10.;
+    let is_ship=finish>=10. && finish<=13.;
+    let damaged=damaged_part(v.params.x);
+    var tear=vec2f(1.);
     if(!bandit && finish==0. && abs(v.color.a-.502)<.001 && f.scene.impact.y==0. && wing_stage(p.x>0.)>=3u){
         let holes=f.scene.fragments[0][0];
         let cut=select(holes.x,holes.z,p.x>0.);
         if(abs(abs(p.x)-cut)<.12){discard;}
     }
     // Only the painted skin tears. Leave the separate metalwork visible.
-    if(!bandit && finish==2. && f.scene.impact.y==0. && abs(p.x)>2.3 && p.z<3.1){
-        let stage=wing_stage(p.x>0.);
-        if(stage>0u){
-            let holes=f.scene.fragments[0][0];
-            let delta=vec2f(abs(p.x),p.z)-select(holes.xy,holes.zw,p.x>0.);
-            let radius=.17+.31*f32(min(stage,3u)-1u);
-            let edge=length(delta*vec2f(.84,1.))+.045*sin(p.x*51.)+.035*sin(p.z*39.);
-            if(edge<radius){discard;}
-        }
-    }
+    if(damaged && finish==2.){tear=torn_edge(p);}
     if((is_ship || f.scene.impact.y>0.) && h<0. && (f.eye.y<0. || dist>1400.)){discard;}
     if(dot(n,view)<0.){n=-n;}
     let output=select(engine_output(p.x>0.),1.,bandit);
@@ -282,7 +293,16 @@ fn shade(v:Varyings,dist:f32)->vec3f{
         if(beam>0.){beam*=subject_shadow(v.world+.024*n)*carrier_shadow(v.world+.08*n);}
         var arm=vec3f(1.,v.params.yz);
         var paint=v.color.rgb;
-        if(finish==13.){
+        if(finish==16.){
+            let flat=normalize((f.model*vec4f(cross(py,px),0.)).xyz);
+            n=faceForward(flat,-view,flat);
+            let nick=noise(p.xz*91.);
+            let rim=smoothstep(.9,1.,v.uv.y+.11*nick);
+            let fold=smoothstep(.22,.72,v.uv.y);
+            paint=mix(vec3f(.027,.032,.04),paint*(.48+.51*nick),fold);
+            paint=mix(paint,vec3f(.83,.86,.91),rim);
+            arm=vec3f(.51+.48*fold,.69-.28*fold-.18*rim,.34+.52*fold);
+        }else if(finish==13.){
             let phase=6.283185*(6.*v.uv.y-21.*p.x);
             let detail=1.-smoothstep(.006,.029,abs(px.x)+abs(py.x)+.28*(abs(dx.y)+abs(dy.y)));
             let groove=detail*cos(phase);
@@ -326,6 +346,27 @@ fn shade(v:Varyings,dist:f32)->vec3f{
                 n=normalize(n+t*tooth.x+cross(n,t)*v.tangent.w*tooth.y);
                 paint*=1.-.095*coat.z;
                 arm.g=clamp(arm.g+.21*coat.z+.105*pores.z,.12,1.);
+            }
+        }
+        if(tear.x<.28){
+            let wear=ragged_paint(p,tear,footprint,paint,arm);
+            paint=wear.base;
+            arm=wear.arm;
+        }
+        if(damaged && near_exhaust(p,output)){
+            let burn_mark=burnt_coating(p,1.-output,footprint,paint,arm);
+            paint=burn_mark.base;
+            arm=burn_mark.arm;
+        }
+        var spill=FuelFilm();
+        if(damaged && finish==2. && footprint<.14){
+            spill=fuel_film(p,footprint);
+            if(spill.wet>0.){
+                let slick=vec3f(.25,.31,.295)+.14*spill.rim;
+                paint*=mix(vec3f(1.),slick,spill.wet);
+                arm.g=mix(arm.g,.105,spill.wet);
+                let slope=(f.model*vec4f(spill.slope.x,0.,spill.slope.y,0.)).xyz;
+                n=normalize(n+spill.wet*slope);
             }
         }
         var rain=vec2f(f.rainfall.w,0.);
@@ -414,6 +455,12 @@ fn shade(v:Varyings,dist:f32)->vec3f{
             let highlight=coat+(1.-coat)*(.104+.66*rim);
             col=mix(col*(1.-.32*runoff*soaked),reflection,soaked*runoff*highlight);
         }
+        if(spill.wet>0.){
+            let sky=skylight(h)*vec3f(.53,.68,.81);
+            let shine=mix(environment,sky,.62);
+            col=mix(col,shine,spill.wet*(.025+.41*spill.rim+.37*edge));
+            col*=1.-.91*spill.puncture;
+        }
     }
     if(!is_ship && !bandit && p.z>4.5 && finish!=3. && finish!=4.){
         let source=vec3f(sign(p.x)*1.04,0.,7.82);
@@ -454,6 +501,17 @@ fn mirror_material(v:Varyings,dx:vec2f,dy:vec2f)->vec3f{
         case 32: {base=pow(base,vec3f(2.2));}
         default: {}
     }
+    if(damaged_part(v.params.x)){
+        let p=v.local;
+        let pixel=distance(f.eye.xyz,v.world)/f.up.w;
+        if(finish==2.){
+            let edge=torn_edge(p);
+            if(edge.x<.28){base=ragged_paint(p,edge,pixel,base,vec3f(1.)).base;}
+            if(pixel<.14){base*=1.-.7*fuel_film(p,pixel).wet;}
+        }
+        let output=engine_output(p.x>0.);
+        if(near_exhaust(p,output)){base=burnt_coating(p,1.-output,pixel,base,vec3f(1.)).base;}
+    }
     var light=direct_light(v.world);
     if(finish>=10. && finish<=12.){
         if(v.color.a<.9){base=hostile_livery(base,v.local,finish);}
@@ -468,9 +526,11 @@ fn mirror_material(v:Varyings,dx:vec2f,dy:vec2f)->vec3f{
     let dy=dpdy(v.uv);
     if(v.world.y<0.){discard;}
     let dist=distance(v.world,f.eye.xyz);
+    if(v.params.x==32. && v.params.y>=2.){discard;}
     let behind=dist*v.world.y/max(.1,v.world.y-f.eye.y);
     let fog=1.-exp(-behind*.000113);
-    let color=vec4f(mix(mirror_material(v,dx,dy),mist_light(),fog),select(1.,-1.,v.color.a>0. && v.params.x<10.));
+    let moving=v.params.x<10. || v.params.x==16.;
+    let color=vec4f(mix(mirror_material(v,dx,dy),mist_light(),fog),select(1.,-1.,v.color.a>0. && moving));
     let fade=tile_fade(v.world.xz);
     if(fade>0.){return mix(color,mirror_background(v.clip.xy),fade);}
     return color;
@@ -479,5 +539,6 @@ fn mirror_material(v:Varyings,dx:vec2f,dy:vec2f)->vec3f{
     let dist=distance(v.world,f.eye.xyz);
     let rgb=composite(shade(v,dist),v.clip.xy/vec2f(f.right.w,f.up.w),dist);
     let color=vec4f(rgb,0.);
-    return ScenePixel(color,select(1.,-1.,v.color.a>0. && v.params.x>=0. && v.params.x<10.)/v.clip.w);
+    let player=v.params.x==16. || (v.params.x>=0. && v.params.x<10.);
+    return ScenePixel(color,select(1.,-1.,v.color.a>0. && player)/v.clip.w);
 }

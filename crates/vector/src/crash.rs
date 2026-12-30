@@ -63,7 +63,7 @@ impl Piece {
             let side = |bit| if i & bit == 0 { -0.5 } else { 0.5 };
             let arm = axes * (Vec3::new(side(1), side(2), (i / 4) as f32 * 0.5 - 0.75) * hull);
             let point = p + arm;
-            let water = sea.at(point.xz(), terrain, sector);
+            let water = crate::water::surface(sea, point.xz(), terrain, sector);
             let share = ((water.level - point.y + half) / (2. * half)).clamp(0., 1.);
             if share == 0. {
                 continue;
@@ -112,7 +112,7 @@ impl Piece {
             self.float(p, size, terrain, sea, sector);
             return;
         }
-        if let Some(water) = sea.water_above(p.xz(), terrain, sector, ground) {
+        if let Some(water) = crate::water::above(sea, p.xz(), terrain, sector, ground) {
             let n = water.normal().normalize();
             let support = (self.rotation.inverse() * n * size).length();
             let immersion = (0.5 + (water.level - p.y) * n.y / (2. * support)).clamp(0., 1.);
@@ -227,7 +227,7 @@ impl Crash {
         let speed = velocity.length();
         let strength = (speed / 210.).clamp(0.18, 1.8).sqrt();
         let ground = terrain.surface_in(origin.xz(), sector);
-        let surface = sea.water_above(origin.xz(), terrain, sector, ground);
+        let surface = crate::water::above(&sea, origin.xz(), terrain, sector, ground);
         let water = surface.is_some();
         let (n, relative) = if let Some(sample) = surface {
             (sample.normal().normalize(), velocity - sample.flow)
@@ -320,6 +320,12 @@ impl Crash {
         (point.xz(), speed)
     }
 
+    pub fn contacts(&self) -> impl ExactSizeIterator<Item = (Vec3, Vec3)> + '_ {
+        self.trail
+            .iter()
+            .map(|hit| (self.origin + hit.point, self.forward * hit.speed))
+    }
+
     pub fn inherit_rotation(&mut self, angular: Vec3) {
         for piece in &mut self.pieces {
             piece.spin += angular;
@@ -328,8 +334,7 @@ impl Crash {
     }
 
     fn surface(&self, terrain: &Terrain, offset: Vec3) -> f32 {
-        self.sea
-            .height((self.origin + offset).xz(), terrain, self.sector)
+        crate::water::height(&self.sea, (self.origin + offset).xz(), terrain, self.sector)
             - self.origin.y
     }
 

@@ -104,6 +104,24 @@ impl Combat {
         self.damage.preview(self.player, stages);
     }
 
+    pub fn ventilate_preview(&mut self, dt: f32, wind: Vec3) {
+        let aft = self.player.pose.body * Vec3::Z;
+        let decay = (-10. * dt).exp();
+        self.plumes.retain_mut(|p| {
+            let flow = aft * (self.player.pose.airspeed + if p.mist { 0. } else { 14. });
+            if p.age == 0. {
+                p.position += p.axis;
+                p.axis = -flow * (0.5 * EMISSION_INTERVAL);
+                p.position -= p.axis;
+                p.opacity *= 0.52;
+            } else {
+                p.position += (flow - wind) * dt;
+                p.opacity *= decay;
+            }
+            p.opacity > 0.003
+        });
+    }
+
     pub fn pick_component(&self, eye: Vec3, ray: Vec3) -> i32 {
         let Some(hit) = self.player.impact(eye, eye + ray * 100., 0., self.damage.missing()) else {
             return -1;

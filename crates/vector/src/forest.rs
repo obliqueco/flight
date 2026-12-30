@@ -57,7 +57,8 @@ pub fn density(distance: f32) -> f32 {
 
 pub fn plant(terrain: &Terrain) -> (Vec<Instance>, Vec<Grove>) {
     ecology::scatter(terrain, (TILE / SPACING) as u32, 12. ..620., |region, _| {
-        let scrub = smoothstep(0.37, 0.52, region.patch) * (1. - region.woodland);
+        let scrub =
+            smoothstep(0.37, 0.52, region.patch) * (1. - region.woodland) * (1. - region.scree);
         region.woodland + 0.11 * scrub * smoothstep(0.68, 0.91, region.up)
     })
 }

@@ -33,8 +33,7 @@ impl Missile {
         &mut self,
         kind: Kind,
         kit: &Countermeasures,
-        target: Aircraft,
-        airborne: bool,
+        target: Option<Aircraft>,
         burner: f32,
         time: f32,
         terrain: &Terrain,
@@ -51,9 +50,12 @@ impl Missile {
                 .map(|d| d.contact());
             return false;
         }
+        let Some(target) = target else {
+            self.contact = None;
+            return false;
+        };
         let delta = target.position - self.position;
-        let tracking = airborne
-            && (delta.length() < 35. || forward.dot(delta.normalize_or_zero()) > 0.55)
+        let tracking = (delta.length() < 35. || forward.dot(delta.normalize_or_zero()) > 0.55)
             && clear_sky(self.position, target.position, terrain);
         self.contact = tracking.then_some(target);
         if tracking && let Some(decoy) = kit.fresh(kind, self.judged, self.position, forward) {
@@ -103,8 +105,7 @@ impl Threat {
             let fooled = shot.track_decoys(
                 kind,
                 countermeasures,
-                player,
-                airborne,
+                airborne.then_some(player),
                 combat.burner,
                 combat.time,
                 terrain,

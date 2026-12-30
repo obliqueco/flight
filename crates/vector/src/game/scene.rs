@@ -29,6 +29,12 @@ impl<R: Renderer> Game<R> {
 
         data[WHEELS + 10] = self.weapons.tracked() as f32;
         let damage = self.damage();
+        let wing_damage = if self.crash.is_none() {
+            damage & 0x707
+        } else {
+            0
+        };
+        let wind = Vec3::new(self.wind.x, 0., self.wind.y);
         data[WHEELS + 11] = ((damage & 0xffffff) | ((damage >> 24) << 4)) as f32;
         data[WHEELS + 12..STORES].copy_from_slice(&self.pendant);
         if let Some(crash) = &self.crash {
@@ -38,6 +44,11 @@ impl<R: Renderer> Game<R> {
             self.weapons
                 .combat
                 .wing_transforms(&mut data[IMPACT + 8..IMPACT + 56]);
+            data[IMPACT + 12..IMPACT + 16].copy_from_slice(&self.weapons.combat.damage.skin_flow(
+                self.rig.pose(),
+                wind,
+                sandbox,
+            ));
         }
         let origin = weapons::origin(&self.track);
         let View {
@@ -90,6 +101,7 @@ impl<R: Renderer> Game<R> {
         plan.set_water_patch(patch);
         let main = &plan.frustum;
         let reflected = &plan.reflected;
+        self.ripples.uniforms(&mut data[WATER..], eye, main);
         let missiles = self
             .weapons
             .uniforms(&mut data[STORES..FIRES], origin, fraction);
@@ -154,9 +166,9 @@ impl<R: Renderer> Game<R> {
         } else {
             0
         };
-        let wind = Vec3::new(self.wind.x, 0., self.wind.y);
         self.weapons
             .particles(&camera, origin, fraction, wind, &mut self.particles);
+        let detached = photo.as_ref().is_some_and(|shot| shot.detached);
         let staged = photo.map(|shot| {
             weapons::stage(
                 shot.actors,
@@ -173,15 +185,16 @@ impl<R: Renderer> Game<R> {
             hostiles,
             aircraft: visible.then_some(pos),
             gear: self.track.gear,
+            wing_damage,
             mounted,
             missiles,
             hostile,
             fighters,
             staged,
         };
-        let reflected_count = self.particles.len() as u32;
-        self.spray
-            .particles(&camera, self.lens.velocity, fraction, &mut self.particles);
+        let reflected_count =
+            self.spray
+                .particles(&camera, self.lens.velocity, fraction, &mut self.particles);
         let reflected_aircraft = plan.mirror_size.0 > 0
             && if flying {
                 reflected.sphere(pos, 12.)
@@ -197,12 +210,22 @@ impl<R: Renderer> Game<R> {
             self.mesh.carrier_shadow(&mut self.draws.static_shadow);
         }
         if flying || (aircraft && !self.water_impact()) {
-            self.mesh
-                .aircraft(&mut self.draws.shadow, self.track.gear, true, mounted);
+            self.mesh.aircraft(
+                &mut self.draws.shadow,
+                self.track.gear,
+                true,
+                mounted,
+                wing_damage,
+            );
         }
         if sandbox {
-            self.mesh
-                .aircraft(&mut self.draws.opaque, self.track.gear, true, mounted);
+            self.mesh.aircraft(
+                &mut self.draws.opaque,
+                self.track.gear,
+                true,
+                mounted,
+                wing_damage,
+            );
         } else {
             if plan.redraw_mirror {
                 self.mesh.draw(
@@ -260,7 +283,7 @@ impl<R: Renderer> Game<R> {
             if height > 0. && (pos.y - height).abs() < 48. {
                 plan.trace_plane(height, Vec3::new(6.2, 3.6, 9.5));
                 data[REFLECTORS..REFLECTORS + 4].copy_from_slice(&self.trace_roots);
-                for (i, (row, station)) in data[REFLECTORS + 4..]
+                for (i, (row, station)) in data[REFLECTORS + 4..WATER]
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
@@ -281,6 +304,12 @@ impl<R: Renderer> Game<R> {
         let particles = self.particles.len() as u32;
         let reflected_end = if flying { reflected_count } else { particles };
         let empty_shore = Default::default();
+        let rain = self.storm.drops(eye.y);
+        let contacts = if !sandbox && rain > 0 && eye.y < 16. && plan.water {
+            2048
+        } else {
+            0
+        };
         let rendered = self.renderer.render(RenderFrame {
             plan: &plan,
             materials: &data,
@@ -308,9 +337,10 @@ impl<R: Renderer> Game<R> {
                     [0..fires, 0..fires],
                     [vapor_count..particles, vapor_count..reflected_end],
                     plumes,
+                    [0..contacts, 0..0],
                 ],
-                raindrops: self.storm.drops(eye.y),
-                lens: &self.lens,
+                raindrops: rain,
+                lens: if detached { &() } else { &self.lens },
                 tracks,
                 water_steps: &mut self.ripples.steps,
             },

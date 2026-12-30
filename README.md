@@ -52,10 +52,13 @@ Open `/?reference=procedural` or `/?reference=kalalau` at the same viewport size
 
 `&scene=runway&weather=Rain`, `&scene=carrier&weather=Storm`, `&scene=carrier&launch=1` and `&scene=dogfight&weather=Overcast` select other workloads. Use `&adaptive=1` for normal frame pacing or `&rays=0` to disable triangle reflections. Reference mode suppresses the HUD and sound and waits for available detail textures before starting.
 
+For close water, open `/?reference=procedural&water=river&adaptive=1`. The `lake`, `river`, `ocean` and `shower` routes move a photo camera across the surface. `river` and `shower` include heavy rain. `skim` holds a jet at 5.8 m and 175 m/s with the Wake camera. These routes use prescribed motion rather than JSBSim controls, so the same water and spray workload can run beyond the normal low-pass crash. They still use the flight clock, collisions, renderer and frame counters; an unexpected impact fails the run.
+
 After `npm run build`, run these from the project root with Chrome installed, or set `CHROME_BIN` to a WebGPU-capable Chromium executable:
 
 ```sh
 npm run benchmark -- --scenes coast,runway,storm,launch,dogfight,kalalau,sunset,cruise,low --frames 660
+npm run benchmark -- --scenes lake,river,ocean,shower,skim --frames 660 --out target/water
 npm run benchmark -- --scenes runway --fixed --out target/fixed
 npm run benchmark -- --scenes runway --fixed --no-rays --out target/no-rays
 ```

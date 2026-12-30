@@ -11,6 +11,8 @@ struct SceneData {
     ship_x:vec4f, ship_y:vec4f, ship_depth:vec4f,
     scar:vec4f, skid:array<vec4f,32>,
     trace_roots:vec4f, stations:array<vec4f,4>,
+    water_motion:vec4f, wakes:array<mat2x4f,32>,
+    splashes:array<vec4f,48>, splash_tiles:array<vec4f,64>,
 }
 
 fn light_space(p:vec3f)->vec3f {
@@ -24,28 +26,30 @@ fn water_shadow(p:vec3f)->f32{
     return subject_shadow(p)*carrier_shadow(p);
 }
 
-fn water_interaction(color:vec3f,water_point:vec3f,depth:f32,w:vec2f,light:f32)->vec3f{
-    var col=color;
-    if(f.water.w>0. && f.scene.impact.y==0.){
-        let delta=water_point-f.model[3].xyz;
-        let along=dot(delta,f.model[2].xyz);
-        let across=abs(dot(delta,f.model[0].xyz));
-        if(along>6. && along<38. && across<10.){
-            let tail=along-6.;
-            let reach=smoothstep(0.,4.,tail)*(1.-smoothstep(12.,32.,tail));
-            let uv=vec2f(across,along-f.eye.w*16.);
-            let grain=noise(uv*vec2f(7.,.73)+w*2.);
-            let wash=reach*f.water.w*smoothstep(.1,1.2,depth);
-            let radius=(across-1.04)/(.72+.12*tail);
-            let streak=exp(-radius*radius);
-            let fan=(across-1.-.32*tail)/(.65+.09*tail);
-            let spray=exp(-fan*fan)*smoothstep(.39,.74,grain);
-            col=mix(col,surf_light(light),wash*(.29*spray+.15*streak*grain));
-            col+=vec3f(1.,.39,.105)*streak*wash*(.06+.24*augmentation())*grain;
-        }
-    }
+fn jet_wash(point:vec3f,depth:f32,pixel:f32)->vec4f{
+    if(f.water.w<=0. || f.scene.impact.y!=0.){return vec4f(0.);}
+    let delta=point-f.model[3].xyz;
+    let trail=dot(delta,f.model[2].xyz)-6.;
+    let x=dot(delta,f.model[0].xyz);
+    if(trail<0. || trail>65. || abs(x)>15.){return vec4f(0.);}
+    let wash=f.water.w*smoothstep(.1,.9,depth)*smoothstep(0.,6.,trail)*(1.-smoothstep(19.,65.,trail));
+    let noise_uv=point.xz-.023*f.scene.water_motion.xy;
+    let eddy=foam_map(noise_uv,1271.,pixel)-.5;
+    let radius=(abs(x)-1.04)/(.68+.135*trail);
+    let ridge=1.04+2.28*(1.-exp(-.145*trail))+.053*trail;
+    let outward=abs(x)-ridge+.72*eddy.b;
+    let width=.65+.05*trail;
+    let fan=exp(-outward*outward/(width*width));
+    let air=wash*exp(-radius*radius);
+    let cap=wash*fan*(.57+.52*eddy.r)+.16*air;
+    let slope=eddy.rb*(.49*air+.37*cap)+sign(x)*f.model[0].xz*cap*(.15*sin(4.4*outward));
+    let heat=air*(1.-smoothstep(6.,23.,trail))*(.56+.82*eddy.r);
+    return vec4f(slope,cap,heat);
+}
 
-    return col;
+fn water_interaction(color:vec3f,water_point:vec3f,depth:f32,w:vec2f,light:f32)->vec3f{
+    let wash=jet_wash(water_point,depth,.02);
+    return color+vec3f(1.,.39,.105)*wash.w*(.06+.24*augmentation());
 }
 
 fn transient_light(color:vec3f,world:vec3f,n:vec3f)->vec3f{
@@ -106,7 +110,7 @@ fn shade_ground(v:Ground,dist:f32)->vec3f{
     if(ground_light>0.){ground_light*=subject_shadow(v.world)*airfield_shadow(field);}
     var rain=surface_rain(v.world.xz);
     if(paved<1.){
-        col=landscape(p,n,view,dist,ground_light,px,py,v.habitat,v.horizon);
+        col=hillslope(v,n,view,dist,ground_light,px,py);
         if(verge<28.){
             let dry=noise(field*vec2f(.14,.045));
             let shoulder=1.-smoothstep(.2,2.+4.*dry,verge);

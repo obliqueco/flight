@@ -1,5 +1,5 @@
 use crate::{
-    ecology::{hash, noise, smoothstep},
+    ecology::{hash, noise, scree, smoothstep},
     terrain::{CELL, SIZE, Terrain, on_airfield, subsidence},
     visibility::Frustum,
     world::{PERIOD, wrap},
@@ -23,6 +23,41 @@ struct Beach<'a> {
 }
 
 impl Beach<'_> {
+    fn talus(&self, p: Vec2, seed: u32, nearest: f32, stones: &mut Vec<Stone>) {
+        let sector = self.region / PERIOD;
+        let (h, grade) = self.terrain.surface_plane(p, sector);
+        let cover = scree(self.terrain, p, h, grade);
+        if cover < 0.08 {
+            return;
+        }
+        let fall = -grade.normalize();
+        for i in 0..5u32 {
+            let rand = |k: u32| hash(seed ^ 0x7d13, i * 1024 + k);
+            if rand(0) > cover {
+                continue;
+            }
+            let anchor = p + Vec2::new(rand(1), rand(2)) * CELL;
+            let count = if nearest < reach(0.19) { 96 } else { 13 };
+            for j in 0..count {
+                let r = |k: u32| rand(4 + j * 4 + k);
+                let size = match j {
+                    0 => 0.32 + 0.56 * r(0),
+                    1..=12 => 0.13 + 0.32 * r(0),
+                    _ => 0.032 + 0.158 * r(0).powi(2),
+                };
+                if nearest >= reach(size) {
+                    continue;
+                }
+                let run = 9. * r(1);
+                let at = anchor + fall * run + fall.perp() * ((r(2) - 0.5) * (3. + run));
+                let (y, slope) = self.terrain.surface_plane(at, sector);
+                if y > 25. && slope.length_squared() < 1.3 {
+                    stones.push([at.x, y, at.y, size, slope.x, slope.y]);
+                }
+            }
+        }
+    }
+
     fn scatter(&self, cell: IVec2, nearest: f32, stones: &mut Vec<Stone>) {
         let p = cell.as_vec2() * CELL;
         let grid = (cell + IVec2::splat(SIZE as i32 / 2)).as_uvec2();
@@ -30,10 +65,13 @@ impl Beach<'_> {
         let seed = j * SIZE + i;
         let [_, _, coast, sand] = self.relief[seed];
         let drop = subsidence(p + self.region);
+        let h = self.terrain.at(i, j) - drop;
+        if h > 38. && nearest < reach(0.88) {
+            self.talus(p, seed as u32, nearest, stones);
+        }
         if drop == 0. && !(40..=124).contains(&coast) {
             return;
         }
-        let h = self.terrain.at(i, j) - drop;
         if !(-32. ..42.).contains(&h) || on_airfield(p + self.region) {
             return;
         }
@@ -109,7 +147,9 @@ impl Shore {
         for level in &mut self.levels {
             level.clear();
         }
-        if eye.y > REACH * scale + 12. {
+        if eye.y > REACH * scale + 12.
+            && eye.y - terrain.sample_region(eye.xz(), region / PERIOD) > 620.
+        {
             return;
         }
         let center = (eye.xz() / CELL).floor().as_ivec2();
@@ -150,6 +190,36 @@ mod tests {
     use super::*;
     use crate::daylight::Shades;
     use strata_engine::math::Mat4;
+
+    #[test]
+    fn scree_refines_on_the_ground_below_cliffs() {
+        let (terrain, coast) = Terrain::seeded(Vec2::splat(0.312 * PERIOD));
+        let relief = Shades::new(&terrain, coast, Vec3::new(0.6, 0.8, 0.)).texels;
+        let beach = Beach {
+            terrain: &terrain,
+            relief: &relief,
+            region: Vec2::ZERO,
+        };
+        let below_cliff = IVec2::new(-136, 14);
+        let cluster = |distance| {
+            let mut stones = Vec::new();
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    beach.scatter(below_cliff + IVec2::new(x, z), distance, &mut stones);
+                }
+            }
+            stones
+        };
+        let near = cluster(0.);
+        let far = cluster(120.);
+        assert!(near.iter().any(|s| s[3] < 0.08));
+        assert!(!far.is_empty() && far.iter().all(|s| s[3] >= 0.5 && near.contains(s)));
+        for [x, y, z, _, dx, dz] in near {
+            let p = Vec2::new(x, z);
+            assert!(y > 25.);
+            assert_eq!(terrain.surface_plane(p, Vec2::ZERO), (y, Vec2::new(dx, dz)));
+        }
+    }
 
     #[test]
     fn shore_clusters_follow_the_beach_and_refine_without_moving() {

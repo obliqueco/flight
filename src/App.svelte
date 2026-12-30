@@ -708,7 +708,7 @@
           frames = 0;
         }
       } else frames = 0;
-      if (interval && !stopped) {
+      if (interval && !stopped && !reference?.water) {
         const strike = sky.step(dt, sim.stormCell(), flight.heading);
         applyWeather(false);
         clock.step(dt);
@@ -719,7 +719,9 @@
           audio.thunder(path);
         }
       }
-      if (airshow) {
+      if (reference?.water && !stopped) {
+        reference.water.draw(sim, !!interval);
+      } else if (airshow) {
         if (dirty || !stopped) {
           const frame = sim.showcaseFrame(stopped ? 0 : dt, audio.active);
           if (!stopped && audio.active) {

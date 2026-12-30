@@ -26,6 +26,7 @@ export async function loadMaterials() {
     "./materials/tidal.webp",
     "./materials/woodland.webp",
     "./materials/tufts.webp",
+    "./materials/foam.webp",
   );
   const chains = await mipChains(
     layers.map(async (path) => {

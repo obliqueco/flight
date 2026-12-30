@@ -359,6 +359,73 @@ fn wingtip_contact_and_sustained_load_can_sever_panels_without_a_crash() {
 }
 
 #[test]
+fn skin_streaks_use_local_airflow_and_independent_leak_times() {
+    let mut combat = Combat::default();
+    let body = orientation(1.2, -0.31, 0.64);
+    let pose = Pose {
+        body,
+        velocity: WIND + body * Vec3::new(27., -4., -170.),
+        airspeed: 230.,
+    };
+    combat.preview_damage([1, 3, 0, 0]);
+    let [across, aft, left, right] = combat.damage.skin_flow(pose, WIND, false);
+    assert!((across + 27.).abs() < 0.001 && (aft - 170.).abs() < 0.001);
+    assert_eq!([left, right], [1.5, 4.5]);
+    combat.damage.step(2.);
+    combat.preview_damage([1, 3, 0, 0]);
+    assert_eq!(
+        combat.damage.skin_flow(pose, WIND, true),
+        [0., 230., 0., 2.5]
+    );
+    combat.preview_damage([1, 0, 0, 0]);
+    let still = Pose {
+        airspeed: 0.,
+        ..pose
+    };
+    assert_eq!(combat.damage.skin_flow(still, WIND, true), [0.; 4]);
+}
+
+#[test]
+fn stationary_sandbox_carries_smoke_aft_and_clears_it_after_repair() {
+    let mut track = Track::default();
+    track.pos = Vec3::Y * 1500.;
+    for airspeed in [0., 110.] {
+        let mut combat = Combat::default();
+        let pose = Pose {
+            body: orientation(0.72, 0., 0.),
+            velocity: Vec3::ZERO,
+            airspeed,
+        };
+        let tick = |combat: &mut Combat| {
+            combat.step(DT, &track, pose, &MAP, WIND);
+            combat.ventilate_preview(DT, WIND);
+        };
+        combat.preview_damage([0, 2, 3, 0]);
+        for _ in 0..30 {
+            tick(&mut combat);
+        }
+        for mist in [true, false] {
+            let puff = combat.plumes.iter().find(|p| p.mist == mist).unwrap();
+            let local =
+                pose.body.conjugate() * (puff.position + puff.axis + WIND * puff.age - track.pos);
+            assert!(puff.age > 0.15);
+            if mist {
+                assert!((local.x - 3.9).abs() < 0.001);
+                assert!((local.z - 1.6 - airspeed * puff.age).abs() < 0.001);
+            } else {
+                assert!((local.x + 1.04).abs() < 0.001);
+                assert!(local.z > 7.1 + airspeed * puff.age + 1.);
+            }
+        }
+        combat.preview_damage([0; 4]);
+        for _ in 0..72 {
+            tick(&mut combat);
+        }
+        assert!(combat.plumes.is_empty());
+    }
+}
+
+#[test]
 fn plumes_follow_damaged_components_and_wing_mist_dissipates() {
     let (mut w, mut track, pose) = sortie();
     w.combat.fighters.clear();

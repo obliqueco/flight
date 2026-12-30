@@ -44,12 +44,14 @@ const CATAPULT: usize = HOSTILE + weapons::BANDITS * 16;
 const SHIP_LIGHT: usize = CATAPULT + 4;
 const SCARS: usize = SHIP_LIGHT + 12;
 const REFLECTORS: usize = SCARS + crash::SCAR_UNIFORMS;
-const UNIFORMS: usize = REFLECTORS + 4 + 4 * weapons::STATIONS;
+const WATER: usize = REFLECTORS + 4 + 4 * weapons::STATIONS;
+const UNIFORMS: usize = WATER + crate::water::UNIFORMS;
 
 struct Photo<'a> {
     actors: &'a [f32],
     effects: &'a [f32],
     wake_rotation: Quat,
+    detached: bool,
 }
 
 pub struct Game<R> {
@@ -144,7 +146,7 @@ impl<R: Renderer> Game<R> {
             acceleration,
             geometry,
             materials: Materials {
-                terrain: TextureData::rgba(textures.materials, 1024, 1024, 22),
+                terrain: TextureData::rgba(textures.materials, 1024, 1024, 23),
                 model: TextureData::rgba(textures.jet_materials, 2048, 2048, 3),
                 extra: vec![
                     (
@@ -199,6 +201,13 @@ impl<R: Renderer> Game<R> {
                     blend: Blend::Additive,
                     billboards: false,
                     reflected: true,
+                },
+                Layer {
+                    vertex: "rain_contact_bounds",
+                    fragment: "rain_contact",
+                    blend: Blend::Alpha,
+                    billboards: false,
+                    reflected: false,
                 },
             ],
             material_floats: UNIFORMS,
@@ -439,7 +448,10 @@ impl<R: Renderer> Game<R> {
             );
             self.advance_lens(DT);
             let (pos, velocity) = weapons::Airshow::jets(&self.weapons.combat)
-                .min_by(|a, b| a.0.y.total_cmp(&b.0.y))
+                .min_by_key(|(p, _)| {
+                    let dry = p.y >= 48. || self.terrain.surface_in(p.xz(), self.track.sector) > 0.;
+                    (dry, (p.y * 100.) as i32)
+                })
                 .unwrap();
             let clearance = self.spray.over_water(pos, &self.track, &self.terrain);
             let pressure = self
@@ -451,7 +463,8 @@ impl<R: Renderer> Game<R> {
                     if other != pos && other.y < 48. {
                         let clearance = self.spray.over_water(other, &self.track, &self.terrain);
                         let pressure =
-                            crate::water::pressure(clearance, airspeed, 90000., &self.terrain);
+                            self.ripples
+                                .downwash(clearance, airspeed, 90000., &self.terrain);
                         self.spray.flyby(other, airspeed, pressure);
                     }
                 }
@@ -621,9 +634,12 @@ impl<R: Renderer> Game<R> {
             wind,
             &self.terrain,
             |point, velocity| {
-                self.ripples.impact(point, velocity);
+                self.ripples.strike(point, velocity, &self.track);
             },
         );
+        if self.sandbox.is_some() {
+            self.weapons.combat.ventilate_preview(dt, wind);
+        }
     }
 
     pub fn start_airfield(&mut self, approach: bool) -> f32 {
@@ -790,7 +806,16 @@ impl<R: Renderer> Game<R> {
             self.time += dt;
             self.track.sea.time = self.time;
             self.heat.shut_down(dt);
+            let previous = crash.contacts().len();
             let age = crash.advance(dt, &self.terrain);
+            if crash.water() {
+                for (point, velocity) in crash.contacts().skip(previous) {
+                    let bed = self.terrain.surface_in(point.xz(), self.track.sector);
+                    if bed == 0. || point.y > bed + 0.001 {
+                        self.spray.skip(point, velocity);
+                    }
+                }
+            }
             self.ripples.wreck(age, crash);
             let steps = (dt * 120.).ceil() as u32;
             for _ in 0..steps {
@@ -856,15 +881,21 @@ impl<R: Renderer> Game<R> {
                 &self.terrain,
             );
         }
-        if camera.eye.y < 16. {
-            let p = camera.eye.xz();
+        self.clear_water(&mut camera.eye);
+        camera
+    }
+
+    fn clear_water(&self, eye: &mut Vec3) {
+        if eye.y < 16. {
+            let p = eye.xz();
             let sector = self.track.sector;
             let ground = self.terrain.surface_in(p, sector);
-            if let Some(water) = self.track.sea.water_above(p, &self.terrain, sector, ground) {
-                camera.eye.y = camera.eye.y.max(water.level + 0.65);
+            if let Some(water) =
+                crate::water::above(&self.track.sea, p, &self.terrain, sector, ground)
+            {
+                eye.y = eye.y.max(water.level + 0.65);
             }
         }
-        camera
     }
 
     fn advance_lens(&mut self, dt: f32) {
@@ -875,6 +906,7 @@ impl<R: Renderer> Game<R> {
         self.lens.advance(dt, camera, aspect, wind);
         self.storm.advance(dt, self.wind);
         self.storm.evolve(dt);
+        self.ripples.advance(dt, self.wind, self.track.sector);
         if dt > 0. {
             self.storm
                 .soak(self.track.pos.y, self.rig.pose().airspeed, dt);
@@ -885,7 +917,14 @@ impl<R: Renderer> Game<R> {
                 let [x, y, seed] = [(); 3].map(|()| self.spray.random());
                 self.lens.bead(x, y, seed);
             }
-            self.spray.advance(dt, wind, &self.terrain, &mut self.lens);
+            self.spray.advance_over(
+                dt,
+                wind,
+                &self.terrain,
+                &mut self.lens,
+                &self.track,
+                &mut self.ripples,
+            );
         }
     }
 
@@ -1036,10 +1075,12 @@ impl<R: Renderer> Game<R> {
 
     pub fn photo_floor(&self, fraction: f32, x: f32, z: f32) -> f32 {
         let pos = self.rig.position(self.track.pos, fraction);
-        self.track
-            .sea
-            .height(pos.xz() + Vec2::new(x, z), &self.terrain, self.track.sector)
-            - pos.y
+        crate::water::height(
+            &self.track.sea,
+            pos.xz() + Vec2::new(x, z),
+            &self.terrain,
+            self.track.sector,
+        ) - pos.y
     }
 
     pub fn photo_frame(
@@ -1052,7 +1093,9 @@ impl<R: Renderer> Game<R> {
     ) -> bool {
         let aspect = self.viewport.aspect();
         let mut view = self.camera(aspect, fraction);
+        let camera = view.eye;
         view.eye = view.position + Vec3::from_slice(lens);
+        self.clear_water(&mut view.eye);
         view.look = Vec3::from_slice(&lens[3..]);
         view.right = Vec3::from_slice(&lens[6..]);
         view.up = Vec3::from_slice(&lens[9..]);
@@ -1063,6 +1106,7 @@ impl<R: Renderer> Game<R> {
             actors,
             effects,
             wake_rotation: body * view.body.conjugate(),
+            detached: camera.distance_squared(view.eye) > 0.25,
         };
         view.position += Vec3::from_slice(player);
         view.body = body;

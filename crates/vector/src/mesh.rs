@@ -44,6 +44,7 @@ pub struct Models {
     pub deck_camera: bool,
     pub aircraft: Option<Vec3>,
     pub gear: f32,
+    pub wing_damage: u32,
     pub mounted: Option<usize>,
     pub missiles: u32,
     pub hostile: u32,
@@ -55,14 +56,39 @@ pub struct Models {
 
 pub struct Mesh {
     jet: [[Range<u32>; 2]; JET_PARTS],
+    torn_skin: [Range<u32>; 2],
     fighter: Range<u32>,
     fighter_doors: u32,
     pub stations: [Vec3; STATIONS],
     stores: [Range<u32>; STATIONS + 1],
     missile: Range<u32>,
     carrier: [Range<u32>; 4],
-    airfield: Range<u32>,
+    airfield: Vec<airfield::Lot>,
     pub landscape: strata_engine::render::terrain::TerrainMesh,
+}
+
+fn torn_skin(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, side: f32) -> Range<u32> {
+    let start = indices.len() as u32;
+    for face in [-1., 1.] {
+        for panel in 1..=32 {
+            let first = vertices.len() as u32;
+            for fold in 0..3 {
+                for end in 0..2 {
+                    vertices.push(Vertex {
+                        pos: [side * panel as f32, face * (1. + fold as f32), end as f32],
+                        uv: [end * 65535, fold * 32767],
+                        color: [154, 164, 173, 255],
+                        material: [16, 96, 174, 0],
+                        ..Vertex::default()
+                    });
+                }
+            }
+            for i in [first, first + 2] {
+                indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+            }
+        }
+    }
+    start..indices.len() as u32
 }
 
 fn tailhook(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
@@ -378,6 +404,7 @@ impl Mesh {
             indices.extend_from_within(range.start as usize..range.end as usize);
         }
         let fighter = start..indices.len() as u32;
+        let torn_skin = [-1., 1.].map(|side| torn_skin(&mut vertices, &mut indices, side));
         let loadout = Model::parse(STORES).expect("embedded underwing set");
         let stations = [
             "Kite.Outer.L",
@@ -484,12 +511,13 @@ impl Mesh {
             indices.extend(section);
             first..indices.len() as u32
         });
-        let airfield = airfield::build(&mut vertices, &mut indices);
+        let airfield = airfield::build(terrain, &mut vertices, &mut indices);
 
         let mut geometry = Geometry { vertices, indices };
         let landscape = strata_engine::render::terrain::TerrainMesh::append(terrain, &mut geometry);
         let mesh = Self {
             jet,
+            torn_skin,
             fighter,
             fighter_doors,
             stores,
@@ -502,7 +530,14 @@ impl Mesh {
         };
         (mesh, runoff, geometry)
     }
-    pub fn aircraft(&self, pass: &mut DrawList, gear: f32, detail: bool, mounted: Option<usize>) {
+    pub fn aircraft(
+        &self,
+        pass: &mut DrawList,
+        gear: f32,
+        detail: bool,
+        mounted: Option<usize>,
+        wing_damage: u32,
+    ) {
         for (id, range) in (10..).zip(&self.jet) {
             if id >= 22 && gear == 0. {
                 break;
@@ -511,6 +546,13 @@ impl Mesh {
         }
         if let Some(count) = mounted {
             pass.draw_indexed(self.stores[count].clone(), 0, 10..11);
+        }
+        if detail && wing_damage != 0 {
+            for (i, range) in self.torn_skin.iter().enumerate() {
+                if (wing_damage >> (8 * i)) & 7 != 0 {
+                    pass.draw_indexed(range.clone(), 0, 10..11);
+                }
+            }
         }
     }
     pub fn carrier_shadow(&self, pass: &mut DrawList) {
@@ -530,6 +572,7 @@ impl Mesh {
                 models.gear,
                 eye.distance(position) < focal_pixels * 0.125,
                 models.mounted,
+                models.wing_damage,
             );
         }
         if models.missiles > 0 {
@@ -579,13 +622,8 @@ impl Mesh {
                 pass.draw_indexed(self.carrier[level].clone(), 0, id..id + 1);
             }
         }
-        let field = Vec3::new(
-            crate::terrain::FIELD_X - models.region.x,
-            16.,
-            -models.region.y,
-        );
-        if field.distance(eye) < 9600. && frustum.intersects(field, Vec3::new(225., 12., 2210.)) {
-            pass.draw_indexed(self.airfield.clone(), 0, 0..1);
+        for lot in &self.airfield {
+            lot.draw(pass, frustum, eye, models.region);
         }
     }
 }

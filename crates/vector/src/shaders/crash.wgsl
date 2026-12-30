@@ -101,11 +101,10 @@ struct FragmentVertex {
         let age=select(point.w,axis.w,end);
         let edge=select(0.,1.,uv.y>0.);
         let outward=sign(info.w)*vec3f(f.model[0].x,0.,f.model[0].z);
-        let lean=select(.46,.68,abs(info.w)>1.);
+        let lean=select(.67,.61,abs(info.w)>1.);
         let foot=crest.xz-outward.xz*crest.y*lean;
-        let swell=swell_surface(foot);
-        let base=vec3f(foot.x,.04+swell.height,foot.y);
-        let tip=base+outward*crest.y*lean+vec3f(0.,crest.y*1.24,0.);
+        let base=vec3f(foot.x,disturbed_level(foot)-.08,foot.y);
+        let tip=base+outward*crest.y*lean+vec3f(0.,crest.y*1.17,0.);
         let world=select(base,tip,uv.y>0.);
         return FragmentVertex(f.vp*vec4f(world,1.),vec2f(age,edge),vec4f(0.,0.,18.,info.w),select(info.x,info.y,end));
     }
@@ -137,7 +136,11 @@ struct FragmentVertex {
     let across=cross(ray,along);
     let half_length=sqrt(dot(projected,projected)+point.w*point.w);
     let world=center+uv.y*half_length*along+uv.x*point.w*across;
-    return FragmentVertex(f.vp*vec4f(world,1.),uv,vec4f(info.xyz,axis.w),world.y);
+    var height=world.y;
+    if(info.z==21. || info.z==17. || (info.z==6. && center.y<3.)){
+        height-=disturbed_level(center.xz);
+    }
+    return FragmentVertex(f.vp*vec4f(world,1.),uv,vec4f(info.xyz,axis.w),height);
 }
 
 fn pyro_frame(cell:vec2f,grid:vec2f,frame:f32,layer:i32,lod:f32)->vec4f {
@@ -171,21 +174,46 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
     return vec4f(radiance,texel.a*info.w*fade);
 }
 
+fn spray_light(fill:f32,edge:f32)->vec3f{
+    let back=pow(saturate(dot(f.look.xyz,f.key.xyz)),6.);
+    let diffuse=skylight(0.)*vec3f(.35,.45,.56);
+    let directional=f.light.rgb*(1.-.72*gloom(0.))*(.43+.29*fill+.54*back*edge);
+    return (diffuse+directional)*(.48+.66*fill);
+}
+
+fn atomized_spray(uv:vec2f,seed:f32,age:f32,opacity:f32,height:f32,depth:f32)->vec4f{
+    let q=uv*vec2f(.31,.234)+seed*vec2f(3.76,1.14)-vec2f(.012,.034)*age;
+    let lod=log2(max(1.,depth*.092/(1.+age*3.)));
+    let a=textureSampleLevel(maps,linear_repeat,q,22,lod);
+    let b=textureSampleLevel(maps,linear_repeat,q.yx*2.7+.051*a.rb+age*.024,22,lod+1.4);
+    let grain=1.42*(a.b-.5)+.64*(b.b-.5)+.35*(b.r-.5);
+    let r2=dot(uv,uv);
+    let rim=1.-smoothstep(.3,1.,r2);
+    let spine=uv.x+.16*uv.y*(seed-.5);
+    let profile=spine*spine*(1.+.61*uv.y)+.84*uv.y*uv.y;
+    let body=1.-smoothstep(-.25,.96,profile+grain*1.18);
+    let scatter=saturate(.56+.25*uv.y+.53*grain);
+    let alpha=opacity*rim*body*smoothstep(.01,.94,height);
+    return vec4f(spray_light(scatter,r2),saturate(alpha*.34));
+}
+
 @fragment fn burst(v:FragmentVertex)->@location(0) vec4f {
     if(v.info.z==18.){
         let age=v.local.x;
         let lift=v.local.y;
-        let phase=vec2f(age*11.2-.92*f.eye.w-.12*lift,lift*.48-age*1.6)+v.info.w*3.2;
-        let billow=textureSampleLevel(shapes,linear_repeat,vec3f(phase,f.eye.w*.13),0.).rgb;
-        let fine=textureSampleLevel(shapes,linear_repeat,vec3f(phase*vec2f(5.7,2.8),age*3.)+.18*billow,0.).rgb;
-        let strand=dot(fine-.5,vec3f(.5,.72,.36));
-        let plume=lift+.58*(billow.g-.5)+.43*strand;
-        let veil=(1.-smoothstep(.31,.96,plume))*smoothstep(.01,.48,lift)*(1.-smoothstep(.78,1.,lift));
-        let edge=smoothstep(0.,.048,age)*smoothstep(1.,5.,1./v.pos.w);
-        let glint=hash(floor(phase*vec2f(570.,380.)));
-        let water=mix(vec3f(.38,.5,.58),vec3f(1.31,1.4,1.48),saturate(.56+strand+.48*(billow.r-.5)));
-        let opacity=veil*edge*v.height*(.36+1.64*glint*glint)*saturate(.86+strand);
-        return vec4f(water*murk(),saturate(opacity));
+        let depth=1./v.pos.w;
+        let phase=vec2f((age-f.eye.w)*3.4-.06*lift,lift*.21-age*.29)+v.info.w*3.2;
+        let lod=log2(max(1.,depth*.031));
+        let billow=textureSampleLevel(maps,linear_repeat,phase,22,lod);
+        let fine=textureSampleLevel(maps,linear_repeat,phase*vec2f(6.1,2.4)+.078*billow.br-.17*age,22,lod+2.);
+        let strand=1.16*(fine.b-.5)+.55*(fine.r-.5)+.48*(billow.r-.5);
+        let plume=lift+.68*(billow.b-.5)+.52*strand;
+        let shape=smoothstep(0.,.21,lift)*(1.-smoothstep(.62,1.,lift));
+        let veil=(1.-smoothstep(.22,.92,plume))*shape;
+        let edge=smoothstep(.006,.083,age)*smoothstep(1.,5.,depth);
+        let scatter=saturate(.35+.34*lift+.49*strand+.3*(billow.b-.5));
+        let opacity=veil*edge*v.height*saturate(.54+.97*strand);
+        return vec4f(spray_light(scatter,lift),saturate(opacity));
     }
     if(v.height<0.){discard;}
     if(v.info.z==20.){
@@ -219,6 +247,9 @@ fn pyro(uv:vec2f,info:vec4f,depth:f32)->vec4f {
     let age=v.info.y;
     let kind=v.info.z;
     let opacity=v.info.w;
+    if(kind==21.){
+        return atomized_spray(uv,seed,age,opacity,v.height,1./v.pos.w);
+    }
     if(kind==8.){
         let grain=noise(uv*14.)+.42*noise(uv*37.);
         let wave=sqrt(r2)+.052*(grain-.64);

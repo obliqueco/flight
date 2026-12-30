@@ -543,18 +543,18 @@ impl Weapons {
         for shot in &mut self.shots {
             if shot.target >= AIR && shot.impact.is_none() {
                 let bot = &self.combat.fighters[shot.target - AIR];
+                let target = (bot.health > 0.).then_some(bot.jet);
                 if let (Some(kind), Some(kit)) = (shot.seeker, &bot.countermeasures) {
                     shot.track_decoys(
                         kind,
                         kit,
-                        bot.jet,
-                        bot.health > 0.,
+                        target,
                         f32::from(bot.throttle_cut <= 0.),
                         self.combat.time,
                         terrain,
                     );
                 } else {
-                    shot.contact = (bot.health > 0.).then_some(bot.jet);
+                    shot.contact = target;
                 }
             }
             match shot.step(dt, wind, terrain) {

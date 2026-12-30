@@ -1,4 +1,5 @@
 use super::gun::Aircraft;
+use crate::view::Pose;
 use strata_engine::math::{Mat4, Quat, Vec3};
 
 #[derive(Default)]
@@ -124,6 +125,15 @@ impl Damage {
             };
             data[i * 16..i * 16 + 16].copy_from_slice(&transform.to_cols_array());
         }
+    }
+
+    pub fn skin_flow(&self, pose: Pose, wind: Vec3, sandbox: bool) -> [f32; 4] {
+        let flow = if sandbox {
+            Vec3::Z * pose.airspeed
+        } else {
+            pose.body.conjugate() * (wind - pose.velocity)
+        };
+        [flow.x, flow.z, self.leak[0], self.leak[1]]
     }
 
     pub(super) fn strike(&mut self, jet: Aircraft, hit: Vec3) -> bool {

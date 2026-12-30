@@ -173,7 +173,7 @@ impl Track {
             let height = if p.y > 16. {
                 terrain.surface_in(p.xz(), sector)
             } else {
-                self.sea.height(p.xz(), terrain, sector)
+                crate::water::height(&self.sea, p.xz(), terrain, sector)
             };
             (p.y <= height).then_some(Vec3::new(p.x, height, p.z))
         };

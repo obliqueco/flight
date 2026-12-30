@@ -2,6 +2,7 @@ import { defaults, presets, supportsRays, type Quality } from "./settings.ts";
 import { timeModes } from "./daytime.ts";
 import { weatherModes } from "./weather.ts";
 import { isStart, type Action } from "./controls.ts";
+import { waterReference } from "./water-reference.ts";
 
 function timings(samples: number[]) {
   if (!samples.length) return { count: 0 };
@@ -28,6 +29,10 @@ export function referenceFlight(search: string) {
     Math.max(1, Math.floor(Number(query.get("frame")) || 480)),
   );
   const scene = query.get("scene") as Action;
+  const water =
+    terrain === "procedural" && !scene
+      ? waterReference(query.get("water"))
+      : undefined;
   const start = isStart(scene) ? scene : "coast";
   const quality = query.get("quality") as Quality;
   const adaptive = query.get("adaptive") === "1";
@@ -41,6 +46,7 @@ export function referenceFlight(search: string) {
       weatherModes.find((mode) => mode === query.get("weather")) ?? "Clear",
     time: timeModes.find((mode) => mode === query.get("time")) ?? "Day",
   };
+  if (water) settings.weather = water.rain ? "Rain" : "Clear";
   const frames: number[] = [];
   const gpu: number[] = [];
   const scales: number[] = [];
@@ -51,6 +57,7 @@ export function referenceFlight(search: string) {
     settings,
     start,
     adaptive,
+    water,
     launch: start === "carrier" && query.get("launch") === "1",
     random() {
       state = (Math.imul(1664525, state) + 1013904223) >>> 0;
@@ -86,6 +93,7 @@ export function referenceFlight(search: string) {
         terrain,
         frame,
         start,
+        water: water?.name,
         quality: settings.quality,
         rayTracing: settings.rayTracing && supportsRays(settings.quality),
         submitted,

@@ -17,8 +17,10 @@ pub fn scatter(terrain: &Terrain) -> (Vec<Instance>, Vec<Grove>) {
         let alpine = smoothstep(290., 760., h);
         let shore = (1. - smoothstep(5., 18., h)) * (1. - smoothstep(0.93, 0.997, region.up));
         let exposed = smoothstep(0.28, 0.76, region.patch);
-        (0.012 + 0.32 * cliff + 0.26 * alpine + 0.84 * shore)
+        ((0.012 + 0.32 * cliff + 0.26 * alpine + 0.84 * shore)
             * (0.22 + exposed)
+            * smoothstep(0.43, 0.76, region.up)
+            + 0.85 * region.scree)
             * (1. - region.woodland)
     })
 }

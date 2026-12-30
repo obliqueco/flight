@@ -18,6 +18,31 @@ pub fn on_airfield(p: Vec2) -> bool {
     (p.x - FIELD_X).abs() <= 224. && p.y.abs() <= RUNWAY_END + 128.
 }
 
+pub(crate) const LAKE: Vec2 = Vec2::new(-1120., 3080.);
+pub(crate) const RADII: Vec2 = Vec2::new(496., 332.);
+
+pub(crate) fn channel(x: f32) -> (f32, f32, f32) {
+    let (a, da) = (x * 0.009).sin_cos();
+    let (b, db) = (x * 0.021).sin_cos();
+    let width = 54. + 12. * (x * 0.017).cos();
+    (LAKE.y + 76. * a + 28. * b, 0.684 * da + 0.588 * db, width)
+}
+
+fn basin(p: Vec2, h: f32) -> f32 {
+    if !(-2100. ..=80.).contains(&p.x) || !(2400. ..=3800.).contains(&p.y) {
+        return h;
+    }
+    let radius = ((p - LAKE) / RADII).length()
+        + 0.09 * crate::world::noise(p, 63)
+        + 0.04 * crate::world::noise(p, 144);
+    let lake = 22. * (radius * radius - 1.);
+    let (center, _, width) = channel(p.x);
+    let bank = Vec2::new((p.x + 920.).min(0.), p.y - center).length() / width;
+    let river = 5. * (bank * bank - 1.);
+    let cut = lake.min(river);
+    h + (cut.min(h) - h) * (1. - ramp(32., 59., cut)) * (1. - ramp(0., 80., p.x))
+}
+
 fn valley_height(p: Vec2, base: f32, elevation: &[u8]) -> f32 {
     if p.x <= 520. || elevation.is_empty() {
         return base;
@@ -38,6 +63,31 @@ fn valley_height(p: Vec2, base: f32, elevation: &[u8]) -> f32 {
     let bed = base.min(-50.) * (1. - ramp(0., 4., height));
     let blend = ramp(520., 875., p.x) * ramp(0., 52., edge);
     base + (height + bed - base) * blend
+}
+
+fn fracture_ridges(grid: &mut [f32], seed: Vec2) {
+    let surface = grid.to_vec();
+    for (i, h) in grid.iter_mut().enumerate() {
+        if *h < 58. {
+            continue;
+        }
+        let (x, z) = (i % SIZE, i / SIZE);
+        let slope = Vec2::new(
+            surface[index(x + 2, z)] - surface[index(x + SIZE - 2, z)],
+            surface[index(x, z + 2)] - surface[index(x, z + SIZE - 2)],
+        ) / (4. * CELL);
+        let strength = ramp(0.39, 0.97, slope.length()) * ramp(58., 155., *h);
+        if strength == 0. {
+            continue;
+        }
+        let p = Vec2::new(x as f32, z as f32) * CELL - PERIOD * 0.5 + seed;
+        let warp = crate::world::noise(p, 45);
+        let fold = crate::world::noise(p, 13) + 0.42 * warp;
+        let seam = crate::world::noise(p + 217., 133).abs();
+        let bed = (*h / 108. + 1.37 * fold + 0.14 * seam).rem_euclid(1.);
+        let step = ramp(0.34, 0.65, bed) - bed;
+        *h += strength * ((31. + 14. * warp) * step - 11. * (1. - ramp(0., 0.26, seam)));
+    }
 }
 
 // One periodic grid drives the mesh, collision queries and underwater relief.
@@ -71,6 +121,7 @@ impl Terrain {
             &mut grid,
             seed,
             |point, h| {
+                *h = basin(point, *h);
                 let x = point.x - FIELD_X;
                 let z = point.y;
                 let beyond = z.abs() - RUNWAY_END;
@@ -97,6 +148,7 @@ impl Terrain {
                     .length()
             },
         );
+        fracture_ridges(&mut grid, seed);
         (
             Self {
                 grid,
@@ -263,6 +315,17 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn lake_drains_through_a_continuous_channel() {
+        let terrain = Terrain::generate();
+        assert!(terrain.sample(Vec2::new(-1120., 3080.)) < -12.);
+        for x in (-920..=0).step_by(8) {
+            let x = x as f32;
+            let z = 3080. + 76. * (x * 0.009).sin() + 28. * (x * 0.021).sin();
+            assert!(terrain.sample(Vec2::new(x, z)) < 0., "dry at {x}");
         }
     }
 

@@ -24,6 +24,10 @@ fn ground_clearance(p:vec2f)->f32{
 }
 
 fn cut_grass(root:vec3f,seed:f32)->bool{
+    if(root.y>38.){
+        let slope=textureSampleLevel(elevation,linear_repeat,root.xz/period+.50048828125,0.).ba*255.-128.;
+        if(talus_cover(root,slope/64.)>seed*.8){return true;}
+    }
     if(f.scene.scar.z>0.){
         let hit=skid_at(root);
         if(hit.z<1.4+seed*1.75+f.scene.scar.w*smoothstep(.1,1.8,hit.w)*3.2){return true;}

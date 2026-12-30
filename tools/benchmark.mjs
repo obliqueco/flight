@@ -15,6 +15,11 @@ const routes = {
   cruise: { scene: "cruise" },
   sunset: { scene: "coast", time: "Sunset" },
   kalalau: { reference: "kalalau", scene: "coast" },
+  lake: { water: "lake" },
+  river: { water: "river" },
+  ocean: { water: "ocean" },
+  shower: { water: "shower" },
+  skim: { water: "skim" },
 };
 
 const { values } = parseArgs({
@@ -91,6 +96,7 @@ async function run(browser, origin, name) {
     };
     if (
       errors.length ||
+      stats.water !== routes[name].water ||
       stats.frameMs.count !== frames - 60 ||
       stats.submitted !== stats.frameMs.count ||
       (!stats.rayTracing && (stats.tracingEnabled || stats.tracedPlanes))
