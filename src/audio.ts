@@ -76,6 +76,13 @@ export function flightMix(
 
   return {
     deck: flight.deck,
+    health: flight.health,
+    damage: flight.engineDamage / 3,
+    leftEngine: flight.leftEngine,
+    rightEngine: flight.rightEngine,
+    wing: Math.max(flight.leftWing, flight.rightWing) / 4,
+    air,
+    rpm,
     cutoff: nose ? 1350 + 950 * power : 3700 + 7100 * spool + 4100 * burn,
     pan: Math.max(-0.45, Math.min(0.45, 3 * flight.beta)),
     gearCutoff: nose ? 1650 : camera === 4 ? 14000 : 7200,
@@ -115,7 +122,7 @@ export function flightMix(
       },
       wind: {
         gain:
-          air * (camera === 5 ? 0.012 : (nose ? 0.23 : 0.15) + 0.08 * buffet),
+          air * (camera === 5 ? 0.012 : (nose ? 0.28 : 0.19) + 0.1 * buffet),
         rate: 0.78 + 0.36 * air,
       },
       canopy: {
@@ -157,7 +164,14 @@ type Mix = ReturnType<typeof flightMix>;
 
 type Cue = {
   name:
-    "chirp" | "strut" | "lightoff" | "latch" | "joint" | "catapult" | "wire";
+    | "chirp"
+    | "strut"
+    | "lightoff"
+    | "latch"
+    | "joint"
+    | "catapult"
+    | "wire"
+    | "strike";
   gain: number;
   rate: number;
   front?: boolean;
@@ -165,6 +179,18 @@ type Cue = {
 
 export function flightCues(previous: Mix, mix: Mix) {
   const cues: Cue[] = [];
+  if (
+    mix.health < previous.health ||
+    mix.leftEngine > previous.leftEngine ||
+    mix.rightEngine > previous.rightEngine ||
+    mix.wing > previous.wing
+  ) {
+    cues.push({
+      name: "strike",
+      gain: 0.33 + 0.25 * unit((previous.health - mix.health) / 20),
+      rate: 1.06 - 0.28 * mix.damage,
+    });
+  }
   const { contact, gear } = mix;
   const spin = unit(contact.speed / 140);
   const touchdown = contact.onDeck ? 0.5 * gear : gear;
@@ -225,11 +251,11 @@ const environment = surface + 1 + 2 * 5;
 const pointSize = 4 * 5;
 const points = environment + 4 * pointSize;
 const jets = points + 3 * pointSize;
-const jetSize = pointSize + 5;
+const jetSize = pointSize + 7;
 const arrivals = 2;
 const jetCount = 4;
 const listener = jets + jetSize * arrivals * jetCount;
-const hostileGun = listener + 4;
+const hostileGun = listener + 5;
 
 function spatialScene(context: AudioContext, output: GainNode) {
   const lowpass = () =>
@@ -482,6 +508,7 @@ function spatialScene(context: AudioContext, output: GainNode) {
       for (const route of paths) route.reset(now);
     },
     exhaust: stereo(leftJet, rightJet),
+    jets: [leftJet, rightJet],
     mains: stereo(leftMain, rightMain),
   };
 }
@@ -608,7 +635,7 @@ async function aircraftSounds(
   scene: ReturnType<typeof spatialScene>,
   region: ReturnType<typeof loopLibrary>,
 ) {
-  const [roll, inlet, plume, rip, fan, wash, crackle, burner] =
+  const [roll, inlet, plume, rip, fan, wash, crackle, burner, rough] =
     await Promise.all([
       region("jet-roll", 6.35),
       region("fan", 7.3),
@@ -618,8 +645,10 @@ async function aircraftSounds(
       region("jet-wash", 3.67),
       region("crackle", 5),
       region("afterburner", 9),
+      region("engine-distress", 9.5),
     ]);
   const paths: ReturnType<typeof scene.aircraft>[] = [];
+  const spray = await region("swell", 21.7);
 
   const profiles = [
     [roll, inlet, plume, rip],
@@ -641,9 +670,11 @@ async function aircraftSounds(
     { profile, tone, color }: ReturnType<typeof timbre>,
   ) {
     const path = (paths[slot] ??= scene.aircraft());
-    const layers = profile.map((buffer) => startLoop(ctx, buffer, path.input));
+    const layers = [...profile, rough, spray].map((buffer) =>
+      startLoop(ctx, buffer, path.input),
+    );
     const motion = loopMotion();
-    const rates = [0.84, 1.08, 1.14, 1.04];
+    const rates = [0.84, 1.08, 1.14, 1.04, 1.12, 1.62];
     return {
       update(
         frame: Float32Array,
@@ -656,15 +687,23 @@ async function aircraftSounds(
         const distance = Math.hypot(frame[at], frame[at + 1], frame[at + 2]);
         const doppler = frame[at + pointSize];
         const power = frame[at + pointSize + 1];
+        const damage = frame[at + pointSize + 5];
+        const water = frame[at + pointSize + 6];
+        const range = 1 / Math.hypot(1, distance / 240);
         const mix = jetMix(distance, power, frame[at + pointSize + 2]);
         const drift = motion(now);
         const pitch =
-          doppler * (0.71 + 0.29 * power) * tone * (1 + 0.009 * drift.tone);
+          doppler *
+          (0.71 + 0.29 * power) *
+          tone *
+          (1 + 0.009 * drift.tone - damage * 0.11);
         const volumes = [
           mix.roll,
           mix.inlet * color,
           mix.plume * (2 - color),
           mix.rip * color,
+          range * damage * 0.36,
+          range * water * 0.68,
         ];
         path.update(frame, at, speed, cut, distance / speed);
         const mach = frame[at + pointSize + 3];
@@ -680,7 +719,7 @@ async function aircraftSounds(
         }
         for (let i = 0; i < layers.length; i++) {
           const { source, level } = layers[i];
-          const rate = pitch * rates[i];
+          const rate = (i === 5 ? doppler : pitch) * rates[i];
           if (cut) source.playbackRate.setValueAtTime(rate, now);
           else source.playbackRate.setTargetAtTime(rate, now, 0.026);
           level.gain.setTargetAtTime(
@@ -796,37 +835,107 @@ async function loadMixer(
     };
   }
 
-  const [loops, ambient, chirp, strut, lightoff, latch, joint, catapult, wire] =
-    await Promise.all([
-      Promise.all([
-        loop("turbine", 11, intake, ["idle-core", 12.7, 1.09]),
-        loop("compressor", 9, intake),
-        loop("intake", 6, intake, ["fan", 7.3, 0.92]),
-        loop("exhaust", 7, exhaust, ["jet-wash", 3.67, 0.96]),
-        loop("afterburner", 9, exhaust),
-        loop("crackle", 5, exhaust),
-        loop("wind", 17, airflow, ["gust", 18.3, 1.04]),
-        loop("canopy", 13, cabin),
-        loop("buffet", 13, body),
-        loop("taxi", 5, front),
-        loop("runway", 7, mains),
-        loop("scrub", 5, mains),
-        loop("hydraulics", 3, body),
-      ]),
-      Promise.all([
-        loop("airfield", 19, apron),
-        loop("deck", 15, deck, ["swell", 21.7, 0.97]),
-      ]),
-      loadClip(context, "chirp"),
-      loadClip(context, "strut"),
-      loadClip(context, "lightoff"),
-      loadClip(context, "latch"),
-      loadClip(context, "joint"),
-      loadClip(context, "catapult"),
-      loadClip(context, "wire"),
-    ]);
-  const sounds = { chirp, strut, lightoff, latch, joint, catapult, wire };
+  const [
+    loops,
+    ambient,
+    chirp,
+    strut,
+    lightoff,
+    latch,
+    joint,
+    catapult,
+    wire,
+    rough,
+    strike,
+    sputter,
+  ] = await Promise.all([
+    Promise.all([
+      loop("turbine", 11, intake, ["idle-core", 12.7, 1.09]),
+      loop("compressor", 9, intake),
+      loop("intake", 6, intake, ["fan", 7.3, 0.92]),
+      loop("exhaust", 7, exhaust, ["jet-wash", 3.67, 0.96]),
+      loop("afterburner", 9, exhaust),
+      loop("crackle", 5, exhaust),
+      loop("wind", 17, airflow, ["gust", 18.3, 1.04]),
+      loop("canopy", 13, cabin),
+      loop("buffet", 13, body),
+      loop("taxi", 5, front),
+      loop("runway", 7, mains),
+      loop("scrub", 5, mains),
+      loop("hydraulics", 3, body),
+    ]),
+    Promise.all([
+      loop("airfield", 19, apron),
+      loop("deck", 15, deck, ["swell", 21.7, 0.97]),
+    ]),
+    loadClip(context, "chirp"),
+    loadClip(context, "strut"),
+    loadClip(context, "lightoff"),
+    loadClip(context, "latch"),
+    loadClip(context, "joint"),
+    loadClip(context, "catapult"),
+    loadClip(context, "wire"),
+    region("engine-distress", 9.5),
+    loadClip(context, "damage-thud"),
+    loadClip(context, "sputter"),
+  ]);
+  const motorFault = startLoop(context, rough, intake);
+  const sputters = scene.jets.map((jet, i) => {
+    const side = i === 0 ? "leftEngine" : "rightEngine";
+    let next = 0;
+    let last: GainNode | undefined;
+    return (now: number, mix?: Mix) => {
+      const stage = mix?.[side] ?? 0;
+      if (!stage || previous?.[side] !== stage) {
+        last?.gain.cancelAndHoldAtTime(now);
+        last?.gain.setTargetAtTime(0, now, 0.018);
+        last = undefined;
+        next = now;
+      }
+      if (!stage || !mix || now < next) return;
+      const failed = stage === 3;
+      if (failed ? !previous || previous[side] === 3 : mix.rpm < 0.1) return;
+      const duration = failed ? 1.15 : 0.18 + Math.random() * 0.34;
+      const offset = failed ? 4.23 : 0.97 + Math.random() * 3.3;
+      const peak = failed
+        ? 0.68
+        : (stage === 2 ? 0.82 : 0.46) * Math.sqrt(mix.rpm);
+      const source = new AudioBufferSourceNode(context, {
+        buffer: sputter,
+        playbackRate: 0.94 + 0.08 * Math.random(),
+      });
+      const level = new GainNode(context, { gain: 0 });
+      level.gain.setValueAtTime(0, now);
+      level.gain.linearRampToValueAtTime(peak, now + 0.022);
+      level.gain.setValueAtTime(peak, now + duration * 0.52);
+      level.gain.linearRampToValueAtTime(0, now + duration);
+      source.connect(level).connect(jet);
+      source.start(now, offset);
+      source.stop(now + duration + 0.01);
+      source.onended = () => {
+        level.disconnect();
+        if (last === level) last = undefined;
+      };
+      last = level;
+      next =
+        now +
+        duration +
+        (stage === 2 ? 0.05 + Math.random() * 0.3 : 0.6 + Math.random() * 1.1);
+    };
+  });
+  const flutter = startLoop(context, await region("buffet", 13), body);
+  const sounds = {
+    chirp,
+    strut,
+    lightoff,
+    latch,
+    joint,
+    catapult,
+    wire,
+    strike,
+  };
   const buses = {
+    strike: body,
     chirp: mains,
     strut: mains,
     lightoff: exhaust,
@@ -855,7 +964,40 @@ async function loadMixer(
   let distance = 0;
   function apply(mix?: Mix) {
     const now = context.currentTime;
+    const fault = mix
+      ? ((mix.leftEngine === 3 ? 0 : mix.leftEngine) +
+          (mix.rightEngine === 3 ? 0 : mix.rightEngine)) /
+        6
+      : 0;
+    const rpm = mix?.rpm ?? 0;
+    for (const update of sputters) update(now, mix);
+    motorFault.level.gain.setTargetAtTime(fault * rpm * 0.9, now, 0.03);
+    motorFault.source.playbackRate.setTargetAtTime(
+      0.82 + 0.18 * rpm,
+      now,
+      0.04,
+    );
+    flutter.level.gain.setTargetAtTime(
+      mix ? mix.wing * mix.air * 0.32 : 0,
+      now,
+      0.035,
+    );
+    flutter.source.playbackRate.setTargetAtTime(
+      1.22 + 0.32 * (mix?.air ?? 0),
+      now,
+      0.1,
+    );
     if (mix) {
+      if (fault) {
+        for (const layer of [
+          mix.layers.turbine,
+          mix.layers.compressor,
+          mix.layers.exhaust,
+        ]) {
+          layer.gain *= 1 - 0.31 * fault;
+          layer.rate *= 1 - 0.075 * fault;
+        }
+      }
       engine.frequency.setTargetAtTime(mix.cutoff, now, 0.09);
       airflow.pan.setTargetAtTime(mix.pan, now, 0.08);
       gear.frequency.setTargetAtTime(mix.gearCutoff, now, 0.06);
@@ -1298,42 +1440,154 @@ function thunderAt(distance: number, altitude: number) {
   };
 }
 
+export function weatherLevels(
+  wind: number,
+  rain: number,
+  altitude: number,
+  speed: number,
+  inside: boolean,
+  water: boolean,
+) {
+  const rush = unit(speed / 300);
+  const breeze = unit(wind / 23);
+  const falling = Math.sqrt(rainAt(rain, altitude));
+  const sea = water ? 1 / (1 + (Math.max(0, altitude) / 52) ** 2) : 0;
+  const exposure = inside ? 0.28 : 1;
+  return {
+    rain: falling * (inside ? 0.104 : 0.31) * (1 - 0.28 * rush),
+    gust: exposure * (0.026 + 0.14 * breeze) * breeze * (1 - 0.55 * rush),
+    swell: exposure * sea * (0.13 + 0.23 * breeze) * (1 - 0.65 * rush),
+    spray:
+      exposure * sea * (0.28 * rush + 0.115 * falling + 0.09 * breeze ** 2),
+  };
+}
+
+function rainDrops(ctx: AudioContext) {
+  const buffer = ctx.createBuffer(
+    2,
+    Math.ceil(ctx.sampleRate * 6.6),
+    ctx.sampleRate,
+  );
+  const left = buffer.getChannelData(0);
+  const right = buffer.getChannelData(1);
+  for (let i = 0; i < 360; i++) {
+    const start = Math.floor(Math.random() * buffer.length);
+    const side = Math.random();
+    const pitch = 550 + Math.random() * 2600;
+    const size = 0.08 + Math.random() ** 4 * 0.39;
+    for (let j = 0; j < ctx.sampleRate * 0.055; j++) {
+      const t = j / ctx.sampleRate;
+      const tap =
+        size *
+        Math.exp(-t * 145) *
+        (Math.sin(2 * Math.PI * pitch * t * (1 + 6 * t)) * 0.4 +
+          Math.random() -
+          0.5);
+      const index = (start + j) % buffer.length;
+      left[index] += tap * Math.sqrt(side);
+      right[index] += tap * Math.sqrt(1 - side);
+    }
+  }
+  return loopRegion(buffer, 6.2);
+}
+
 async function weatherSounds(
   ctx: AudioContext,
   scene: ReturnType<typeof spatialScene>,
   region: ReturnType<typeof loopLibrary>,
 ) {
-  const [steady, patter, windClip, ...rolls] = await Promise.all([
-    region("rain", 15),
-    region("rain-glass", 11),
-    region("wind", 17),
-    ...["thunder-1", "thunder-2", "thunder-3"].map((name) =>
-      loadClip(ctx, name),
-    ),
-  ]);
+  const [steady, patter, windClip, gustClip, surf, ...rolls] =
+    await Promise.all([
+      region("rain", 15),
+      region("rain-glass", 11),
+      region("wind", 17),
+      region("gust", 18.3),
+      region("swell", 21.7),
+      ...["thunder-1", "thunder-2", "thunder-3"].map((name) =>
+        loadClip(ctx, name),
+      ),
+    ]);
   let roll = Math.floor(Math.random() * rolls.length);
   const rain = startLoop(ctx, steady, scene.rain);
   const glass = startLoop(ctx, patter, scene.cabin);
   const gale = startLoop(ctx, windClip, scene.wind);
+  const gust = startLoop(ctx, gustClip, scene.wind);
+  const swell = startLoop(ctx, surf, scene.weather);
+  const foam = startLoop(ctx, surf, scene.weather);
+  const taps = startLoop(ctx, rainDrops(ctx), scene.weather);
+  const waveMotion = loopMotion();
   const drops = loopMotion();
   const gusts = loopMotion();
   const active = new Set<AudioBufferSourceNode>();
 
   return {
-    update(sky: Sky, altitude: number, speed: number, inside: boolean) {
+    update(
+      sky: Sky,
+      altitude: number,
+      speed: number,
+      inside: boolean,
+      water: boolean,
+    ) {
       const now = ctx.currentTime;
       const falling = Math.sqrt(rainAt(sky.rain, altitude));
       const rush = unit(speed / 300);
       const rainMix = drops(now);
       const windMix = gusts(now);
-      scene.weather.frequency.setTargetAtTime(inside ? 2400 : 5400, now, 0.15);
-      rain.level.gain.setTargetAtTime(
-        falling * rainMix.gain * (inside ? 0.072 : 0.22) * (1 - 0.28 * rush),
+      const waves = waveMotion(now);
+      const air = windAt(sky, altitude);
+      const wind = Math.hypot(air.north, air.east);
+      const levels = weatherLevels(
+        wind,
+        sky.rain,
+        altitude,
+        speed,
+        inside,
+        water,
+      );
+      const crest =
+        0.5 +
+        0.32 * Math.sin(1.47 * now + waves.tone) +
+        0.18 * Math.sin(2.21 * now);
+      swell.level.gain.setTargetAtTime(
+        levels.swell * waves.gain * (0.68 + 0.55 * crest),
+        now,
+        0.34,
+      );
+      swell.source.playbackRate.setTargetAtTime(
+        0.73 + 0.09 * waves.tone,
         now,
         0.4,
       );
+      foam.level.gain.setTargetAtTime(levels.spray * (0.4 + crest), now, 0.13);
+      foam.source.playbackRate.setTargetAtTime(
+        1.29 + 0.4 * rush + 0.1 * crest,
+        now,
+        0.2,
+      );
+      gust.level.gain.setTargetAtTime(
+        levels.gust * windMix.gain * (0.8 + 0.42 * windMix.tone),
+        now,
+        0.2,
+      );
+      gust.source.playbackRate.setTargetAtTime(
+        0.78 + 0.45 * unit(wind / 25) + 0.1 * windMix.tone,
+        now,
+        0.25,
+      );
+      scene.weather.frequency.setTargetAtTime(inside ? 2400 : 5400, now, 0.15);
+      rain.level.gain.setTargetAtTime(levels.rain * rainMix.gain, now, 0.4);
+      taps.level.gain.setTargetAtTime(
+        falling * rainMix.gain * (inside ? 0.34 : 0.17),
+        now,
+        0.19,
+      );
+      taps.source.playbackRate.setTargetAtTime(
+        0.84 + 0.27 * rush + 0.12 * rainMix.tone,
+        now,
+        0.3,
+      );
       glass.level.gain.setTargetAtTime(
-        falling * (inside ? 0.215 : 0.1) * (0.7 + 0.3 * rush),
+        falling * (inside ? 0.29 : 0.1) * (0.7 + 0.3 * rush),
         now,
         0.24,
       );
@@ -1347,8 +1601,6 @@ async function weatherSounds(
         now,
         0.4,
       );
-      const air = windAt(sky, altitude);
-      const wind = Math.hypot(air.north, air.east);
       gale.level.gain.setTargetAtTime(
         windMix.gain *
           (inside ? 0.024 : 0.063) *
@@ -1389,6 +1641,8 @@ async function weatherSounds(
       rain.level.gain.setTargetAtTime(0, now, 0.012);
       glass.level.gain.setTargetAtTime(0, now, 0.012);
       gale.level.gain.setTargetAtTime(0, now, 0.012);
+      for (const loop of [swell, foam, gust, taps])
+        loop.level.gain.setTargetAtTime(0, now, 0.012);
     },
     reset() {
       this.silence();
@@ -1620,7 +1874,13 @@ export class EngineAudio {
     this.scene?.position(frame, camera, speed, this.near);
     this.aircraft?.update(frame, camera, speed, this.near);
     this.mixer?.environment(knots, camera === 1);
-    this.weatherMix?.update(sky, this.earAltitude, knots, camera === 1);
+    this.weatherMix?.update(
+      sky,
+      this.earAltitude,
+      knots,
+      camera === 1,
+      !!frame[listener + 4],
+    );
   }
 
   showcase(frame: Float32Array) {

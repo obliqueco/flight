@@ -108,6 +108,9 @@
     fullscreen = $state(false);
   let menu = $state<"home" | "roam" | "scenarios" | "airshow">();
   let roam = $state(false);
+  import Sandbox from "./Sandbox.svelte";
+  import { bench, simulateBench } from "./sandbox";
+  let sandbox = $state<ReturnType<typeof bench>>();
   let airshow = $state(false);
   let airshowDogfight = $state(false);
   let airshowCount = $state(2);
@@ -177,6 +180,7 @@
       !following &&
       airborne &&
       !airshow &&
+      !sandbox &&
       !idleShowcase,
   );
   const gunsight = $derived(
@@ -328,6 +332,7 @@
     if (!sim || !flight) return;
     if (start !== "carrier") roam = false;
     current = start;
+    sandbox = undefined;
     menu = undefined;
     airshow = false;
     airshowDogfight = false;
@@ -403,6 +408,10 @@
     updateInstruments(flight);
     dirty = true;
     click("launch");
+  }
+  function startSandbox() {
+    reset("coast");
+    sandbox = bench();
   }
   function startRoam() {
     roam = true;
@@ -535,6 +544,10 @@
   // Shortcuts sound like the buttons they stand for, but only if they did
   // something. Flying controls stay silent.
   function keyDown(e: KeyboardEvent) {
+    if (sandbox) {
+      if (e.code === "Escape") openMenu();
+      return;
+    }
     if (photo || tuning || e.defaultPrevented) return;
     markActivity();
     const before = panels();
@@ -658,6 +671,12 @@
     }
     function update({ now, interval, elapsed, gpu, scale }: Tick) {
       if (!sim || !flight) return false;
+      if (sandbox) {
+        simulateBench(sandbox, flight, sim, Math.min(elapsed, 0.05));
+        render(sim, flight, 1);
+        if (audio.active) audio.update(flight, 0, 0, undefined);
+        return;
+      }
       const dt = photo || crashed ? Math.min(elapsed, 0.1) : elapsed;
       if (!reference && !stopped && !crashed && !airshow && !idleShowcase) {
         idleSeconds += elapsed;
@@ -906,12 +925,12 @@
   onkeyup={(e) => keys.delete(e.code)}
   onblur={() => {
     keys.clear();
-    if (ready && !crashed && !menu && !photo && !airshow) paused = true;
+    if (ready && !crashed && !menu && !photo && !airshow && !sandbox) paused = true;
   }}
 />
 <svelte:document
   onvisibilitychange={() => {
-    if (document.hidden && ready && !stopped && !crashed) pause();
+    if (document.hidden && ready && !stopped && !crashed && !sandbox) pause();
   }}
   onfullscreenchange={() => (fullscreen = !!document.fullscreenElement)}
 />
@@ -944,6 +963,8 @@
 {/if}
 {#if !ready}
   <Loading steps={loading} {error} />
+{:else if sandbox}
+  <Sandbox controls={sandbox} exit={openMenu} reset={startSandbox} release={(chaff) => sim?.release(chaff)} flares={stores?.flares} chaff={stores?.chaff} />
 {:else if blackout}
   <section class="blackout" aria-label="Fatal impact">
     <h1>Flight ended</h1>
@@ -1095,7 +1116,11 @@
           {/each}
           {#if hud.engineDamage}
             <span>
-              {hud.engineDamage === 3 ? "Engine out · Glide" : "Reduced thrust"}
+              {hud.leftEngine === 3 && hud.rightEngine === 3
+                ? "Both engines out · Glide"
+                : hud.leftEngine === 3 ? "Left engine out"
+                : hud.rightEngine === 3 ? "Right engine out"
+                : "Reduced thrust"}
             </span>
           {/if}
         </div>
@@ -1293,6 +1318,7 @@
       oncontrols={toggleHelp}
       onsettings={openSettings}
       onairshow={startAirshow}
+      onsandbox={startSandbox}
     />
   {:else if paused && !hidden}
     <PauseMenu

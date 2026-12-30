@@ -9,6 +9,9 @@ struct ExhaustRay {
     let rocket=id>=2u && id<6u;
     var model=f.model;
     var jet=vec3f(2.08*f32(id%2u)-1.04,0.,6.97);
+    if(id<2u && engine_output(id==1u)==0.){
+        return ExhaustRay(vec4f(0,0,2,1),vec3f(0),vec4f(0),id);
+    }
     if(id>=6u){
         model=f.scene.fighters[(id-6u)/2u];
         if(model[3].w==0. || distance(model[3].xyz,f.eye.xyz)>7400.){
@@ -89,8 +92,9 @@ fn rocket_flame(o:vec3f,d:vec3f,near:f32,far:f32,offset:f32,index:u32)->ExhaustS
     }
     let uv=v.pos.xy/vec2f(f.right.w,f.up.w);
     var model=f.model;
-    var burn=augmentation();
-    var spool=smoothstep(.47,1.,f.scene.engine.x);
+    let output=engine_output(v.instance==1u);
+    var burn=augmentation()*output;
+    var spool=smoothstep(.47,1.,f.scene.engine.x)*output;
     var opening=aperture();
     if(v.instance>=6u){
         let index=(v.instance-6u)/2u;

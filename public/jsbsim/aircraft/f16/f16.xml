@@ -262,7 +262,25 @@
    <thruster file="direct">
     <location unit="IN">
      <x> 0 </x>
-     <y> 0 </y>
+     <y> -40.945 </y>
+     <z> 0 </z>
+    </location>
+    <orient unit="DEG">
+     <roll> 0.0 </roll>
+     <pitch> 0.0 </pitch>
+     <yaw> 0.0 </yaw>
+    </orient>
+   </thruster>
+  </engine>
+  <engine file="F100-PW-229">
+   <feed>0</feed>
+   <feed>1</feed>
+   <feed>2</feed>
+   <feed>3</feed>
+   <thruster file="direct">
+    <location unit="IN">
+     <x> 0 </x>
+     <y> 40.945 </y>
      <z> 0 </z>
     </location>
     <orient unit="DEG">
@@ -792,6 +810,11 @@
     <input>fcs/throttle-cmd-norm</input>
     <gain>2</gain>
     <output>fcs/throttle-pos-norm</output>
+   </pure_gain>
+   <pure_gain name="fcs/throttle2">
+    <input>fcs/throttle-cmd-norm[1]</input>
+    <gain>2</gain>
+    <output>fcs/throttle-pos-norm[1]</output>
    </pure_gain>
 
   </channel>

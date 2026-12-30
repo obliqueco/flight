@@ -86,7 +86,8 @@ interface Module {
     turnLift: number,
     leftLoss: number,
     rightLoss: number,
-    failed: number,
+    leftPower: number,
+    rightPower: number,
   ): number;
 }
 
@@ -152,7 +153,16 @@ export class Flight {
   health = 100;
   leftWing = 0;
   rightWing = 0;
-  engineDamage = 0;
+  leftEngine = 0;
+  rightEngine = 0;
+  leftThrust = 0;
+  rightThrust = 0;
+  get engineDamage() {
+    return Math.max(this.leftEngine, this.rightEngine);
+  }
+  set engineDamage(stage: number) {
+    this.leftEngine = this.rightEngine = stage;
+  }
   east = 0;
   north = 0;
   altitude = 0;
@@ -200,7 +210,7 @@ export class Flight {
 
   constructor(module: Module, weather = flightConfig.weather) {
     this.weather = weather;
-    this.dynamics = new Dynamics(module, 40);
+    this.dynamics = new Dynamics(module, 42);
     this.reset();
   }
 
@@ -288,6 +298,8 @@ export class Flight {
     this.surfaces.set(data.subarray(18, 24));
     this.pressure = data[24];
     this.coreRpm = data[25];
+    this.leftThrust = data[40];
+    this.rightThrust = data[41];
     this.pose.set(data.subarray(26, 29), 5);
     this.pose[8] = this.thrust * kNPerLbf * 1000;
     this.pose[9] = this.lift * kNPerLbf * 1000;
@@ -543,7 +555,8 @@ export class Flight {
       const damage = world.damage?.() ?? 0;
       this.leftWing = damage & 255;
       this.rightWing = (damage >> 8) & 255;
-      this.engineDamage = (damage >> 16) & 255;
+      this.leftEngine = (damage >> (damage >> 18 ? 18 : 16)) & 3;
+      this.rightEngine = (damage >> (damage >> 18 ? 20 : 16)) & 3;
       const commands = this.steer(axes, world);
       for (let i = 0; i < 3; i++)
         this.stick[i] = pilotInput(this.stick[i], commands[i]);
@@ -609,7 +622,6 @@ export class Flight {
             : response(y) * c.rudder,
           Math.min(
             throttle,
-            c.enginePower[this.engineDamage],
             1 - (c.speedLimitKts ? 1 : 1 - c.overspeed.throttle) * overspeed,
           ),
           this.flapCommand,
@@ -625,7 +637,8 @@ export class Flight {
           this.steering?.turnLift ?? 0,
           c.wingLoss[this.leftWing],
           c.wingLoss[this.rightWing],
-          Number(this.engineDamage === 3),
+          c.enginePower[this.leftEngine],
+          c.enginePower[this.rightEngine],
         ),
       );
       this.rollRate = wrap(this.bank - oldBank) / dt;

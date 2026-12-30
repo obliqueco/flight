@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Aperture,
+    Box,
     ArrowLeft,
     Eye,
     Keyboard,
@@ -27,6 +28,7 @@
     onsettings,
     onjet,
     onairshow,
+    onsandbox,
   }: {
     page: "home" | "roam" | "scenarios" | "airshow";
     enemies: boolean;
@@ -39,6 +41,7 @@
     onsettings: () => void;
     onjet: () => void;
     onairshow: (count: number, dogfight: boolean) => void;
+    onsandbox: () => void;
   } = $props();
 </script>
 
@@ -56,6 +59,7 @@
         <button onclick={() => (page = "airshow")}>
           <Eye />Airshow
         </button>
+        <button onclick={onsandbox}><Box />Sandbox</button>
         <button onclick={onphoto}><Aperture />Photo mode</button>
         <button onclick={oncontrols}><Keyboard />Controls</button>
         <button onclick={onsettings}><Gear />Settings</button>

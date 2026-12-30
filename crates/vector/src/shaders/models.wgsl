@@ -1,3 +1,7 @@
+fn engine_output(right:bool)->f32{
+    let stage=(u32(f.scene.damage)>>select(18u,20u,right))&3u;
+    return vec4f(1.,.78,.42,0.)[stage];
+}
 fn augmentation()->f32{
     return f.scene.engine.y*smoothstep(.5,.96,f.scene.engine.x)*smoothstep(0.,.16,f.scene.engine.w);
 }
@@ -251,9 +255,10 @@ fn shade(v:Varyings,dist:f32)->vec3f{
     }
     if((is_ship || f.scene.impact.y>0.) && h<0. && (f.eye.y<0. || dist>1400.)){discard;}
     if(dot(n,view)<0.){n=-n;}
-    let burn=select(augmentation(),.28,bandit);
+    let output=select(engine_output(p.x>0.),1.,bandit);
+    let burn=select(augmentation()*output,.28,bandit);
     if(finish==3. || finish==4.){
-        col=hot_section(p,footprint,burn,finish==3.);
+        col=mix(vec3f(.012,.015,.021),hot_section(p,footprint,burn,finish==3.),output);
     }else if(finish==5.){
         let nav=select(vec3f(1.,.008,.002),vec3f(.003,1.,.036),p.x>0.);
         let flash=1.-smoothstep(.018,.056,abs(fract(f.eye.w*.94)-.5));
@@ -408,10 +413,10 @@ fn shade(v:Varyings,dist:f32)->vec3f{
         col+=vec3f(1.,.26,.068)*burn*(.29+saturate(facing))*1.3/(.35+dot(delta,delta));
     }
     if(finish==8.){
-        let stator=incandescence(f.scene.heat);
+        let stator=incandescence(f.scene.heat)*output;
         col+=.27*vec3f(stator.r,.27*stator.r+.5*stator.g,stator.b);
     }
-    if(finish==9.){col+=incandescence(f.scene.heat*mix(.42,.32,smoothstep(6.3,6.97,p.z)));}
+    if(finish==9.){col+=output*incandescence(f.scene.heat*mix(.42,.32,smoothstep(6.3,6.97,p.z)));}
     if(!is_ship && !bandit && finish>=0. && f.scene.impact.y>0.){
         if(finish==5. || finish==7.){col=vec3f(.01);}
         let grime=noise(p.xz*1.32)+.44*noise(p.xy*7.);
@@ -432,7 +437,7 @@ fn mirror_material(v:Varyings,dx:vec2f,dy:vec2f)->vec3f{
     switch i32(finish){
         case 1: {return .21*sky_fill(normal,v.world.y);}
         case 2: {base*=linear_paint(textureSampleGrad(detail_maps,linear_repeat,v.uv,0,dx,dy).rgb);}
-        case 3,4: {return hot_section(v.local,.08,augmentation(),finish==3.);}
+        case 3,4: {return hot_section(v.local,.08,augmentation(),finish==3.)*engine_output(v.local.x>0.);}
         case 6: {return vec3f(.005,.007,.01);}
         case 10: {base*=textureSampleGrad(deck_paint,linear_repeat,v.uv,dx,dy).rgb;}
         case 11: {base*=linear_paint(textureSampleGrad(hull_maps,linear_repeat,v.uv,0,dx,dy).rgb);}

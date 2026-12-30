@@ -23,10 +23,11 @@ using namespace JSBSim;
 static std::unique_ptr<FGFDMExec> sim;
 static double lowSpeedTrim;
 enum class Ignition { Normal, Flameout, Relighting };
-static Ignition ignition;
+static Ignition ignitions[2];
 
-static void updateIgnition(bool failed) {
-  auto &engine = static_cast<FGTurbine &>(*sim->GetPropulsion()->GetEngine(0));
+static void updateIgnition(int side, bool failed) {
+  auto &ignition = ignitions[side];
+  auto &engine = static_cast<FGTurbine &>(*sim->GetPropulsion()->GetEngine(side));
   const double pressurePa = sim->GetAtmosphere()->GetPressure() * 47.880259;
   if (failed || pressurePa < 7200.) {
     ignition = Ignition::Flameout;
@@ -50,7 +51,7 @@ static const double *sample() {
   auto a = sim->GetAuxiliary();
   // Convert local NED velocities from ft/s to m/s, ASL in metres, attitude in
   // radians.
-  static double state[40];
+  static double state[42];
   state[0] = p->GetVel(2) * 0.3048;
   state[1] = p->GetVel(1) * 0.3048;
   state[2] = p->GetAltitudeASLmeters();
@@ -58,8 +59,8 @@ static const double *sample() {
   state[4] = p->GetEuler(2);
   state[5] = p->GetEuler(1);
   state[6] = a->GetVtrueKTS();
-  state[7] = sim->GetFCS()->GetThrottleCmd(0);
-  state[8] = sim->GetPropulsion()->GetEngine(0)->GetThrust();
+  state[7] = std::max(sim->GetFCS()->GetThrottleCmd(0), sim->GetFCS()->GetThrottleCmd(1));
+  state[8] = sim->GetPropulsion()->GetEngine(0)->GetThrust() + sim->GetPropulsion()->GetEngine(1)->GetThrust();
   state[9] = a->Getalpha();
   state[10] = a->Getbeta();
   state[11] = a->GetNz();
@@ -79,11 +80,12 @@ static const double *sample() {
   state[23] = sim->GetPropertyValue("fcs/lef-pos-rad");
   state[24] = a->Getqbar() * 47.880259; // psf to Pa
   const auto &engine = static_cast<const FGTurbine &>(*sim->GetPropulsion()->GetEngine(0));
-  state[25] = engine.GetN2();
+  const auto &right = static_cast<const FGTurbine &>(*sim->GetPropulsion()->GetEngine(1));
+  state[25] = std::max(engine.GetN2(), right.GetN2());
   state[26] = sim->GetAtmosphere()->GetTemperature() / 1.8;
   state[27] = sim->GetAtmosphere()->GetPressure() * 47.880259;
-  state[28] = engine.GetFuelFlowRate() * 0.45359237;
-  state[29] = engine.GetAugmentation() ? 1 : 0;
+  state[28] = (engine.GetFuelFlowRate() + right.GetFuelFlowRate()) * 0.45359237;
+  state[29] = engine.GetAugmentation() || right.GetAugmentation() ? 1 : 0;
   state[30] = controls->GetGearPos();
   auto ground = sim->GetGroundReactions();
   for (int i = 0; i < 3; ++i) {
@@ -93,7 +95,9 @@ static const double *sample() {
   }
   state[37] = ground->GetGearUnit(0)->GetSteerAngleDeg() * (M_PI / 180.);
   state[38] = ground->GetWOW();
-  state[39] = static_cast<int>(ignition);
+  state[39] = static_cast<int>(std::min(ignitions[0], ignitions[1]));
+  state[40] = engine.GetThrust();
+  state[41] = right.GetThrust();
   return state;
 }
 
@@ -128,7 +132,7 @@ reset(double dt, double wind20, int severity, double north, double east,
       double field_m, int gear_down, double path_deg) {
   setenv("JSBSIM_DEBUG", "0", 1);
   sim = std::make_unique<FGFDMExec>();
-  ignition = Ignition::Normal;
+  ignitions[0] = ignitions[1] = Ignition::Normal;
   sim->Setdt(dt);
   if (!sim->LoadModel("f16"))
     return nullptr;
@@ -150,6 +154,7 @@ reset(double dt, double wind20, int severity, double north, double east,
     sim->GetIC()->SetAlphaDegIC(6.8);
     sim->GetFCS()->SetPitchTrimCmd(lowSpeedTrim);
     sim->GetFCS()->SetThrottleCmd(0, 0.18);
+    sim->GetFCS()->SetThrottleCmd(1, 0.18);
     sim->SetTrimStatus(true);
   }
   if (!sim->RunIC())
@@ -184,7 +189,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const double *
 step(double pitch, double roll, double yaw, double throttle, double flap,
      double brake, double gear, double north, double east, double up,
      double ground, double wheel_brake, double deck_g, int holdback, double turn_lift,
-     double left_loss, double right_loss, int failed) {
+     double left_loss, double right_loss, double left_power, double right_power) {
   // Residual body/tail lift remains when both lifting surfaces are lost.
   const double loss = (left_loss + right_loss) * 0.5;
   sim->SetPropertyValue("damage/lift-scale", 1. - 0.94 * loss);
@@ -215,8 +220,10 @@ step(double pitch, double roll, double yaw, double throttle, double flap,
   controls->SetDeCmd(-pitch);
   controls->SetDaCmd(roll);
   controls->SetDrCmd(-yaw);
-  controls->SetThrottleCmd(0, throttle);
-  updateIgnition(failed);
+  controls->SetThrottleCmd(0, std::min(throttle, left_power));
+  controls->SetThrottleCmd(1, std::min(throttle, right_power));
+  updateIgnition(0, left_power == 0.);
+  updateIgnition(1, right_power == 0.);
   controls->SetDfCmd(flap);
   controls->SetDsbCmd(brake);
   const bool loaded = sim->GetGroundReactions()->GetWOW();

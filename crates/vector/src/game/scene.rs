@@ -22,7 +22,8 @@ impl<R: Renderer> Game<R> {
         data[7] = self.heat.0;
         data[8..12].copy_from_slice(&self.engine);
         data[WHEELS..WHEELS + 7].copy_from_slice(&self.wheels);
-        data[WHEELS + 7] = self.deck_part;
+        let sandbox = self.sandbox.is_some();
+        data[WHEELS + 7] = if sandbox { -1. } else { self.deck_part };
         data[WHEELS + 8] = crate::terrain::FIELD_X;
         data[WHEELS + 9] = crate::terrain::RUNWAY_END;
 
@@ -188,7 +189,9 @@ impl<R: Renderer> Game<R> {
             };
 
         self.draws.clear();
-        self.mesh.landscape.submit(&plan, &mut self.draws);
+        if !sandbox {
+            self.mesh.landscape.submit(&plan, &mut self.draws);
+        }
         if redraw_ship {
             self.mesh.carrier_shadow(&mut self.draws.static_shadow);
         }
@@ -196,30 +199,35 @@ impl<R: Renderer> Game<R> {
             self.mesh
                 .aircraft(&mut self.draws.shadow, self.track.gear, true, mounted);
         }
-        if plan.redraw_mirror {
+        if sandbox {
+            self.mesh
+                .aircraft(&mut self.draws.opaque, self.track.gear, true, mounted);
+        } else {
+            if plan.redraw_mirror {
+                self.mesh.draw(
+                    &mut self.draws.reflected,
+                    reflected,
+                    Vec3::new(eye.x, -eye.y, eye.z),
+                    plan.reflected_pixels,
+                    models(reflected_aircraft),
+                );
+            }
             self.mesh.draw(
-                &mut self.draws.reflected,
-                reflected,
-                Vec3::new(eye.x, -eye.y, eye.z),
-                plan.reflected_pixels,
-                models(reflected_aircraft),
+                &mut self.draws.opaque,
+                main,
+                eye,
+                plan.detail_pixels,
+                models(aircraft),
+            );
+            self.shore.update(
+                &self.terrain,
+                &self.shades.texels,
+                region,
+                eye,
+                plan.scenery_scale,
+                main,
             );
         }
-        self.mesh.draw(
-            &mut self.draws.opaque,
-            main,
-            eye,
-            plan.detail_pixels,
-            models(aircraft),
-        );
-        self.shore.update(
-            &self.terrain,
-            &self.shades.texels,
-            region,
-            eye,
-            plan.scenery_scale,
-            main,
-        );
 
         let last_engine = fighters
             .iter()
@@ -271,16 +279,23 @@ impl<R: Renderer> Game<R> {
         };
         let particles = self.particles.len() as u32;
         let reflected_end = if flying { reflected_count } else { particles };
+        let empty_shore = Default::default();
         let rendered = self.renderer.render(RenderFrame {
             plan: &plan,
             materials: &data,
             draws: &self.draws,
-            shore: &self.shore.levels,
-            grass: (self.view_state.quality.epic || self.renderer.detail_layers() >= 4)
+            shore: if sandbox {
+                &empty_shore
+            } else {
+                &self.shore.levels
+            },
+            grass: !sandbox
+                && (self.view_state.quality.epic || self.renderer.detail_layers() >= 4)
                 && eye.y < 660.
                 && self.terrain.grass_in_reach(eye),
-            mountains: plan.lowest_ray < 0. || eye.y < 2400.,
-            draw_water: plan.water
+            mountains: !sandbox && (plan.lowest_ray < 0. || eye.y < 2400.),
+            draw_water: !sandbox
+                && plan.water
                 && (patch[2] > 0. || eye.y < 16. + 1400. * (-plan.lowest_ray).clamp(0., 1.)),
             relief: &self.shades.texels,
             changed_rows: lines,

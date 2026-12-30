@@ -100,6 +100,16 @@ pub(super) fn clear_sky(start: Vec3, end: Vec3, terrain: &Terrain) -> bool {
 }
 
 impl Combat {
+    pub fn preview_damage(&mut self, stages: [u8; 4]) {
+        self.damage.preview(self.player, stages);
+    }
+
+    pub fn engine_distress(&self, index: usize) -> f32 {
+        self.fighters
+            .get(index)
+            .map_or(0., |bot| 1. - bot.health / 100.)
+    }
+
     pub fn engines(&self) -> impl Iterator<Item = Jet> + '_ {
         self.fighters.iter().map(|bot| {
             let pose = bot.jet.pose;
@@ -325,7 +335,7 @@ impl Combat {
                 });
             };
             if player_smoke {
-                if let Some((local, strength)) = self.damage.exhaust() {
+                for (local, strength) in self.damage.exhaust() {
                     emit(self.player, local, strength, false);
                 }
                 for (local, strength) in self.damage.leaks() {

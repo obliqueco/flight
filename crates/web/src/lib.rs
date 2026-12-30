@@ -194,6 +194,9 @@ impl Engine {
     pub fn next_station(&self) -> usize {
         self.0.next_station()
     }
+    pub fn sandbox(&mut self, yaw: f32, pitch: f32, distance: f32, stages: u32) {
+        self.0.sandbox(yaw, pitch, distance, stages);
+    }
     pub fn damage(&self) -> u32 {
         self.0.damage()
     }

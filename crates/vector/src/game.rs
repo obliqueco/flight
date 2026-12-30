@@ -85,6 +85,7 @@ pub struct Game<R> {
     /// Redo every shadow at once in the next frame.
     relight: bool,
     view_mode: u32,
+    sandbox: Option<Vec3>,
     particles: Vec<Billboard>,
     engine: [f32; 4],
     sound_speed: f32,
@@ -246,6 +247,7 @@ impl<R: Renderer> Game<R> {
             lens: Lens::default(),
             storm,
             view_mode: 0,
+            sandbox: None,
             particles: Vec::new(),
             engine: [0.; 4],
             sound_speed: 340.,
@@ -275,6 +277,7 @@ impl<R: Renderer> Game<R> {
         self.viewport.set_scale(scale, high_refresh);
     }
     pub fn reset(&mut self, wind_east: f32, wind_north: f32) {
+        self.sandbox = None;
         self.sound_speed = 340.;
         self.engines = Default::default();
         self.flyby_eye = None;
@@ -481,8 +484,19 @@ impl<R: Renderer> Game<R> {
         self.weapons.next_station()
     }
 
+    pub fn sandbox(&mut self, yaw: f32, pitch: f32, distance: f32, stages: u32) {
+        self.sandbox = Some(Vec3::new(yaw, pitch, distance));
+        let [left, right, engines, _] = stages.to_le_bytes();
+        let [a, b] = if engines < 4 {
+            [engines; 2]
+        } else {
+            [(engines >> 2) & 3, (engines >> 4) & 3]
+        };
+        self.weapons.combat.preview_damage([left, right, a, b]);
+    }
+
     pub fn damage(&self) -> u32 {
-        self.weapons.combat.damage.packed()
+        self.weapons.combat.damage.detailed()
     }
     pub fn integrity(&self) -> f32 {
         self.weapons.combat.health
@@ -763,7 +777,19 @@ impl<R: Renderer> Game<R> {
         let mut camera = self
             .rig
             .view(self.track.pos, aspect, self.view_mode, fraction);
-        if let Some(show) = &self.airshow {
+        if let Some(orbit) = self.sandbox {
+            let (s, c) = orbit.y.sin_cos();
+            camera.look = -Vec3::new(c * orbit.x.sin(), s, c * orbit.x.cos());
+            camera.right = camera.look.cross(Vec3::Y).normalize();
+            camera.up = camera.right.cross(camera.look);
+            camera.tan = 0.39;
+            let offset = if aspect > 1.2 { -0.16 } else { 0. };
+            camera.eye = camera.position - camera.look * orbit.z
+                + camera.right * (offset * orbit.z);
+            if aspect <= 1.2 {
+                camera.eye -= camera.up * (0.13 * orbit.z);
+            }
+        } else if let Some(show) = &self.airshow {
             show.aim(&self.weapons.combat, &mut camera, aspect, fraction);
         } else if self.view_mode == 2
             && let Some(eye) = self.flyby_eye
@@ -847,7 +873,7 @@ impl<R: Renderer> Game<R> {
                 + if audio {
                     acoustics::WORLD_FRAME_SIZE
                         + 4 * acoustics::POINT_SIZE
-                        + 4
+                        + 5
                         + self.engines.len() * propagation::VOICE * propagation::CHANNELS
                 } else {
                     5
@@ -886,9 +912,12 @@ impl<R: Renderer> Game<R> {
         } else {
             acoustics::mounted_gain(camera)
         };
+        let engine_damage = self.weapons.combat.damage.engines.iter()
+            .filter(|&&stage| stage < 3).copied().sum::<u8>() as f32 / 6.;
         let mut actors = self.weapons.combat.engines();
         for (i, history) in self.engines.iter_mut().enumerate() {
             let jet = if i == 0 { player } else { actors.next() };
+            history.condition(air.time, if i == 0 { engine_damage } else { self.weapons.combat.engine_distress(i - 1) });
             cues.extend(history.render(
                 &air,
                 jet,
@@ -898,7 +927,8 @@ impl<R: Renderer> Game<R> {
                 i != 0 || near < 1.,
             ));
         }
-        cues.extend([air.speed, air.listener.length(), air.eye.y, near]);
+        let water = self.terrain.sample_region(camera.eye.xz(), self.track.sector) <= 0.;
+        cues.extend([air.speed, air.listener.length(), air.eye.y, near, f32::from(water)]);
         cues.extend([0.; acoustics::POINT_SIZE]);
         cues
     }

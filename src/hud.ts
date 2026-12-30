@@ -49,6 +49,8 @@ export function readHud(
     leftWing: flight.leftWing,
     rightWing: flight.rightWing,
     engineDamage: flight.engineDamage,
+    leftEngine: flight.leftEngine,
+    rightEngine: flight.rightEngine,
     coreRpm: flight.coreRpm,
     wire: flight.wire,
     carrier: carrierGuide(flight, fix),

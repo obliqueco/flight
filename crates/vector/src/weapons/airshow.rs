@@ -22,6 +22,9 @@ pub struct Airshow {
     pub launcher: Option<usize>,
     pub gun_report: Option<(Vec3, f32)>,
     rail_report: Option<(Vec3, f32)>,
+    subject: usize,
+    wreck_focus: f32,
+    wreck: Option<usize>,
 }
 
 impl Weapons {
@@ -85,6 +88,9 @@ impl Airshow {
             launcher: None,
             gun_report: None,
             rail_report: None,
+            subject: 0,
+            wreck_focus: 0.,
+            wreck: None,
         }
     }
 
@@ -157,6 +163,10 @@ impl Airshow {
             );
             combat.fighters.push(bot);
         }
+        show.subject = usize::from(
+            combat.fighters[1].jet.position.distance(show.eye)
+                < combat.fighters[0].jet.position.distance(show.eye),
+        );
         show.next_seed = Some(state);
         show
     }
@@ -222,6 +232,23 @@ impl Airshow {
             }
         }
         combat.advance_fire(dt, terrain, wind, false, false);
+        if self.dogfight {
+            let fighters = &combat.fighters;
+            if self.wreck.is_none() {
+                self.wreck = fighters.iter().position(|bot| bot.health <= 0.);
+            }
+            if self.wreck.is_some() {
+                self.wreck_focus = (self.wreck_focus + dt / 0.95).min(1.);
+            } else {
+                let current = fighters[self.subject].jet.position - self.eye;
+                let other = fighters[1 - self.subject].jet.position - self.eye;
+                if current.normalize().dot(other.normalize()) > 0.62
+                    && other.length() < current.length() * 0.88
+                {
+                    self.subject = 1 - self.subject;
+                }
+            }
+        }
         let complete = if self.dogfight {
             combat.time >= 150.
                 || combat
@@ -350,7 +377,7 @@ impl Airshow {
             let separation = lead.normalize().dot(other.normalize());
             let blend = ((0.62 - separation) / 0.56).clamp(0., 1.);
             focus = blend * blend * (3. - 2. * blend);
-            if other.length_squared() < lead.length_squared() {
+            if self.subject == 1 {
                 subject = other;
             }
             view.look = view
@@ -371,6 +398,21 @@ impl Airshow {
             if self.dogfight {
                 let close = (32. / subject.length()).hypot(0.045).min(0.93);
                 view.tan = view.tan.min(0.93) * (1. - focus) + close * focus;
+                if let Some(id) = self.wreck {
+                    let bot = &combat.fighters[id];
+                    let wreck = bot.position(fraction) - self.eye;
+                    let follow = self.wreck_focus * self.wreck_focus * (3. - 2. * self.wreck_focus);
+                    let impact = bot.impact.map_or(0., |(_, age)| (age * 3.).min(1.));
+                    let span = (25. + 60. * impact) / aspect.min(1.);
+                    let zoom = (span / wreck.length()).hypot(0.014).min(0.93);
+                    view.tan += (zoom - view.tan) * follow;
+                    view.look = view
+                        .look
+                        .lerp(wreck.normalize(), follow)
+                        .normalize_or(self.forward);
+                    view.right = view.look.cross(Vec3::Y).normalize_or(self.forward);
+                    view.up = view.right.cross(view.look);
+                }
             }
         } else {
             let span = [25., 40., 51.][combat.fighters.len() - 1] / aspect.min(1.85);
@@ -408,6 +450,27 @@ mod tests {
     use strata_engine::math::{Vec2, Vec3Swizzles};
 
     static SEA: LazyLock<Terrain> = LazyLock::new(Terrain::generate);
+
+    #[test]
+    fn camera_follows_either_disabled_jet_and_opens_up_on_impact() {
+        for id in 0..2 {
+            let mut combat = Combat::default();
+            let mut show = Airshow::duel(&mut combat, 42);
+            combat.fighters[id].health = 0.;
+            combat.fighters[id].jet.position.y = 300.;
+            for _ in 0..130 {
+                show.step(&mut combat, 1. / 120., &SEA, Vec3::ZERO);
+            }
+            let mut view = Rig::default().view(show.eye, 1.78, 8, 1.);
+            show.aim(&combat, &mut view, 1.78, 1.);
+            let delta = combat.fighters[id].jet.position - show.eye;
+            assert!(view.look.dot(delta.normalize()) > 0.9999);
+            let close = view.tan;
+            combat.fighters[id].impact = Some((super::super::Strike::Water, 0.5));
+            show.aim(&combat, &mut view, 1.78, 1.);
+            assert!(view.tan > close);
+        }
+    }
 
     #[test]
     fn duels_skim_water_beside_the_carrier_without_clipping() {

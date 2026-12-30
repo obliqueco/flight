@@ -75,7 +75,11 @@ export async function configureModel(
     for (const [key] of params) {
       const tag = new RegExp(`(<${key}\\b[^>]*>)[^<]*(</${key}>)`);
       if (!tag.test(xml)) throw new Error(`Missing ${key} in ${path}`);
-      xml = xml.replace(tag, (_, open, close) => open + active[key] + close);
+      const value =
+        key === "milthrust" || key === "maxthrust"
+          ? active[key] / 2
+          : active[key];
+      xml = xml.replace(tag, (_, open, close) => open + value + close);
     }
     module.FS_unlink(path);
     module.FS_createDataFile(

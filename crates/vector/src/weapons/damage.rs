@@ -4,8 +4,7 @@ use strata_engine::math::{Mat4, Quat, Vec3};
 #[derive(Default)]
 pub struct Damage {
     wings: [u8; 2],
-    engine: u8,
-    exhaust_x: f32,
+    pub engines: [u8; 2],
     leak: [f32; 2],
     overload: [f32; 2],
     breach: [[f32; 2]; 2],
@@ -21,9 +20,34 @@ struct Panel {
 }
 
 impl Damage {
-    // Three bytes, left, right, engine. Each wing has four damage stages.
+    pub(super) fn preview(&mut self, jet: Aircraft, stages: [u8; 4]) {
+        for (i, stage) in stages[..2].iter().enumerate() {
+            let target = (*stage).min(4);
+            if target < self.wings[i] {
+                self.wings[i] = target;
+                self.debris[i] = None;
+                self.leak[i] = 0.;
+                self.overload[i] = 0.;
+            }
+            let x = if i == 0 { -3.9 } else { 3.9 };
+            for _ in self.wings[i]..target {
+                self.strike(jet, Vec3::new(x, 0., 1.6));
+            }
+        }
+        self.engines = [stages[2].min(3), stages[3].min(3)];
+    }
+
     pub fn packed(&self) -> u32 {
-        u32::from_le_bytes([self.wings[0], self.wings[1], self.engine, 0])
+        u32::from_le_bytes([
+            self.wings[0],
+            self.wings[1],
+            self.engines[0].max(self.engines[1]),
+            0,
+        ])
+    }
+
+    pub fn detailed(&self) -> u32 {
+        self.packed() | (u32::from(self.engines[0]) << 18) | (u32::from(self.engines[1]) << 20)
     }
 
     pub fn missing(&self) -> [bool; 2] {
@@ -48,9 +72,15 @@ impl Damage {
         }
     }
 
-    pub(super) fn exhaust(&self) -> Option<(Vec3, f32)> {
-        let opacity = [0., 0.21, 0.48, 0.72][self.engine as usize];
-        (self.engine > 0).then_some((Vec3::new(self.exhaust_x, 0., 7.1), opacity))
+    pub(super) fn exhaust(&self) -> impl Iterator<Item = (Vec3, f32)> {
+        self.engines
+            .into_iter()
+            .enumerate()
+            .filter_map(|(side, stage)| {
+                let opacity = [0., 0.21, 0.48, 0.72][stage as usize];
+                let x = if side == 0 { -1.04 } else { 1.04 };
+                (stage > 0).then_some((Vec3::new(x, 0., 7.1), opacity))
+            })
     }
 
     pub(super) fn leaks(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
@@ -89,8 +119,8 @@ impl Damage {
     pub(super) fn strike(&mut self, jet: Aircraft, hit: Vec3) -> bool {
         if hit.x.abs() < 2.35 {
             if hit.z > 1. && hit.x.abs() < 1.65 {
-                self.engine = (self.engine + 1).min(3);
-                self.exhaust_x = if hit.x < 0. { -1.04 } else { 1.04 };
+                let engine = &mut self.engines[usize::from(hit.x >= 0.)];
+                *engine = (*engine + 1).min(3);
             }
             return true;
         }

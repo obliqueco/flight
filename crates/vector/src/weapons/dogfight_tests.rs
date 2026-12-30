@@ -267,6 +267,23 @@ fn patrol_avoids_terrain_separates_and_can_shoot_down_an_unmaneuvering_player() 
 }
 
 #[test]
+fn engine_hits_stay_on_the_struck_side() {
+    let (mut w, _, _) = sortie();
+    let jet = w.combat.player;
+    let damage = &mut w.combat.damage;
+    for _ in 0..4 {
+        damage.strike(jet, Vec3::new(-1., 0., 6.));
+    }
+    assert_eq!(damage.engines, [3, 0]);
+    assert_eq!(damage.detailed() >> 18, 3);
+    assert_eq!(damage.exhaust().count(), 1);
+    damage.strike(jet, Vec3::new(1., 0., 6.));
+    assert_eq!(damage.engines, [3, 1]);
+    assert_eq!(damage.detailed() >> 18, 7);
+    assert_eq!(damage.exhaust().count(), 2);
+}
+
+#[test]
 fn swept_hits_distinguish_engine_and_wings_and_skip_missing_rails() {
     let (mut w, _, _) = sortie();
     let jet = w.combat.player;
